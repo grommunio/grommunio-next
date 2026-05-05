@@ -13,6 +13,7 @@ import makeLoadableComponent, { reloadOnce } from './lazy';
 import AppLoader from './components/AppLoader';
 import { loadConfig } from './config';
 import { createMsalInstance } from './azure/msal';
+import { reloadWhenRestored } from './auth/restored';
 import { isAuthResponseFrame } from './azure/authFrame';
 
 const AsyncApp = makeLoadableComponent(() => import("./App"), <AppLoader />);
@@ -21,6 +22,8 @@ const AsyncApp = makeLoadableComponent(() => import("./App"), <AppLoader />);
 window.addEventListener('vite:preloadError', event => {
   if (reloadOnce()) event.preventDefault();
 });
+
+reloadWhenRestored();
 
 const root = ReactDOM.createRoot(
   document.getElementById('root') as HTMLElement

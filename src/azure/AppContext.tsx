@@ -20,6 +20,7 @@ import { clearExplicitLanguage, getExplicitLanguage, resolveLanguage } from '../
 import { setLanguage } from '../features/settings/settingsSlice';
 import { setMe, setSessionExpired } from '../features/session/sessionSlice';
 import getConfig from '../config';
+import { markSessionEnded } from '../auth/restored';
 import { MsalAuthenticationProvider, SIGN_IN_REQUIRED } from './authProvider';
 
 export interface AppUser {
@@ -122,7 +123,10 @@ function useProvideAppContext(): AppContext {
         dispatch(setSessionExpired(true));
         return true;
       },
-      onAccountGone: () => window.location.assign(import.meta.env.BASE_URL),
+      onAccountGone: () => {
+        markSessionEnded();
+        window.location.assign(import.meta.env.BASE_URL);
+      },
     }),
     [instance, config, dispatch]
   );
@@ -198,6 +202,7 @@ function useProvideAppContext(): AppContext {
       if (event.eventType !== EventType.ACCOUNT_REMOVED) return;
       const removed = event.payload as AccountInfo | null;
       if (authProvider.pinnedAccountId && removed?.homeAccountId === authProvider.pinnedAccountId) {
+        markSessionEnded();
         window.location.assign(import.meta.env.BASE_URL);
       }
     });
@@ -240,6 +245,7 @@ function useProvideAppContext(): AppContext {
       || instance.getActiveAccount() || undefined;
     // The next user of this browser must not see this mailbox's data
     const clearLocalData = () => {
+      markSessionEnded();
       resetGraphClient();
       clearUserStorage(account?.homeAccountId || authProvider.pinnedAccountId);
       clearExplicitLanguage();
@@ -268,6 +274,7 @@ function useProvideAppContext(): AppContext {
     const current = authProvider.pinnedAccountId;
     // The other mailbox must not start with this one's folders and caches
     const leave = () => {
+      markSessionEnded();
       clearUserStorage(current);
       forgetLocations();
     };
