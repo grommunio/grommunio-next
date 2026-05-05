@@ -25,7 +25,7 @@ export default defineConfig({
           if (id.includes("react-big-calendar")) return "calendar";
           if (id.includes("@tinymce/")) return "tinymce";
           if (id.includes("dayjs") || id.includes("i18next") || id.includes("dompurify") || id.includes("lodash")) return "libs";
-          if (id.includes("react") || id.includes("redux") || id.includes("scheduler")) return "react";
+          // React and the rest share a chunk: packages on both sides import each other
           return "vendor";
         },
       },

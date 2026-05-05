@@ -32,7 +32,8 @@
   "scripts": {
     "start": "vite",
     "dev": "vite",
-    "build": "tsc --noEmit && vite build",
+    "build": "tsc --noEmit && vite build && node scripts/check-chunks.js",
+    "check:chunks": "node scripts/check-chunks.js",
     "preview": "vite preview",
     "test": "vitest",
     "lint": "eslint --ext .js,.jsx,.ts,.tsx src",

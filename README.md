@@ -90,8 +90,14 @@ yarn dev          # development server on http://localhost:3000
 yarn typecheck    # tsc
 yarn lint         # eslint
 yarn test         # vitest
-yarn build        # typecheck + production build
+yarn build        # typecheck + production build + check:chunks
+yarn check:chunks # no import cycle between the chunks in build/assets
 ```
+
+`yarn build` ends with `check:chunks` (`scripts/check-chunks.js`). It fails
+when chunks of the bundle import each other in a circle, which a browser
+answers with "Cannot access ... before initialization" and no unit test
+sees. The chunks are set in `manualChunks` of `vite.config.ts`.
 
 Source layout: `src/api` (Graph access), `src/features/<module>` (Redux slice
 and components per module), `src/components` (shell and shared UI),
