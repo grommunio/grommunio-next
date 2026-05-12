@@ -267,12 +267,17 @@ export async function deleteCalendarPermission(calendarId: string, permissionId:
   return del(`/me/calendars/${calendarId}/calendarPermissions/${permissionId}`);
 }
 
+// A request with more mailboxes is refused as a whole
+export const MAX_SCHEDULES = 20;
+
 export async function getSchedule(addresses: string[], start: string, end: string, timeZone: string, interval = 30): Promise<ScheduleInformation[]> {
-  const response = await post<{ value: ScheduleInformation[] }>("/me/calendar/getSchedule", {
-    schedules: addresses,
+  const parts: string[][] = [];
+  for (let i = 0; i < addresses.length; i += MAX_SCHEDULES) parts.push(addresses.slice(i, i + MAX_SCHEDULES));
+  const responses = await Promise.all(parts.map(schedules => post<{ value: ScheduleInformation[] }>("/me/calendar/getSchedule", {
+    schedules,
     startTime: { dateTime: start, timeZone },
     endTime: { dateTime: end, timeZone },
     availabilityViewInterval: interval,
-  }, { headers: { Prefer: `outlook.timezone="${timeZone}"` } });
-  return response.value;
+  }, { headers: { Prefer: `outlook.timezone="${timeZone}"` } })));
+  return responses.flatMap(response => response.value);
 }
