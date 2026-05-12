@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: 2024 grommunio GmbH
 
 import type { Attendee, Calendar, CalendarPermission, CalendarRoleType, DayOfWeek, Event, OnlineMeetingProviderType, PatternedRecurrence, Recipient, WeekIndex, WorkingHours } from "microsoft-graph";
-import { browserTimeZone, dayjs, Dayjs, graphDateToDate, ianaTimeZone } from "./dates";
+import { browserTimeZone, dateToGraphDate, dayjs, Dayjs, graphDateToDate, graphEventRange, ianaTimeZone } from "./dates";
 import { isSharedCalendarId } from "./prefs";
 import { toDayjsPattern } from "../settings/formats";
 import { parseTimeOfDay } from "../settings/workingHours";
@@ -384,6 +384,13 @@ export function duplicatePayload(event: Event): Event {
   (["subject", "body", "start", "end", "isAllDay", "location", "showAs", "sensitivity", "importance", "categories", "isReminderOn", "reminderMinutesBeforeStart"] as const).forEach(key => {
     if (event[key] !== undefined && event[key] !== null) (copy as Record<string, unknown>)[key] = event[key];
   });
+  if (event.isAllDay && event.start && event.end) {
+    // Read in another zone than it was created in, the day does not start at
+    // midnight. The server only takes whole days.
+    const { start, end } = graphEventRange(event);
+    copy.start = dateToGraphDate(start, true);
+    copy.end = dateToGraphDate(end, true);
+  }
   return copy;
 }
 

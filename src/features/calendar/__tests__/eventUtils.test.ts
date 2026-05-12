@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { PatternedRecurrence } from "microsoft-graph";
-import { applyWeekStart, dayjs } from "../dates";
+import { applyWeekStart, browserTimeZone, dayjs } from "../dates";
 import {
   alignRecurrence, availabilityRanges, duplicatePayload, isAllDaySelection, isWorkingTime, matchesSearch, safeHttpUrl, sameDomain, timePattern,
   toExclusiveAllDayEnd, toInclusiveAllDayEnd, workingTime,
@@ -185,6 +185,22 @@ describe("duplicatePayload", () => {
       attendees: [{ emailAddress: { address: "a@example.com" } }], recurrence: null, iCalUId: "uid", body: { contentType: "html", content: "<p>x</p>" },
     });
     expect(copy).toEqual({ subject: "Sync", start, end: start, isAllDay: false, showAs: "busy", categories: ["Blue"], body: { contentType: "html", content: "<p>x</p>" } });
+  });
+
+  // Created in New York, read in Berlin: the server only takes midnight
+  it("moves an all-day event that reads shifted back to whole days", () => {
+    const timeZone = browserTimeZone();
+    const copy = duplicatePayload({
+      subject: "Trip", isAllDay: true,
+      start: { dateTime: "2026-07-06T06:00:00.0000000", timeZone }, end: { dateTime: "2026-07-07T06:00:00.0000000", timeZone },
+    });
+    expect(copy.start).toEqual({ dateTime: "2026-07-06T00:00:00", timeZone });
+    expect(copy.end).toEqual({ dateTime: "2026-07-07T00:00:00", timeZone });
+    const late = duplicatePayload({
+      isAllDay: true, start: { dateTime: "2026-07-05T18:00:00", timeZone }, end: { dateTime: "2026-07-05T18:00:00", timeZone },
+    });
+    expect(late.start?.dateTime).toBe("2026-07-06T00:00:00");
+    expect(late.end?.dateTime).toBe("2026-07-07T00:00:00");
   });
 });
 
