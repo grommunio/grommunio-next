@@ -8,8 +8,9 @@ import type { Recipient, ScheduleInformation } from "microsoft-graph";
 import { getCalendarView, getSchedule } from "../../../api/calendar";
 import { useTypeSelector } from "../../../store";
 import { browserTimeZone, dayjs, Dayjs, graphEventRange } from "../dates";
-import { AVAILABILITY_INTERVAL, availabilityFromEvents, availabilityRanges, availabilitySelection, availabilityWindow, scheduleAddresses, timePattern } from "../eventUtils";
+import { AVAILABILITY_INTERVAL, availabilityFromEvents, availabilityRanges, availabilitySelection, availabilityWindow, refusesLookups, scheduleAddresses, timePattern } from "../eventUtils";
 import PersonAvatar from "../../../components/common/PersonAvatar";
+import { isPersonalAccount } from "../account";
 
 type SchedulingAssistantProps = {
   attendees: Recipient[];
@@ -70,9 +71,8 @@ const SchedulingAssistant = ({ attendees, ownAddress, start, end, onSelect }: Sc
             setFailed(false);
           }
           return;
-        } catch (err: any) {
-          // Throttling and outages pass, a refusal does not
-          if (err?.status >= 400 && err.status < 500 && err.status !== 429) lookupUnsupported = true;
+        } catch (err) {
+          if (refusesLookups(err, isPersonalAccount(ownAddress))) lookupUnsupported = true;
         }
       }
       try {

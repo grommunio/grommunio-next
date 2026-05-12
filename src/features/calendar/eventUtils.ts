@@ -230,6 +230,15 @@ export function availabilitySelection(window: { from: Dayjs; slots: number }, st
 const SHOW_AS_CODES: Record<string, string> = { free: "0", workingElsewhere: "4", tentative: "1", busy: "2", oof: "3" };
 const CODE_RANK = ["0", "4", "1", "2", "3"];
 
+// Whether a refused free/busy lookup is one the account will never get.
+// Anything else is about that one request, such as an address the server does not take.
+export function refusesLookups(err: unknown, personal: boolean): boolean {
+  const status = (err as { status?: unknown } | null)?.status;
+  if (typeof status !== "number") return false;
+  // Throttling and outages pass
+  return status === 403 || (personal && status >= 400 && status < 500 && status !== 429);
+}
+
 // An availability view like getSchedule returns it, built from the events of a calendar
 export function availabilityFromEvents(events: Array<Pick<Event, "showAs" | "isCancelled"> & { start: Date; end: Date }>, window: { from: Dayjs; slots: number }): string {
   const view: string[] = Array(window.slots).fill("0");

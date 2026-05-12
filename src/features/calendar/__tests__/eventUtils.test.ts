@@ -108,6 +108,7 @@ describe("misc helpers", () => {
 });
 
 import { weekNumber } from "../dates";
+import { refusesLookups } from "../eventUtils";
 
 describe("weekNumber", () => {
   it("uses ISO weeks when weeks start on Monday", () => {
@@ -184,5 +185,23 @@ describe("duplicatePayload", () => {
       attendees: [{ emailAddress: { address: "a@example.com" } }], recurrence: null, iCalUId: "uid", body: { contentType: "html", content: "<p>x</p>" },
     });
     expect(copy).toEqual({ subject: "Sync", start, end: start, isAllDay: false, showAs: "busy", categories: ["Blue"], body: { contentType: "html", content: "<p>x</p>" } });
+  });
+});
+
+describe("refusesLookups", () => {
+  it("takes a refused request for what it is on an organisation account", () => {
+    // More addresses than the server takes, or one it cannot read
+    expect(refusesLookups({ status: 400 }, false)).toBe(false);
+    expect(refusesLookups({ status: 404 }, false)).toBe(false);
+    expect(refusesLookups({ status: 429 }, false)).toBe(false);
+    expect(refusesLookups({ status: 503 }, false)).toBe(false);
+    expect(refusesLookups(new Error("offline"), false)).toBe(false);
+  });
+
+  it("stops asking where the account may not look other people up", () => {
+    expect(refusesLookups({ status: 403 }, false)).toBe(true);
+    expect(refusesLookups({ status: 400 }, true)).toBe(true);
+    expect(refusesLookups({ status: 429 }, true)).toBe(false);
+    expect(refusesLookups({ status: 500 }, true)).toBe(false);
   });
 });
