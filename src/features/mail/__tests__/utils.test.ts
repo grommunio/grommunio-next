@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import DOMPurify from "dompurify";
 import { dateGroup, emlFileName, flagDueDate, flagForPreset, formatListDate, formatRecipient, isValidEmail, normalizeCid, prepareMailHtml, previewText, recipientsSummary, splitAddresses, toRecipient } from "../utils";
 import { needsOutline } from "../categories";
@@ -160,13 +160,18 @@ describe("emlFileName", () => {
 });
 
 describe("follow-up flags", () => {
-  const local = (flag: ReturnType<typeof flagForPreset>, key: "startDateTime" | "dueDateTime") => new Date(flag[key]!.dateTime + "Z");
+  // A date with a zone is the wall clock of the browser, one in UTC an instant
+  const local = (flag: ReturnType<typeof flagForPreset>, key: "startDateTime" | "dueDateTime") =>
+    new Date(flag[key]!.dateTime + (flag[key]!.timeZone === "UTC" ? "Z" : ""));
+  const zone = (timeZone: string) => vi.spyOn(Intl.DateTimeFormat.prototype, "resolvedOptions")
+    .mockReturnValue({ timeZone } as Intl.ResolvedDateTimeFormatOptions);
+
+  afterEach(() => { vi.restoreAllMocks(); });
 
   it("sets start and due dates for the presets", () => {
     // now is a Wednesday
     const today = flagForPreset("today", now);
     expect(today.flagStatus).toBe("flagged");
-    expect(today.dueDateTime!.timeZone).toBe("UTC");
     expect(local(today, "startDateTime")).toEqual(new Date(2024, 8, 11));
     expect(local(today, "dueDateTime")).toEqual(new Date(2024, 8, 11));
     expect(local(flagForPreset("tomorrow", now), "dueDateTime")).toEqual(new Date(2024, 8, 12));
@@ -182,6 +187,24 @@ describe("follow-up flags", () => {
     const sunday = new Date("2024-09-15T12:00:00");
     expect(local(flagForPreset("thisWeek", sunday), "dueDateTime")).toEqual(new Date(2024, 8, 15));
     expect(local(flagForPreset("nextWeek", sunday), "startDateTime")).toEqual(new Date(2024, 8, 16));
+  });
+
+  it("sends the local day with the zone of the browser", () => {
+    zone("Europe/Berlin");
+    const tomorrow = flagForPreset("tomorrow", now);
+    expect(tomorrow.startDateTime).toEqual({ dateTime: "2024-09-12T00:00:00", timeZone: "Europe/Berlin" });
+    expect(tomorrow.dueDateTime).toEqual({ dateTime: "2024-09-12T00:00:00", timeZone: "Europe/Berlin" });
+    expect(flagDueDate({ flag: tomorrow })).toContain("12");
+  });
+
+  it("sends the instant in UTC when the browser names no zone", () => {
+    for (const name of ["", "UTC", "Etc/Unknown"]) {
+      zone(name);
+      const today = flagForPreset("today", now);
+      expect(today.dueDateTime!.timeZone).toBe("UTC");
+      expect(new Date(today.dueDateTime!.dateTime + "Z")).toEqual(new Date(2024, 8, 11));
+      vi.restoreAllMocks();
+    }
   });
 
   it("sends no dates for the other presets", () => {

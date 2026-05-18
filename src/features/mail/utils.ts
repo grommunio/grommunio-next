@@ -42,8 +42,26 @@ export function formatFullDate(iso?: string | null): string {
   return new Intl.DateTimeFormat(i18n.language, { weekday: "short", day: "numeric", month: "short", year: "numeric", ...clock() }).format(date);
 }
 
-// Local midnight, sent as UTC so no time zone name has to match the server's list
-const flagDate = (date: Date) => ({ dateTime: date.toISOString().slice(0, 19), timeZone: "UTC" });
+// The zone of the browser by its IANA name, empty if it has none of use
+function browserTimeZone(): string {
+  try {
+    const zone = Intl.DateTimeFormat().resolvedOptions().timeZone || "";
+    return zone === "UTC" || zone.startsWith("Etc/") ? "" : zone;
+  } catch {
+    return "";
+  }
+}
+
+// Local midnight with the zone it is in: the store keeps the local day of a
+// flag next to its instant, and Outlook shows the day. Without a zone name
+// the instant goes as UTC.
+function flagDate(date: Date) {
+  const timeZone = browserTimeZone();
+  if (!timeZone) return { dateTime: date.toISOString().slice(0, 19), timeZone: "UTC" };
+  const two = (n: number) => String(n).padStart(2, "0");
+  const day = `${date.getFullYear()}-${two(date.getMonth() + 1)}-${two(date.getDate())}`;
+  return { dateTime: `${day}T${two(date.getHours())}:${two(date.getMinutes())}:${two(date.getSeconds())}`, timeZone };
+}
 
 // Start and due dates like Outlook's follow-up presets, weeks end on Friday
 export function flagForPreset(preset: FlagPreset, now: Date = new Date()): FollowupFlag {
