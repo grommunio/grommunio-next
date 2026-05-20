@@ -7,6 +7,7 @@ import {
 } from "microsoft-graph";
 import { fileToBase64 } from "../utils";
 import { MessageCategory, MessageListParams, SENSITIVITY_PROPERTY } from "../types/messages";
+import { timeZoneHeaders } from "./calendar";
 import { ApiError, batch, BatchRequest, BatchResponse, client, del, get, getAll, getBlob, getNextPage, getPage, normalizeError, odataString, Page, patch, post, quoteSearch, ReadOptions, request, schedule } from "./graph";
 
 // A tall window in compact density shows more than 25 rows
@@ -28,6 +29,10 @@ export const MESSAGE_DETAIL_SELECT = [
 
 const HTML_BODY_HEADER = { Prefer: 'outlook.body-content-type="html"' };
 
+// The days in a search text (received>=2024-01-01) are days of this zone
+const searchHeaders = () => timeZoneHeaders(Intl.DateTimeFormat().resolvedOptions().timeZone);
+const isSearchLink = (link: string) => /[?&](\$|%24)search=/i.test(link);
+
 const SENSITIVITY_EXPAND = `singleValueExtendedProperties($filter=id eq '${SENSITIVITY_PROPERTY}')`;
 
 export async function getMessagesPage(folderId = "inbox", params: MessageListParams = {}, options?: ReadOptions): Promise<Page<Message>> {
@@ -38,6 +43,7 @@ export async function getMessagesPage(folderId = "inbox", params: MessageListPar
       select: MESSAGE_LIST_SELECT,
       search: quoteSearch(search),
       top: top ?? MESSAGE_PAGE_SIZE,
+      headers: searchHeaders(),
       ...options,
     });
   }
@@ -57,6 +63,7 @@ export async function searchMessages(search: string, top = MESSAGE_PAGE_SIZE, op
     select: MESSAGE_LIST_SELECT,
     search: quoteSearch(search),
     top,
+    headers: searchHeaders(),
     ...options,
   });
 }
@@ -87,7 +94,7 @@ export async function getSenderMessages(folderId: string, address: string, limit
 }
 
 export async function getMessagesNextPage(nextLink: string): Promise<Page<Message>> {
-  return getNextPage<Message>(nextLink);
+  return getNextPage<Message>(nextLink, isSearchLink(nextLink) ? searchHeaders() : undefined);
 }
 
 /** @deprecated kept for the old message list, use getMessagesPage */
