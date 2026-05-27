@@ -27,6 +27,7 @@ vi.mock("../../../api/messages", () => ({
   updateDraft: vi.fn(),
   sendDraft: vi.fn(),
   setDeferredSendTime: vi.fn(),
+  clearDeferredSendTime: vi.fn(),
   sendMail: vi.fn(),
   createReply: vi.fn(),
   createForward: vi.fn(),
@@ -799,6 +800,75 @@ describe("compose", () => {
     expect(api.setDeferredSendTime).toHaveBeenCalledWith("d", "2030-01-01T08:00:00.000Z");
     expect(order).toEqual(["time", "send"]);
     expect(store.getState().mail.compose).toBeNull();
+  });
+
+  it("takes the send time off again when a scheduled send failed and the user sends now", async () => {
+    const store = makeStore();
+    await openNew(store);
+    const order: string[] = [];
+    api.createDraft.mockResolvedValue({ id: "d" });
+    api.updateDraft.mockResolvedValue({});
+    api.setDeferredSendTime.mockResolvedValue(undefined);
+    api.sendDraft.mockRejectedValueOnce(new ApiError("Too many requests", 429));
+    await run(store, sendCompose({ patch: { subject: "later" }, sendAt: "2030-01-01T08:00:00.000Z" }));
+    expect(store.getState().mail.compose).toMatchObject({ draftId: "d", status: "ready" });
+    expect(api.clearDeferredSendTime).not.toHaveBeenCalled();
+    api.clearDeferredSendTime.mockImplementation(async () => { order.push("clear"); });
+    api.sendDraft.mockImplementation(async () => { order.push("send"); });
+    await run(store, sendCompose({ patch: { subject: "now" } }));
+    expect(api.clearDeferredSendTime).toHaveBeenCalledWith("d");
+    expect(order).toEqual(["clear", "send"]);
+    expect(store.getState().mail.compose).toBeNull();
+  });
+
+  it("does not send now while the send time cannot be taken off", async () => {
+    const store = makeStore();
+    await openNew(store);
+    api.createDraft.mockResolvedValue({ id: "d" });
+    api.updateDraft.mockResolvedValue({});
+    api.setDeferredSendTime.mockResolvedValue(undefined);
+    api.sendDraft.mockRejectedValueOnce(new ApiError("Too many requests", 429));
+    await run(store, sendCompose({ patch: { subject: "later" }, sendAt: "2030-01-01T08:00:00.000Z" }));
+    api.sendDraft.mockReset();
+    api.clearDeferredSendTime.mockRejectedValue(new ApiError("Bad request", 400));
+    await run(store, sendCompose({ patch: { subject: "now" } }));
+    expect(api.sendDraft).not.toHaveBeenCalled();
+    expect(store.getState().mail.compose).toMatchObject({ draftId: "d", status: "ready" });
+  });
+
+  it("takes a send time off a draft that was opened again", async () => {
+    const store = makeStore();
+    api.getDraft.mockResolvedValue({ id: "d9", subject: "old", hasAttachments: false });
+    api.updateDraft.mockResolvedValue({});
+    api.sendDraft.mockResolvedValue(undefined);
+    await run(store, createComposeState({ mode: "draft", originalId: "d9" }));
+    await run(store, sendCompose({ patch: { subject: "now" } }));
+    expect(api.clearDeferredSendTime).toHaveBeenCalledWith("d9");
+    expect(api.sendDraft).toHaveBeenCalledWith("d9");
+  });
+
+  it("sends an opened draft from a mailbox that knows no send time", async () => {
+    const store = makeStore();
+    api.getDraft.mockResolvedValue({ id: "d9", subject: "old", hasAttachments: false });
+    api.updateDraft.mockResolvedValue({});
+    api.sendDraft.mockResolvedValue(undefined);
+    api.clearDeferredSendTime.mockRejectedValue(new ApiError("Property not supported", 400));
+    await run(store, createComposeState({ mode: "draft", originalId: "d9" }));
+    await run(store, sendCompose({ patch: { subject: "now" } }));
+    expect(api.sendDraft).toHaveBeenCalledWith("d9");
+    expect(store.getState().mail.compose).toBeNull();
+  });
+
+  it("asks for no send time to be removed from a draft written just now", async () => {
+    const store = makeStore();
+    await openNew(store);
+    api.createDraft.mockResolvedValue({ id: "d" });
+    api.updateDraft.mockResolvedValue({});
+    api.sendDraft.mockResolvedValue(undefined);
+    await run(store, saveDraft({ patch: { subject: "a" }, silent: true }));
+    await run(store, sendCompose({ patch: { subject: "b" } }));
+    expect(api.sendDraft).toHaveBeenCalledWith("d");
+    expect(api.clearDeferredSendTime).not.toHaveBeenCalled();
   });
 
   it("keeps the draft when the mailbox rejects the send time", async () => {

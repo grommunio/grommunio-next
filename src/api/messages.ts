@@ -222,6 +222,11 @@ export async function setDeferredSendTime(id: string, sendAt: string): Promise<v
   await patch(`/me/messages/${id}`, { singleValueExtendedProperties: [{ id: DEFERRED_SEND_TIME, value: sendAt }] });
 }
 
+// A draft keeps the time through a failed send and a move out of the outbox
+export async function clearDeferredSendTime(id: string): Promise<void> {
+  await patch(`/me/messages/${id}`, { singleValueExtendedProperties: [{ id: DEFERRED_SEND_TIME, value: null }] });
+}
+
 export async function sendMail(message: Message, saveToSentItems = true): Promise<void> {
   await post("/me/sendMail", { message, saveToSentItems });
 }

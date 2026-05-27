@@ -1037,6 +1037,7 @@ export const createComposeState = createAsyncThunk<ComposeState, StartComposeArg
         const attachments = draft.hasAttachments ? await messagesApi.getAttachments(draft.id!) : [];
         const initial = draftFromMessage(draft, attachments);
         savedSensitivity.set(key, initial.sensitivity);
+        sendTimes.set(key, "kept");
         return { key, mode: arg.mode, draftId: draft.id!, status: "ready", minimized: false, uploads: [], initial };
       }
       const draft = arg.mode === "forward" ?
@@ -1108,6 +1109,9 @@ let saveQueue: Promise<unknown> = Promise.resolve();
 const createdDrafts = new Map<number, string>();
 // What the draft on the server is marked as, only a change is written
 const savedSensitivity = new Map<number, MessageSensitivity>();
+// Drafts that may carry a deferred send time, by compose key. "set": this
+// compose stored one. "kept": an existing draft, an earlier one may be left.
+const sendTimes = new Map<number, "set" | "kept">();
 
 export const draftSavesSettled = () => saveQueue.then(() => undefined, () => undefined);
 
@@ -1280,12 +1284,23 @@ export const sendCompose = createAsyncThunk<number, { patch: DraftPatch; sendAt?
         if (sendAt) {
           try {
             await messagesApi.setDeferredSendTime(saved.draftId, sendAt);
+            sendTimes.set(compose.key, "set");
           } catch (err) {
             if (!(err instanceof ApiError) || !SCHEDULE_REJECTED.includes(err.status)) throw err;
             dispatch(mailSlice.actions.scheduleSendRejected());
             // t("This mailbox cannot send messages later. The message was kept as a draft.")
             dispatch(pushAlertStack({ message: "This mailbox cannot send messages later. The message was kept as a draft.", severity: "warning" }));
             return rejectWithValue("Scheduled sending not supported");
+          }
+        } else if (sendTimes.has(compose.key)) {
+          // The server would hold the message back until a time nobody sees
+          try {
+            await messagesApi.clearDeferredSendTime(saved.draftId);
+            sendTimes.delete(compose.key);
+          } catch (err) {
+            // A mailbox that does not take the property has none to remove
+            const unsupported = err instanceof ApiError && SCHEDULE_REJECTED.includes(err.status);
+            if (!unsupported || sendTimes.get(compose.key) === "set") throw err;
           }
         }
         await messagesApi.sendDraft(saved.draftId);
@@ -1295,6 +1310,7 @@ export const sendCompose = createAsyncThunk<number, { patch: DraftPatch; sendAt?
       }
       createdDrafts.delete(compose.key);
       savedSensitivity.delete(compose.key);
+      sendTimes.delete(compose.key);
       // t("Message sent")
       // t("Message scheduled")
       dispatch(pushAlertStack({ message: sendAt ? "Message scheduled" : "Message sent", severity: "success" }));
@@ -1318,6 +1334,7 @@ export const discardCompose = createAsyncThunk<number, void, ThunkApi>(
     const draftId = getState().mail.compose?.draftId || createdDrafts.get(compose.key);
     createdDrafts.delete(compose.key);
     savedSensitivity.delete(compose.key);
+    sendTimes.delete(compose.key);
     if (draftId) {
       try {
         await messagesApi.deleteMessage(draftId, true);
