@@ -34,6 +34,28 @@ export function roamingSnapshot(mail: Roamed): Omit<RoamingSettings, "updated"> 
   };
 }
 
+// The mailbox takes one value of this many bytes at most
+export const ROAMING_MAX_BYTES = 256 * 1024;
+// Left out in this order when the settings are too large, they stay in the browser
+const LARGE_PREFS: Array<keyof MailPrefs> = ["signature", "templates"];
+
+const bytes = (text: string) => new TextEncoder().encode(text).length;
+
+// What is written to the mailbox, and whether large settings had to be left out
+export function roamingDocument(snapshot: Omit<RoamingSettings, "updated">, updated: number): { json: string; trimmed: boolean } {
+  let json = JSON.stringify({ ...snapshot, updated });
+  const prefs = { ...snapshot.prefs };
+  let trimmed = false;
+  for (const key of LARGE_PREFS) {
+    if (bytes(json) <= ROAMING_MAX_BYTES) break;
+    if (!(key in prefs)) continue;
+    delete prefs[key];
+    trimmed = true;
+    json = JSON.stringify({ ...snapshot, prefs, updated });
+  }
+  return { json, trimmed };
+}
+
 const strings = (value: unknown): string[] => Array.isArray(value) ? value.filter((x): x is string => typeof x === "string") : [];
 
 // Whatever is stored may come from another version, take only what is understood

@@ -20,7 +20,7 @@ import {
   DEFAULT_MAIL_PREFS, MAX_RECENT_ARRIVALS, loadExpanded, loadFavoriteCategories, loadFavoritePeople, loadFavorites, loadFolderSorts, loadPinned, loadPrefs,
   loadRoamingStamp, saveExpanded, saveFavoriteCategories, saveFavoritePeople, saveFavorites, saveFolderSorts, savePinned, savePrefs, saveRoamingStamp,
 } from "./prefs";
-import { parseRoaming, RoamingSettings, roamingSnapshot } from "./roaming";
+import { parseRoaming, roamingDocument, RoamingSettings, roamingSnapshot } from "./roaming";
 import { loadSignatures, signatureFor } from "../settings/signatures";
 
 export const DEFAULT_SORT: MailSort = { field: "receivedDateTime", direction: "desc" };
@@ -908,15 +908,28 @@ export const fetchRoaming = createAsyncThunk<{ remote: RoamingSettings | null; a
   },
 );
 
+// What the user was last told about settings that do not reach the mailbox, said once
+let roamingNotice = "";
+
 export const pushRoaming = createAsyncThunk<number, void, ThunkApi>(
   "mail/pushRoaming",
-  async (_arg, { getState, rejectWithValue }) => {
+  async (_arg, { dispatch, getState, rejectWithValue }) => {
+    const notify = (message: string, severity: "warning" | "error") => {
+      if (message && message !== roamingNotice) dispatch(pushAlertStack({ message, severity }));
+      roamingNotice = message;
+    };
     try {
       const updated = Math.max(Date.now(), loadRoamingStamp());
-      await foldersApi.setRoamingSettings(JSON.stringify({ ...roamingSnapshot(getState().mail), updated }));
+      const { json, trimmed } = roamingDocument(roamingSnapshot(getState().mail), updated);
+      await foldersApi.setRoamingSettings(json);
       saveRoamingStamp(updated);
+      // t("Large mail settings (signature, templates) are kept in this browser only.")
+      notify(trimmed ? "Large mail settings (signature, templates) are kept in this browser only." : "", "warning");
       return updated;
     } catch (err) {
+      // The mailbox refuses the value itself, another attempt changes nothing
+      // t("The mail settings could not be saved to the mailbox.")
+      if (err instanceof ApiError && (err.status === 400 || err.status === 413)) notify("The mail settings could not be saved to the mailbox.", "error");
       return rejectWithValue(errorMessage(err));
     }
   },
