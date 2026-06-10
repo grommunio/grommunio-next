@@ -5,36 +5,24 @@ import { BrowserAuthError, InteractionRequiredAuthError, PublicClientApplication
 import type { AccountInfo } from "@azure/msal-browser";
 import type { AuthenticationProvider } from "@microsoft/microsoft-graph-client";
 import type { AppConfig } from "../config";
+import { SIGN_IN_REQUIRED, SignInRequiredError } from "../auth/types";
+import type { AuthEvents } from "../auth/types";
+import { SignInWaiter } from "../auth/waiter";
 
-// Ends up as ApiError.code
-export const SIGN_IN_REQUIRED = "SignInRequired";
-
-export class SignInRequiredError extends Error {
-  constructor(message: string) {
-    super(message);
-    this.name = SIGN_IN_REQUIRED;
-  }
-}
-
-export type AuthEvents = {
-  // Silent renewal failed. Return false when nobody can be asked to sign in
-  // again, the request then fails instead of waiting.
-  onInteractionRequired: () => boolean;
-  // The account this tab works with was signed out elsewhere
-  onAccountGone: () => void;
-};
+export { SIGN_IN_REQUIRED, SignInRequiredError };
+export type { AuthEvents };
 
 const OIDC_SCOPES = ["openid", "profile", "offline_access", "email"];
 const POPUP_BLOCKED = ["popup_window_error", "empty_window_error"];
 
 // Own provider instead of the Graph SDK one, so the IdP can be swapped later
-export class MsalAuthenticationProvider implements AuthenticationProvider {
+export class MsalAuthenticationProvider extends SignInWaiter implements AuthenticationProvider {
   private homeAccountId?: string;
   private granted?: string[];
-  private signedIn?: Promise<void>;
-  private resume?: () => void;
 
-  constructor(private msal: PublicClientApplication, private config: AppConfig, private events: AuthEvents) {}
+  constructor(private msal: PublicClientApplication, private config: AppConfig, events: AuthEvents) {
+    super(events);
+  }
 
   // Tabs share the MSAL cache, so the active account can change under a
   // loaded mailbox. Tokens are only ever requested for the pinned account.
@@ -76,22 +64,14 @@ export class MsalAuthenticationProvider implements AuthenticationProvider {
     return this.config.silentRedirectUri ? { redirectUri: this.config.silentRedirectUri } : {};
   }
 
-  async getAccessToken(): Promise<string> {
-    for (;;) {
-      // All requests wait for the one sign-in instead of starting their own
-      if (this.signedIn) await this.signedIn;
-      try {
-        const result = await this.msal.acquireTokenSilent({ scopes: this.granted || this.config.scopes, account: this.account(), ...this.frameRedirect });
-        if (!this.granted) this.remember(result.scopes || []);
-        return result.accessToken;
-      } catch (err) {
-        if (!(err instanceof InteractionRequiredAuthError)) throw err;
-        if (!this.signedIn) {
-          if (!this.events.onInteractionRequired()) throw new SignInRequiredError(err.message);
-          this.signedIn = new Promise(resolve => { this.resume = resolve; });
-        }
-      }
-    }
+  protected async acquireSilently(): Promise<string> {
+    const result = await this.msal.acquireTokenSilent({ scopes: this.granted || this.config.scopes, account: this.account(), ...this.frameRedirect });
+    if (!this.granted) this.remember(result.scopes || []);
+    return result.accessToken;
+  }
+
+  protected needsInteraction(err: unknown): boolean {
+    return err instanceof InteractionRequiredAuthError;
   }
 
   // Call from a click handler, browsers block the popup otherwise
@@ -106,7 +86,6 @@ export class MsalAuthenticationProvider implements AuthenticationProvider {
       // Navigates away
       return new Promise(() => undefined);
     }
-    this.resume?.();
-    this.signedIn = this.resume = undefined;
+    this.signedInAgain();
   }
 }
