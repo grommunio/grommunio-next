@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // SPDX-FileCopyrightText: 2024 grommunio GmbH
 
+import type { BackendKind } from "../../config";
+
 const USER_PREFIXES = ["mail.", "calendar.", "tasks.", "notes.", "search."];
 const USER_KEYS = ["pinnedMsgs"];
 
@@ -10,6 +12,12 @@ export const isUserStorageKey = (key: string) => USER_KEYS.includes(key) || USER
 const SIGNATURES_KEY = "mail.signatures";
 const PREFS_KEYS = ["mail.prefs", "calendar.prefs", SIGNATURES_KEY];
 const stashKey = (accountId: string) => `prefs.${accountId}`;
+
+// Microsoft ids stay bare, what was kept before backends could be chosen is still found
+export function accountStorageId(backend: BackendKind, accountId?: string): string | undefined {
+  if (!accountId || backend === "microsoft" || accountId.startsWith(`${backend}:`)) return accountId;
+  return `${backend}:${accountId}`;
+}
 
 // Device prefs like colorMode and lang stay
 export function clearUserStorage(accountId?: string, store?: Storage) {

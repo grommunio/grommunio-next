@@ -7,6 +7,7 @@ import { useTranslation } from "react-i18next";
 import { useAppContext } from "../azure/AppContext";
 import { useTypeDispatch, useTypeSelector } from "../store";
 import { pushAlert } from "../features/alerts/alertsSlice";
+import { isSignInCancelled } from "../auth/types";
 
 // Shown instead of redirecting from a background request, which would throw
 // away whatever is being written. Not dismissable: every request is waiting.
@@ -24,8 +25,11 @@ const SessionExpiredDialog = () => {
     try {
       await app.signInAgain();
     } catch (err) {
-      console.error(err);
-      setFailed(true);
+      // Closing the sign-in window leaves the dialog as it was
+      if (!isSignInCancelled(err)) {
+        console.error(err);
+        setFailed(true);
+      }
     } finally {
       setBusy(false);
     }

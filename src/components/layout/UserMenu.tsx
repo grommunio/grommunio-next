@@ -8,20 +8,9 @@ import { useTranslation } from "react-i18next";
 import { useAppContext } from "../../azure/AppContext";
 import { useTypeDispatch, useTypeSelector } from "../../store";
 import { pushAlert } from "../../features/alerts/alertsSlice";
-import getConfig from "../../config";
+import { isSignInCancelled } from "../../auth/types";
 import { getMyPhoto } from "../../api/user";
 import { avatarColor, initialsOf } from "../../utils";
-
-const MICROSOFT_HOSTS = ["login.microsoftonline.com", "login.live.com"];
-
-// Only Microsoft accounts have this page, other sign-in services get no link
-export function accountPageUrl(authority: string): string | null {
-  try {
-    return MICROSOFT_HOSTS.includes(new URL(authority).hostname.toLowerCase()) ? "https://myaccount.microsoft.com/" : null;
-  } catch {
-    return null;
-  }
-}
 
 const UserMenu = ({ onSettings }: { onSettings: () => void }) => {
   const { t } = useTranslation();
@@ -56,11 +45,11 @@ const UserMenu = ({ onSettings }: { onSettings: () => void }) => {
     });
   };
 
-  const switchAccount = (homeAccountId?: string) => {
+  const switchAccount = (accountId?: string) => {
     close();
-    app.switchAccount(homeAccountId).catch(err => {
+    app.switchAccount(accountId).catch(err => {
       // Closing the sign-in window is not a failure
-      if (err?.errorCode === "user_cancelled") return;
+      if (isSignInCancelled(err)) return;
       console.error(err);
       dispatch(pushAlert({ message: "Switching the account did not work. Please try again.", severity: "error" }));
     });
@@ -71,7 +60,9 @@ const UserMenu = ({ onSettings }: { onSettings: () => void }) => {
 
   const name = me.displayName || "";
   const email = me.mail || me.userPrincipalName || "";
-  const accountPage = accountPageUrl(getConfig().authority);
+  const accountPage = app.authProvider?.accountPageUrl;
+  // A backend with a single session per browser has nothing to switch to
+  const canSwitch = Boolean(app.authProvider?.switchAccount);
 
   return <>
     <Tooltip title={name || t("Account")}>
@@ -102,19 +93,21 @@ const UserMenu = ({ onSettings }: { onSettings: () => void }) => {
       )}
       <Divider />
       {/* t("Switching the account did not work. Please try again.") */}
-      {app.otherAccounts.map(account => (
-        <MenuItem key={account.homeAccountId} onClick={() => switchAccount(account.homeAccountId)}>
+      {canSwitch && app.otherAccounts.map(account => (
+        <MenuItem key={account.id} onClick={() => switchAccount(account.id)}>
           <ListItemIcon>
             <Avatar sx={{ width: 24, height: 24, bgcolor: avatarColor(account.username || account.name || ""), fontSize: 11 }}>{initialsOf(account.name || account.username)}</Avatar>
           </ListItemIcon>
           <ListItemText primary={account.name || account.username} secondary={account.name ? account.username : undefined} primaryTypographyProps={{ noWrap: true }} secondaryTypographyProps={{ noWrap: true }} />
         </MenuItem>
       ))}
-      <MenuItem onClick={() => switchAccount()}>
-        <ListItemIcon><PersonAddAltOutlined fontSize="small" /></ListItemIcon>
-        {t("Sign in with another account")}
-      </MenuItem>
-      <Divider />
+      {canSwitch && (
+        <MenuItem onClick={() => switchAccount()}>
+          <ListItemIcon><PersonAddAltOutlined fontSize="small" /></ListItemIcon>
+          {t("Sign in with another account")}
+        </MenuItem>
+      )}
+      {canSwitch && <Divider />}
       {/* t("Signing out did not work. Please try again.") */}
       <MenuItem onClick={signOut}>
         <ListItemIcon><Logout fontSize="small" /></ListItemIcon>

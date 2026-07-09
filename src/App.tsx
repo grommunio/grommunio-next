@@ -2,11 +2,9 @@
 // SPDX-FileCopyrightText: 2020-2024 grommunio GmbH
 
 import { useEffect, useState } from 'react';
-import { MsalProvider } from '@azure/msal-react';
 import { useTranslation } from 'react-i18next';
 import { CssBaseline } from '@mui/material';
 import ProvideAppContext, { useAppContext } from './azure/AppContext';
-import { getMsalInstance } from './azure/msal';
 import AppRoutes from './Routes';
 import AppLayout from './components/layout/AppLayout';
 import AppLoader from './components/AppLoader';
@@ -107,11 +105,9 @@ function Shell() {
 
 export default function App() {
   return (
-    <MsalProvider instance={getMsalInstance()}>
-      <ProvideAppContext>
-        <CssBaseline />
-        <Shell />
-      </ProvideAppContext>
-    </MsalProvider>
+    <ProvideAppContext>
+      <CssBaseline />
+      <Shell />
+    </ProvideAppContext>
   );
 }

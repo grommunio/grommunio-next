@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { clearUserStorage, isUserStorageKey, takeUserPrefs } from "../storage";
+import { accountStorageId, clearUserStorage, isUserStorageKey, takeUserPrefs } from "../storage";
 
 describe("clearUserStorage", () => {
   it("removes per-mailbox keys and keeps device preferences", () => {
@@ -55,5 +55,25 @@ describe("clearUserStorage", () => {
     expect(isUserStorageKey("mailbox")).toBe(false);
     expect(isUserStorageKey("colorMode")).toBe(false);
     expect(isUserStorageKey("notes.colors")).toBe(true);
+  });
+});
+
+describe("accountStorageId", () => {
+  it("keeps the ids of Microsoft accounts as they were", () => {
+    expect(accountStorageId("microsoft", "oid.tid")).toBe("oid.tid");
+    expect(accountStorageId("microsoft", undefined)).toBeUndefined();
+  });
+
+  it("puts the backend in front of every other id, once", () => {
+    expect(accountStorageId("grommunio", "oid.tid")).toBe("grommunio:oid.tid");
+    expect(accountStorageId("grommunio", "grommunio:mail.example.com:sub")).toBe("grommunio:mail.example.com:sub");
+    expect(accountStorageId("grommunio", undefined)).toBeUndefined();
+  });
+
+  it("keeps the same account apart per backend", () => {
+    window.localStorage.setItem("mail.prefs", JSON.stringify({ density: "compact" }));
+    clearUserStorage(accountStorageId("microsoft", "same"));
+    expect(takeUserPrefs(accountStorageId("grommunio", "same"))).toEqual({});
+    expect(takeUserPrefs(accountStorageId("microsoft", "same"))).toEqual({ mail: { density: "compact" }, calendar: undefined });
   });
 });

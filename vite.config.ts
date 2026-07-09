@@ -18,9 +18,14 @@ export default defineConfig({
       output: {
         // Big libraries get their own long-lived chunks so app updates keep them cached
         manualChunks(id) {
+          // Rollup would otherwise put the import() helper into the msal chunk and
+          // the entry would load the whole sign-in library to get at it. A chunk
+          // of their own, without imports, so no two library chunks need each other
+          if (id.includes("vite/preload-helper") || id.includes("commonjsHelpers")) return "helpers";
           if (!id.includes("node_modules")) return undefined;
           if (id.includes("@mui/x-date-pickers") || id.includes("@mui/x-data-grid") || id.includes("@mui/x-tree-view")) return "mui-x";
           if (id.includes("@mui/") || id.includes("@emotion/")) return "mui";
+          // Only fetched by import() once the Microsoft backend is used
           if (id.includes("@azure/msal")) return "msal";
           if (id.includes("react-big-calendar")) return "calendar";
           if (id.includes("@tinymce/")) return "tinymce";
