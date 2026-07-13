@@ -3,7 +3,7 @@
 
 import { PageCollection } from "@microsoft/microsoft-graph-client";
 import { Attachment, Calendar, CalendarGroup, CalendarPermission, Event, FileAttachment, ScheduleInformation } from "microsoft-graph";
-import { batch, del, get, getAll, patch, post, ReadOptions } from "./graph";
+import { batch, del, get, getAll, patch, post, ReadOptions, uploadTarget } from "./graph";
 import { EventReponseType } from "../types/calendar";
 import { fileToBase64 } from "../utils";
 
@@ -169,11 +169,12 @@ export async function addEventFileAttachment(eventId: string, file: File): Promi
   const session = await post<{ uploadUrl: string }>(`/me/events/${eventId}/attachments/createUploadSession`, {
     AttachmentItem: { attachmentType: "file", name: file.name, size: file.size, contentType },
   });
+  const uploadUrl = uploadTarget(session.uploadUrl);
   try {
     for (let offset = 0; offset < file.size; offset += UPLOAD_CHUNK) {
       const end = Math.min(offset + UPLOAD_CHUNK, file.size);
       // Pre-authenticated URL: no Authorization header
-      const response = await fetch(session.uploadUrl, {
+      const response = await fetch(uploadUrl, {
         method: "PUT",
         headers: { "Content-Type": "application/octet-stream", "Content-Range": `bytes ${offset}-${end - 1}/${file.size}` },
         body: file.slice(offset, end),
@@ -181,7 +182,7 @@ export async function addEventFileAttachment(eventId: string, file: File): Promi
       if (!response.ok) throw new Error(`Upload failed with status ${response.status}`);
     }
   } catch (err) {
-    await fetch(session.uploadUrl, { method: "DELETE" }).catch(() => undefined);
+    await fetch(uploadUrl, { method: "DELETE" }).catch(() => undefined);
     throw err;
   }
   return { name: file.name, size: file.size, contentType };

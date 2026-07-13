@@ -8,7 +8,7 @@ import {
 import { fileToBase64 } from "../utils";
 import { MessageCategory, MessageListParams, SENSITIVITY_PROPERTY } from "../types/messages";
 import { timeZoneHeaders } from "./calendar";
-import { ApiError, batch, BatchRequest, BatchResponse, client, del, get, getAll, getBlob, getNextPage, getPage, normalizeError, odataString, Page, patch, post, quoteSearch, ReadOptions, request, schedule } from "./graph";
+import { ApiError, batch, BatchRequest, BatchResponse, client, del, get, getAll, getBlob, getNextPage, getPage, normalizeError, odataString, Page, patch, post, quoteSearch, ReadOptions, request, schedule, uploadTarget } from "./graph";
 
 // A tall window in compact density shows more than 25 rows
 export const MESSAGE_PAGE_SIZE = 50;
@@ -483,13 +483,14 @@ export async function addFileAttachment(
     },
   });
 
+  const uploadUrl = uploadTarget(session.uploadUrl);
   let offset = 0;
   let result: Attachment = { name: file.name, size: file.size };
   try {
     while (offset < file.size) {
       const end = Math.min(offset + UPLOAD_CHUNK, file.size);
       // uploadUrl is pre-authenticated, don't send Authorization
-      const response = await fetch(session.uploadUrl, {
+      const response = await fetch(uploadUrl, {
         method: "PUT",
         headers: {
           "Content-Type": "application/octet-stream",
@@ -509,7 +510,7 @@ export async function addFileAttachment(
     }
   } catch (err) {
     // don't leave a dangling upload session on the draft
-    await fetch(session.uploadUrl, { method: "DELETE" }).catch(() => undefined);
+    await fetch(uploadUrl, { method: "DELETE" }).catch(() => undefined);
     throw err;
   }
   return result;

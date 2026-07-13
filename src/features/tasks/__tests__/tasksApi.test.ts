@@ -1,12 +1,15 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { getMyDayDates, getUserTasks, MY_DAY_EXTENSION, moveTask, patchTask, resetTaskExpandSupport, setMyDayDate, SMALL_TASK_ATTACHMENT, taskCopyProps } from "../../../api/tasks";
 import * as graph from "../../../api/graph";
+import { initGraphClient, resetGraphClient } from "../../../api/utils";
+import type { SessionProvider } from "../../../auth/types";
 
 vi.mock("../../../api/graph", async () => {
   const actual = await vi.importActual<typeof import("../../../api/graph")>("../../../api/graph");
   return { ...actual, get: vi.fn(), getAll: vi.fn(), post: vi.fn(), patch: vi.fn(), put: vi.fn(), del: vi.fn() };
 });
 const mocked = vi.mocked(graph);
+const session = { kind: "microsoft", graphBaseUrl: "https://graph.example.com/", graphVersion: "v1.0", getAccessToken: async () => "token" } as unknown as SessionProvider;
 
 beforeEach(() => {
   vi.resetAllMocks();
@@ -103,7 +106,8 @@ describe("moveTask", () => {
 
   it("copies a file over 3 MB through an upload session", async () => {
     const size = SMALL_TASK_ATTACHMENT + 1024;
-    mocked.post.mockImplementation(async (path: string) => path.endsWith("/createUploadSession") ? { uploadUrl: "https://upload/session" } : { id: "n" });
+    initGraphClient(session);
+    mocked.post.mockImplementation(async (path: string) => path.endsWith("/createUploadSession") ? { uploadUrl: "https://graph.example.com/upload/session" } : { id: "n" });
     mocked.getAll.mockResolvedValue([{ id: "f1" }]);
     mocked.get.mockResolvedValue({ id: "f1", name: "big.bin", contentType: "application/zip", contentBytes: btoa("x".repeat(size)) });
     mocked.put.mockResolvedValue(undefined);
@@ -111,7 +115,8 @@ describe("moveTask", () => {
     const moved = await moveTask({ id: "t", title: "x", hasAttachments: true }, "A", "B");
     expect(mocked.post).toHaveBeenLastCalledWith("/me/todo/lists/B/tasks/n/attachments/createUploadSession", { attachmentInfo: { attachmentType: "file", name: "big.bin", size, contentType: "application/zip" } });
     expect(mocked.put).toHaveBeenCalledTimes(1);
-    expect(mocked.put.mock.calls[0][0]).toBe("https://upload/session");
+    resetGraphClient();
+    expect(mocked.put.mock.calls[0][0]).toBe("https://graph.example.com/upload/session");
     expect((mocked.put.mock.calls[0][1] as Blob).size).toBe(size);
     expect(mocked.put.mock.calls[0][2]).toEqual({ headers: { "Content-Type": "application/octet-stream", "Content-Range": `bytes 0-${size - 1}/${size}` } });
     expect(mocked.del.mock.calls).toEqual([["/me/todo/lists/A/tasks/t"]]);

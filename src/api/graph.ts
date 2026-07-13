@@ -2,7 +2,8 @@
 // SPDX-FileCopyrightText: 2024 grommunio GmbH
 
 import { Client, GraphError, PageCollection } from "@microsoft/microsoft-graph-client";
-import { graphClient } from "./utils";
+import { currentSession } from "../auth/session";
+import { graphBaseOrigin, graphClient } from "./utils";
 
 // Typed helpers over the Graph SDK: paging, query options, error mapping.
 // Plain OData only, so it works against any Graph-compatible backend.
@@ -44,8 +45,11 @@ export const NO_CONNECTION = "No connection. Check your network and try again.";
 export const NETWORK_ERROR = "NetworkError";
 export const ABORTED = "Aborted";
 
+export const FOREIGN_LINK = "ForeignLink";
+
 export const isAborted = (err: unknown): boolean => err instanceof ApiError && err.code === ABORTED;
 export const isNetworkError = (err: unknown): boolean => err instanceof ApiError && err.code === NETWORK_ERROR;
+export const isForeignLink = (err: unknown): boolean => err instanceof ApiError && err.code === FOREIGN_LINK;
 
 // The backend cannot do what was asked, trying again will not help
 const UNSUPPORTED = new Set([400, 404, 405, 501]);
@@ -264,6 +268,56 @@ export function del(path: string): Promise<void> {
   return send<void>(() => client().api(path).delete(), "write");
 }
 
+const foreignLink = () => new ApiError("The server sent a link that leads to another server, it was not followed", 0, FOREIGN_LINK);
+
+const SCHEME = /^[a-z][a-z0-9+.-]*:/i;
+
+// Control characters are dropped and a backslash is read as a slash by URL parsers
+const isAmbiguous = (link: string) => link !== link.trim() || [...link].some(c => c < " " || c === "\x7f" || c === "\\");
+
+// Origin of an absolute link, undefined for a relative one. Whatever the SDK
+// and fetch could read as two different servers is refused.
+function originOf(link: string): string | undefined {
+  if (typeof link !== "string" || !link || isAmbiguous(link)) throw foreignLink();
+  if (!SCHEME.test(link)) {
+    // "//host" names a server, and the SDK takes "https://" anywhere in a path for one
+    if (link.startsWith("//") || link.includes("https://")) throw foreignLink();
+    return undefined;
+  }
+  let url: URL;
+  try {
+    url = new URL(link);
+  } catch {
+    throw foreignLink();
+  }
+  if (url.username || url.password) throw foreignLink();
+  return url.origin;
+}
+
+// Next page, delta and upload links come out of a response. They are followed
+// on the server the client talks to and nowhere else: the SDK would send the
+// token to every Microsoft Graph host as well.
+export function checkLink(link: string): string {
+  const origin = originOf(link);
+  if (origin !== undefined && origin !== graphBaseOrigin()) throw foreignLink();
+  return link;
+}
+
+// Outlook keeps the upload sessions of mail and events on its own hosts, they take no token
+const OUTLOOK_UPLOAD_ORIGINS = new Set(["https://outlook.office.com", "https://outlook.office365.com"]);
+
+// Absolute URL for an upload session that is fed with fetch instead of the SDK
+export function uploadTarget(uploadUrl: string): string {
+  const base = graphBaseOrigin();
+  const origin = originOf(uploadUrl);
+  if (!base) throw foreignLink();
+  // fetch would resolve it against the page
+  if (origin === undefined) return new URL(uploadUrl, base).href;
+  if (origin === base) return uploadUrl;
+  if (currentSession()?.kind === "microsoft" && OUTLOOK_UPLOAD_ORIGINS.has(origin)) return uploadUrl;
+  throw foreignLink();
+}
+
 export type Page<T> = {
   value: T[];
   nextLink?: string;
@@ -278,7 +332,7 @@ export async function getPage<T>(path: string, options?: QueryOptions): Promise<
 
 // Pass the headers of the first request (Prefer) again
 export async function getNextPage<T>(nextLink: string, headers?: Record<string, string>, options?: ReadOptions): Promise<Page<T>> {
-  const response: PageCollection = await get(nextLink, headers || options ? { headers, ...options } : undefined);
+  const response: PageCollection = await get(checkLink(nextLink), headers || options ? { headers, ...options } : undefined);
   return toPage<T>(response);
 }
 
@@ -306,7 +360,7 @@ export async function getAll<T>(path: string, options?: QueryOptions, limit = 50
   result.push(...page.value);
   while (page.nextLink && result.length < limit) {
     // Later pages need the headers again (Prefer) but no query options
-    page = await getPage<T>(page.nextLink, { headers: options?.headers, background: options?.background, signal: options?.signal });
+    page = await getPage<T>(checkLink(page.nextLink), { headers: options?.headers, background: options?.background, signal: options?.signal });
     result.push(...page.value);
   }
   if (page.nextLink || result.length > limit) {
