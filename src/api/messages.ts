@@ -8,7 +8,7 @@ import {
 import { fileToBase64 } from "../utils";
 import { MessageCategory, MessageListParams, SENSITIVITY_PROPERTY } from "../types/messages";
 import { timeZoneHeaders } from "./calendar";
-import { ApiError, batch, BatchRequest, BatchResponse, client, del, get, getAll, getBlob, getNextPage, getPage, normalizeError, odataString, Page, patch, post, quoteSearch, ReadOptions, request, schedule, uploadTarget } from "./graph";
+import { ApiError, batch, BatchRequest, BatchResponse, client, del, get, getAll, getBlob, getNextPage, getPage, normalizeError, odataString, Page, patch, post, putChunk, quoteSearch, ReadOptions, request, schedule, uploadTarget } from "./graph";
 
 // A tall window in compact density shows more than 25 rows
 export const MESSAGE_PAGE_SIZE = 50;
@@ -489,18 +489,7 @@ export async function addFileAttachment(
   try {
     while (offset < file.size) {
       const end = Math.min(offset + UPLOAD_CHUNK, file.size);
-      // uploadUrl is pre-authenticated, don't send Authorization
-      const response = await fetch(uploadUrl, {
-        method: "PUT",
-        headers: {
-          "Content-Type": "application/octet-stream",
-          "Content-Range": `bytes ${offset}-${end - 1}/${file.size}`,
-        },
-        body: file.slice(offset, end),
-      });
-      if (!response.ok) {
-        throw new Error(`Upload failed with status ${response.status}`);
-      }
+      const response = await putChunk(uploadUrl, file.slice(offset, end), offset, file.size);
       if (response.status === 201) {
         const location = response.headers.get("Location");
         result = { ...result, id: location?.match(/Attachments\('([^']+)'\)/)?.[1] || location?.split("/").pop() };

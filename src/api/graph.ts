@@ -94,6 +94,8 @@ function pause(seconds: number) {
   pauseTimer = setTimeout(() => { pauseTimer = undefined; pump(); }, seconds * 1000);
 }
 
+const sleep = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms));
+
 // First in, first out. Changes the user made go ahead of queued reads.
 export function schedule<T>(task: () => Promise<T>, priority: Priority = "read", weight = 1): Promise<T> {
   return new Promise<T>((resolve, reject) => {
@@ -316,6 +318,29 @@ export function uploadTarget(uploadUrl: string): string {
   if (origin === base) return uploadUrl;
   if (currentSession()?.kind === "microsoft" && OUTLOOK_UPLOAD_ORIGINS.has(origin)) return uploadUrl;
   throw foreignLink();
+}
+
+const CHUNK_RETRIES = 3;
+
+// One piece of an upload session, sent with fetch: the URL is pre-authenticated
+// and takes no Authorization header. A busy server (429/503/504) keeps the
+// session and what it has, so the same piece is sent again after Retry-After.
+export async function putChunk(uploadUrl: string, data: Blob, offset: number, total: number): Promise<Response> {
+  for (let attempt = 0; ; attempt++) {
+    const response = await fetch(uploadUrl, {
+      method: "PUT",
+      headers: {
+        "Content-Type": "application/octet-stream",
+        "Content-Range": `bytes ${offset}-${offset + data.size - 1}/${total}`,
+      },
+      body: data,
+    });
+    if (response.ok) return response;
+    if (!RETRYABLE.has(response.status) || attempt >= CHUNK_RETRIES) throw new Error(`Upload failed with status ${response.status}`);
+    const header = Number(response.headers.get("Retry-After"));
+    const seconds = Number.isFinite(header) && header > 0 ? header : 2 ** attempt;
+    await sleep(Math.min(seconds, MAX_RETRY_WAIT) * 1000);
+  }
 }
 
 export type Page<T> = {
