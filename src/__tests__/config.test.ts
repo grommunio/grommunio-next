@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { readFileSync } from "node:fs";
 import { DEFAULT_GROMMUNIO_SCOPES, DEFAULT_SCOPES, resolveConfig, validateConfig } from "../config";
 
 const flat = {
@@ -99,6 +100,13 @@ describe("resolveConfig", () => {
   it("reports every problem at once", () => {
     expect(() => resolveConfig({ authority: "x", interactionType: "frame", scopes: [1] }))
       .toThrow("Invalid config.json: authority must be an absolute URL; scopes must be an array of strings; interactionType must be \"redirect\" or \"popup\"");
+  });
+
+  it("accepts the example config", () => {
+    const example = JSON.parse(readFileSync("public/config.example.json", "utf8"));
+    const config = resolveConfig(example);
+    expect(config.backends).toEqual(["grommunio", "microsoft"]);
+    expect(config.grommunio?.scopes).toEqual(DEFAULT_GROMMUNIO_SCOPES);
   });
 });
 

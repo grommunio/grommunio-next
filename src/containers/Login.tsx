@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // SPDX-FileCopyrightText: 2020-2024 grommunio GmbH
 
-import { Alert, Box, Button, CircularProgress, IconButton, Menu, MenuItem, Paper, Tooltip, Typography } from "@mui/material";
-import { Login as LoginIcon, Translate } from "@mui/icons-material";
-import { MouseEvent, useState } from "react";
+import { Alert, Box, Button, CircularProgress, IconButton, Menu, MenuItem, Paper, Stack, Tooltip, Typography } from "@mui/material";
+import { Login as LoginIcon, Microsoft as MicrosoftIcon, Translate } from "@mui/icons-material";
+import { MouseEvent, useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import GrommunioLogo from "../components/logos/GrommunioLogo";
 import { getLangs } from "../utils";
@@ -13,6 +13,19 @@ import { setLanguage } from "../features/settings/settingsSlice";
 import { setExplicitLanguage } from "../features/settings/language";
 import { useThemeSettings } from "../components/ThemeContext";
 import getConfig from "../config";
+import type { AppConfig, BackendKind } from "../config";
+import { isSignInCancelled } from "../auth/types";
+
+// An enabled backend whose client registration was never filled in
+export function isMisconfigured(config: AppConfig, kind: BackendKind): boolean {
+  if (kind === "grommunio") return !config.grommunio?.clientId;
+  return !config.appId || config.appId === "YOUR_APP_ID";
+}
+
+// The redirect sign-in of a provider that reports its failure after the page is back
+type SignInErrorSource = {
+  takeSignInError?: () => Error | undefined;
+};
 
 const Login = () => {
   const { t, i18n } = useTranslation();
@@ -21,22 +34,27 @@ const Login = () => {
   const language = useTypeSelector(state => state.settings.language);
   const { mode } = useThemeSettings();
   const [langsAnchor, setLangsAnchor] = useState<HTMLElement | null>(null);
-  const [busy, setBusy] = useState(false);
+  const [busy, setBusy] = useState<BackendKind | null>(null);
   const [error, setError] = useState<string | null>(null);
   const config = getConfig();
+  const backends = config.backends;
+  const choice = backends.length > 1;
 
-  const handleLogin = async () => {
+  useEffect(() => {
+    const failure = (app.authProvider as SignInErrorSource | undefined)?.takeSignInError?.();
+    if (failure && !isSignInCancelled(failure)) setError(failure.message);
+  }, [app.authProvider]);
+
+  const handleLogin = (kind: BackendKind) => async () => {
     setError(null);
-    setBusy(true);
+    setBusy(kind);
     try {
-      await app.signIn();
+      await app.signIn({ kind });
     } catch (err: any) {
-      // user_cancelled etc. are not worth an error message
-      if (!/cancel|closed/i.test(err?.errorCode || err?.message || "")) {
-        setError(err?.message || String(err));
-      }
+      // Closing the sign-in window is not worth an error message
+      if (!isSignInCancelled(err)) setError(err?.message || String(err));
     } finally {
-      setBusy(false);
+      setBusy(null);
     }
   };
 
@@ -47,7 +65,22 @@ const Login = () => {
     setLangsAnchor(null);
   };
 
-  const misconfigured = !config.appId || config.appId === "YOUR_APP_ID";
+  const warning = (kind: BackendKind) => {
+    if (kind === "grommunio") return t("The grommunio sign-in is not configured yet: set grommunio.clientId in config.json.");
+    return choice
+      ? t("The Microsoft sign-in is not configured yet: set appId in config.json.")
+      : t("The application is not configured yet: set appId in config.json.");
+  };
+
+  const label = (kind: BackendKind) => {
+    if (!choice) return t("Sign in");
+    return kind === "grommunio" ? t("Sign in with grommunio") : t("Sign in with Microsoft");
+  };
+
+  const icon = (kind: BackendKind) => {
+    if (busy === kind) return <CircularProgress size={18} color="inherit" />;
+    return choice && kind === "microsoft" ? <MicrosoftIcon /> : <LoginIcon />;
+  };
 
   return (
     <Box
@@ -76,27 +109,32 @@ const Login = () => {
         <Typography variant="body2" color="text.secondary" sx={{ mb: 4 }}>
           {t("Sign in with your account to access mail, calendar, contacts and tasks.")}
         </Typography>
-        {misconfigured && (
-          <Alert severity="warning" sx={{ mb: 2, textAlign: "left" }}>
-            {t("The application is not configured yet: set appId in config.json.")}
+        {backends.filter(kind => isMisconfigured(config, kind)).map(kind => (
+          <Alert key={kind} severity="warning" sx={{ mb: 2, textAlign: "left" }}>
+            {warning(kind)}
           </Alert>
-        )}
+        ))}
         {(error || app.error) && (
           <Alert severity="error" sx={{ mb: 2, textAlign: "left" }} onClose={() => { setError(null); app.clearError(); }}>
             {error || app.error?.message}
           </Alert>
         )}
-        <Button
-          fullWidth
-          size="large"
-          variant="contained"
-          startIcon={busy ? <CircularProgress size={18} color="inherit" /> : <LoginIcon />}
-          onClick={handleLogin}
-          disabled={busy || misconfigured}
-          sx={{ py: 1.25 }}
-        >
-          {t("Sign in")}
-        </Button>
+        <Stack spacing={1.5}>
+          {backends.map((kind, index) => (
+            <Button
+              key={kind}
+              fullWidth
+              size="large"
+              variant={index === 0 ? "contained" : "outlined"}
+              startIcon={icon(kind)}
+              onClick={handleLogin(kind)}
+              disabled={busy !== null || isMisconfigured(config, kind)}
+              sx={{ py: 1.25 }}
+            >
+              {label(kind)}
+            </Button>
+          ))}
+        </Stack>
         <Typography variant="caption" color="text.secondary" sx={{ display: "block", mt: 3 }}>
           {t("You will be redirected to your identity provider.")}
         </Typography>

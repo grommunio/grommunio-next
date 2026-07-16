@@ -1,8 +1,15 @@
 {
+  "backends": ["grommunio", "microsoft"],
+  "redirectUri": "http://localhost:3000",
+  "interactionType": "redirect",
   "appId": "YOUR_APP_ID",
   "authority": "https://login.microsoftonline.com/common",
-  "redirectUri": "http://localhost:3000",
   "graphBaseUrl": "https://graph.microsoft.com/",
   "graphVersion": "v1.0",
-  "interactionType": "redirect"
+  "grommunio": {
+    "authority": "https://mail.example.com/auth/realms/grommunio",
+    "clientId": "grommunio-next",
+    "scopes": ["openid", "profile", "gromox_graph"],
+    "graphBaseUrl": "https://mail.example.com/"
+  }
 }
