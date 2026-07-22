@@ -8,7 +8,7 @@ import i18n from '../i18n';
 import { getUser } from '../api/user';
 import { initGraphClient, resetGraphClient } from '../api/utils';
 import { setDayjsLocale } from '../features/calendar/dates';
-import { accountStorageId, clearUserStorage, takeUserPrefs } from '../features/session/storage';
+import { accountStorageId, claimUserStorage, clearUserStorage, takeUserPrefs } from '../features/session/storage';
 import { updatePrefs } from '../features/mail/mailSlice';
 import { updateCalendarPrefs } from '../features/calendar/calendarSlice';
 import { forgetLocations } from '../components/layout/lastLocation';
@@ -170,6 +170,12 @@ function useProvideAppContext(): AppContext {
 
   const loadUser = useCallback(async (session: SessionProvider) => {
     const owner = accountStorageId(session.kind, session.accountId);
+    if (claimUserStorage(owner, session.kind === "microsoft")) {
+      // The store was filled from what another account left behind, start over without it
+      forgetLocations();
+      window.location.reload();
+      return new Promise<void>(() => undefined);
+    }
     initGraphClient(session);
     const graphUser = await getUser(session);
     // Signing out cleared the settings of this account, bring them back

@@ -9,6 +9,7 @@ import { SIGN_IN_REQUIRED } from "../../auth/types";
 import type { AuthAccount, AuthEvents } from "../../auth/types";
 import { graphBaseOrigin, graphClient, initGraphClient, resetGraphClient } from "../../api/utils";
 import { getUser } from "../../api/user";
+import { OWNER_KEY } from "../../features/session/storage";
 import { setMe } from "../../features/session/sessionSlice";
 
 const mocks = vi.hoisted(() => {
@@ -217,6 +218,7 @@ describe("ProvideAppContext", () => {
     expect(result.current.user?.email).toBe("a@example.com");
     expect(store.getState().session.authenticated).toBe(true);
     expect(graphBaseOrigin()).toBe("https://graph.microsoft.com");
+    expect(window.localStorage.getItem(OWNER_KEY)).toBe("home-1");
   });
 
   it("signs in to the chosen backend and remembers it", async () => {
@@ -233,6 +235,7 @@ describe("ProvideAppContext", () => {
     expect(result.current.backend).toBe("grommunio");
     expect(result.current.user?.displayName).toBe("A");
     expect(graphBaseOrigin()).toBe("https://mail.example.com");
+    expect(window.localStorage.getItem(OWNER_KEY)).toBe("grommunio:mail.example.com:sub");
   });
 
   it("loads nothing when the sign-in leaves the page", async () => {
@@ -293,6 +296,26 @@ describe("ProvideAppContext", () => {
     expect(result.current.unreachable).toBe(false);
   });
 
+  it("starts over when the device still holds the data of another account", async () => {
+    window.localStorage.setItem(OWNER_KEY, "home-1");
+    window.localStorage.setItem("mail.favoriteFolders", "[\"a\"]");
+    await signedIn("grommunio", "grommunio:mail.example.com:sub");
+    mount();
+    await waitFor(() => expect(reload).toHaveBeenCalledTimes(1));
+    expect(window.localStorage.getItem("mail.favoriteFolders")).toBeNull();
+    expect(window.localStorage.getItem(OWNER_KEY)).toBe("grommunio:mail.example.com:sub");
+    expect(loadsUser).not.toHaveBeenCalled();
+  });
+
+  it("keeps what a Microsoft account stored before owners were recorded", async () => {
+    window.localStorage.setItem("mail.favoriteFolders", "[\"a\"]");
+    await signedIn("microsoft", "home-1");
+    const { result } = mount();
+    await waitFor(() => expect(result.current.loading).toBe(false));
+    expect(reload).not.toHaveBeenCalled();
+    expect(window.localStorage.getItem("mail.favoriteFolders")).toBe("[\"a\"]");
+  });
+
   it("clears the mailbox data and the Graph client at sign-out", async () => {
     const session = await signedIn("grommunio", "grommunio:mail.example.com:sub");
     const { result } = mount();
@@ -303,6 +326,7 @@ describe("ProvideAppContext", () => {
     expect(session.signOut).toHaveBeenCalledTimes(1);
     expect(graphClient).toBeUndefined();
     expect(window.localStorage.getItem("mail.favoriteFolders")).toBeNull();
+    expect(window.localStorage.getItem(OWNER_KEY)).toBeNull();
     expect(window.localStorage.getItem("prefs.grommunio:mail.example.com:sub")).not.toBeNull();
     expect(window.localStorage.getItem(BACKEND_KEY)).toBeNull();
   });

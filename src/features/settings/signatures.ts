@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // SPDX-FileCopyrightText: 2024 grommunio GmbH
 
+import { ownsUserStorage } from "../session/storage";
+
 export type Signature = { id: string; name: string; html: string };
 
 export type SignatureStore = {
@@ -28,7 +30,8 @@ export function normalizeSignatures(value: any): SignatureStore {
 // Older versions kept one signature in the mail preferences
 export function loadSignatures(legacy: LegacyPrefs, name: string, storage?: Storage): SignatureStore {
   try {
-    const raw = (storage || window.localStorage).getItem(SIGNATURES_KEY);
+    // Those of another account once it took the per-mailbox keys over
+    const raw = storage || ownsUserStorage() ? (storage || window.localStorage).getItem(SIGNATURES_KEY) : null;
     if (raw) return normalizeSignatures(JSON.parse(raw));
   } catch {
     // Damaged or unreadable, fall back to the old signature
@@ -42,8 +45,10 @@ export function loadSignatures(legacy: LegacyPrefs, name: string, storage?: Stor
   };
 }
 
-export const saveSignatures = (settings: SignatureStore, storage?: Storage) =>
+export const saveSignatures = (settings: SignatureStore, storage?: Storage) => {
+  if (!storage && !ownsUserStorage()) return;
   (storage || window.localStorage).setItem(SIGNATURES_KEY, JSON.stringify(settings));
+};
 
 export function signatureFor(settings: SignatureStore, kind: "new" | "reply"): Signature | undefined {
   const id = kind === "new" ? settings.defaultNew : settings.defaultReply;
