@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { Provider } from "react-redux";
 import store from "../../store";
-import ProvideAppContext, { needsSignIn, sessionOf, startSession, useAppContext } from "../AppContext";
+import ProvideAppContext, { needsSignIn, refusedAccount, sessionOf, startSession, useAppContext } from "../AppContext";
 import { BACKEND_KEY, currentSession, setCurrentSession } from "../../auth/session";
 import { SIGN_IN_REQUIRED } from "../../auth/types";
 import type { AuthAccount, AuthEvents } from "../../auth/types";
@@ -294,6 +294,52 @@ describe("ProvideAppContext", () => {
     const { result } = mount();
     await waitFor(() => expect(result.current.loading).toBe(false));
     expect(result.current.unreachable).toBe(false);
+  });
+
+  it("says why when a grommunio server refuses the account and lets it go", async () => {
+    const session = await signedIn("grommunio", "grommunio:mail.example.com:sub");
+    loadsUser.mockRejectedValue({ status: 401 });
+    const { result } = mount();
+    await waitFor(() => expect(result.current.loading).toBe(false));
+    expect(session.release).toHaveBeenCalledTimes(1);
+    expect(session.release).toHaveBeenCalledWith(true);
+    expect(result.current.error?.message).toMatch(/did not accept this account/);
+  });
+
+  it("does not call a grommunio account refused when the user gives up waiting", async () => {
+    const session = await signedIn("grommunio", "grommunio:mail.example.com:sub");
+    loadsUser.mockRejectedValue({ status: 503 });
+    const { result } = mount();
+    await waitFor(() => expect(result.current.unreachable).toBe(true));
+    act(() => result.current.cancelRestore());
+    expect(result.current.loading).toBe(false);
+    expect(session.release.mock.calls.every(args => args[0] !== true)).toBe(true);
+  });
+
+  it("gives no reason for a session that only ran out", async () => {
+    const session = await signedIn("grommunio", "grommunio:mail.example.com:sub");
+    loadsUser.mockRejectedValue({ code: SIGN_IN_REQUIRED });
+    const { result } = mount();
+    await waitFor(() => expect(result.current.loading).toBe(false));
+    expect(session.release.mock.calls.every(args => args[0] !== true)).toBe(true);
+    expect(result.current.error).toBeUndefined();
+    expect(refusedAccount({ status: 401 }, "microsoft")).toBe(false);
+    expect(refusedAccount({ status: 403 }, "grommunio")).toBe(false);
+  });
+
+  it("lets an account go that the server refuses right after a popup sign-in", async () => {
+    mocks.config.backends = ["grommunio"];
+    mocks.config.interactionType = "popup";
+    const { result } = mount();
+    await waitFor(() => expect(result.current.loading).toBe(false));
+    fake("grommunio").signsIn = "grommunio:mail.example.com:sub";
+    loadsUser.mockRejectedValue({ status: 401 });
+    let failure: Error | undefined;
+    await act(() => result.current.signIn({ kind: "grommunio" }).catch(err => { failure = err; }));
+    expect(failure?.message).toMatch(/did not accept this account/);
+    expect(fake("grommunio").release).toHaveBeenCalledTimes(1);
+    expect(fake("grommunio").release).toHaveBeenCalledWith(true);
+    expect(result.current.user).toBeUndefined();
   });
 
   it("starts over when the device still holds the data of another account", async () => {

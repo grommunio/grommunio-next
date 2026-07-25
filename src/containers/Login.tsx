@@ -25,6 +25,9 @@ export function isMisconfigured(config: AppConfig, kind: BackendKind): boolean {
 // The redirect sign-in of a provider that reports its failure after the page is back
 type SignInErrorSource = {
   takeSignInError?: () => Error | undefined;
+  // Holds an account the server refused. The identity provider would sign it
+  // in again, only a sign-out there lets somebody else in.
+  released?: boolean;
 };
 
 const Login = () => {
@@ -55,6 +58,17 @@ const Login = () => {
       if (!isSignInCancelled(err)) setError(err?.message || String(err));
     } finally {
       setBusy(null);
+    }
+  };
+
+  const held = Boolean((app.authProvider as SignInErrorSource | undefined)?.released);
+
+  const handleSignOut = async () => {
+    setError(null);
+    try {
+      await app.signOut();
+    } catch (err: any) {
+      setError(err?.message || String(err));
     }
   };
 
@@ -135,6 +149,11 @@ const Login = () => {
             </Button>
           ))}
         </Stack>
+        {held && (
+          <Button size="small" color="inherit" onClick={handleSignOut} disabled={busy !== null} sx={{ mt: 1.5 }}>
+            {t("Sign out and use another account")}
+          </Button>
+        )}
         <Typography variant="caption" color="text.secondary" sx={{ display: "block", mt: 3 }}>
           {t("You will be redirected to your identity provider.")}
         </Typography>

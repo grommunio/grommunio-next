@@ -102,6 +102,16 @@ export function needsSignIn(err: { status?: number; code?: string }, backend: Ba
   return err.status === 401 || (err.status === 403 && backend === "microsoft") || err.code === SIGN_IN_REQUIRED;
 }
 
+// The identity provider signed the account in and the server turns its token
+// down: no mailbox, or the server does not trust the sign-in service. Signing
+// in again brings the same answer, so the sign-in page has to say why.
+export function refusedAccount(err: { status?: number }, backend: BackendKind): boolean {
+  return backend === "grommunio" && err.status === 401;
+}
+
+// t("The server did not accept this account. It may have no mailbox there. Sign in with another account or ask your administrator.")
+const ACCOUNT_REFUSED = "The server did not accept this account. It may have no mailbox there. Sign in with another account or ask your administrator.";
+
 const sessions = new Map<BackendKind, SessionProvider>();
 
 function createSession(kind: BackendKind): SessionProvider {
@@ -210,7 +220,9 @@ function useProvideAppContext(): AppContext {
       })
       .catch((err: any) => {
         if (needsSignIn(err, provider.kind)) {
-          provider.release?.();
+          const refused = refusedAccount(err, provider.kind);
+          provider.release?.(refused);
+          if (refused) setError({ message: i18n.t(ACCOUNT_REFUSED) });
           setLoading(false);
         } else {
           setUnreachable(true);
@@ -278,7 +290,14 @@ function useProvideAppContext(): AppContext {
     await session.signIn();
     // In redirect mode the browser is leaving by now
     if (!session.hasSession()) return;
-    await loadUser(session);
+    try {
+      await loadUser(session);
+    } catch (err: any) {
+      if (!refusedAccount(err, session.kind)) throw err;
+      // Kept, the next click would only find the same account again
+      session.release?.(true);
+      throw new Error(i18n.t(ACCOUNT_REFUSED));
+    }
   }, [provider, config, loadUser]);
 
   const signInAgain = useCallback(async () => {

@@ -109,6 +109,23 @@ describe("Login", () => {
     expect((await screen.findByRole("alert")).textContent).toContain("The server refused the sign-in");
   });
 
+  it("offers the sign-out only while an account is held that the server refused", async () => {
+    const signOut = vi.fn(async () => undefined);
+    const view = setup({ backends: ["grommunio"], grommunio }, { authProvider: { released: false }, signOut });
+    expect(screen.queryByRole("button", { name: "Sign out and use another account" })).toBeNull();
+    view.unmount();
+    setup({ backends: ["grommunio"], grommunio }, { authProvider: { released: true }, signOut });
+    fireEvent.click(button("Sign out and use another account"));
+    await waitFor(() => expect(signOut).toHaveBeenCalledTimes(1));
+  });
+
+  it("reports a sign-out the identity provider could not be reached for", async () => {
+    const signOut = vi.fn(async () => { throw new Error("The identity provider is not reachable"); });
+    setup({ backends: ["grommunio"], grommunio }, { authProvider: { released: true }, signOut });
+    fireEvent.click(button("Sign out and use another account"));
+    expect((await screen.findByRole("alert")).textContent).toContain("not reachable");
+  });
+
   it("does not report a sign-in the user went back from", () => {
     const takeSignInError = vi.fn().mockReturnValueOnce(new SignInCancelledError()).mockReturnValue(undefined);
     setup({ backends: ["grommunio"], grommunio }, { authProvider: { takeSignInError } });
