@@ -1,9 +1,89 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { putChunk } from "../graph";
+import { Client } from "@microsoft/microsoft-graph-client";
+
+type Handler = (url: string, init: RequestInit) => unknown;
+let handler: Handler = () => ({});
+const calls: string[] = [];
+
+const testClient = Client.initWithMiddleware({
+  baseUrl: "https://mail.example.com/v1.0/",
+  middleware: {
+    execute: async (context: any) => {
+      const url = typeof context.request === "string" ? context.request : context.request.url;
+      calls.push(url);
+      const result = await handler(url, context.options);
+      context.response = result instanceof Response ? result : new Response(JSON.stringify(result), {
+        status: 200, headers: { "Content-Type": "application/json" },
+      });
+    },
+  } as any,
+});
+
+vi.mock("../utils", () => ({ get graphClient() { return testClient; }, graphBaseOrigin: () => "https://mail.example.com" }));
+
+const { get, post, batch, putChunk } = await import("../graph");
+const { setCurrentSession } = await import("../../auth/session");
+
+// In small steps, the SDK reads response bodies outside the fake clock
+const advance = async (ms: number) => {
+  for (let elapsed = 0; elapsed < ms; elapsed += 100) await vi.advanceTimersByTimeAsync(100);
+};
+
+const busy = (retryAfter: string) => new Response(JSON.stringify({ error: { code: "ErrorServerBusy", message: "E-6161" } }), {
+  status: 429, headers: { "Content-Type": "application/json", "Retry-After": retryAfter },
+});
 
 afterEach(() => {
+  calls.length = 0;
+  handler = () => ({});
+  setCurrentSession(undefined);
   vi.useRealTimers();
   vi.unstubAllGlobals();
+});
+
+describe("throttling on the grommunio backend", () => {
+  it("lets other requests through while a refused one waits", async () => {
+    vi.useFakeTimers();
+    setCurrentSession({ kind: "grommunio" } as any);
+    let sessions = 0;
+    handler = url => url.includes("createUploadSession") && !sessions++ ? busy("30") : { ok: true };
+    const session = post<any>("/me/messages/1/attachments/createUploadSession", {});
+    await advance(100);
+    await expect(get("/me/mailFolders")).resolves.toEqual({ ok: true });
+    expect(calls).toHaveLength(2);
+    await advance(30000);
+    await expect(session).resolves.toEqual({ ok: true });
+    expect(calls).toHaveLength(3);
+  });
+
+  it("does not hold the queue for a throttled $batch item either", async () => {
+    vi.useFakeTimers();
+    setCurrentSession({ kind: "grommunio" } as any);
+    let batches = 0;
+    handler = url => url.endsWith("$batch")
+      ? { responses: [batches++ ? { id: "1", status: 200 } : { id: "1", status: 429, headers: { "Retry-After": "5" } }] }
+      : { ok: true };
+    const result = batch([{ id: "1", method: "GET", url: "/me/messages?$filter=x" }]);
+    await advance(100);
+    await expect(get("/me/calendars")).resolves.toEqual({ ok: true });
+    await advance(5000);
+    expect((await result)[0].status).toBe(200);
+  });
+
+  it("still holds everything back for a mailbox throttle of Exchange", async () => {
+    vi.useFakeTimers();
+    setCurrentSession({ kind: "microsoft" } as any);
+    let first = true;
+    handler = url => url.includes("/me/a") && first ? (first = false, busy("3")) : { ok: true };
+    const a = get("/me/a");
+    await advance(100);
+    const b = get("/me/b");
+    await advance(2000);
+    expect(calls).toHaveLength(1);
+    await advance(1000);
+    await expect(a).resolves.toEqual({ ok: true });
+    await expect(b).resolves.toEqual({ ok: true });
+  });
 });
 
 describe("putChunk", () => {

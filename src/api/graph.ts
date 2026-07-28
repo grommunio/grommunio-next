@@ -96,6 +96,14 @@ function pause(seconds: number) {
 
 const sleep = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms));
 
+// Exchange throttles the whole mailbox, so everything waits. gromox answers
+// 429 for the limit of one route (upload sessions, searches, large reads):
+// there only the refused request waits and the others go on.
+function holdBack(seconds: number): Promise<void> | void {
+  if (currentSession()?.kind !== "grommunio") return pause(seconds);
+  return sleep(seconds * 1000);
+}
+
 // First in, first out. Changes the user made go ahead of queued reads.
 export function schedule<T>(task: () => Promise<T>, priority: Priority = "read", weight = 1): Promise<T> {
   return new Promise<T>((resolve, reject) => {
@@ -132,8 +140,8 @@ export function retryWait(err: unknown, attempt: number, idempotent: boolean): n
   return Math.min(seconds, MAX_THROTTLE_WAIT);
 }
 
-// Every Graph call goes through here. A throttled response holds back the
-// whole queue for Retry-After, so the waiting requests do not run into it too.
+// Every Graph call goes through here. A throttled response of Exchange holds
+// back the whole queue for Retry-After, so the waiting requests do not run into it too.
 async function send<T>(task: () => Promise<T>, priority: Priority, idempotent = true, signal?: AbortSignal, weight = 1): Promise<T> {
   // A read after this change must not join one that was sent before it
   if (priority === "write") inFlight.clear();
@@ -151,7 +159,7 @@ async function send<T>(task: () => Promise<T>, priority: Priority, idempotent = 
       } catch (err) {
         const wait = retryWait(err, attempt, idempotent);
         if (wait === undefined) throw normalizeError(err);
-        pause(wait);
+        await holdBack(wait);
       }
     }
   } finally {
@@ -435,7 +443,7 @@ async function postBatch<T>(chunk: BatchRequest[]): Promise<Map<string, BatchRes
 
 // The mailbox runs the parts of a $batch call side by side, so a call carries
 // as many as the limit allows and takes that many slots. Throttled items (429/503/504) get one retry
-// after Retry-After, which holds back all other requests as well.
+// after Retry-After, which on Exchange holds back all other requests as well.
 // Failures only show up in each item's status.
 export async function batch<T = any>(requests: BatchRequest[]): Promise<BatchResponse<T>[]> {
   const results: BatchResponse<T>[] = [];
@@ -450,7 +458,7 @@ export async function batch<T = any>(requests: BatchRequest[]): Promise<BatchRes
     const byId = await postBatch<T>(chunk);
     const throttled = chunk.map(r => byId.get(r.id)).filter((r): r is BatchResponse<T> => !!r && RETRYABLE.has(r.status));
     if (throttled.length) {
-      pause(retryDelay(throttled));
+      await holdBack(retryDelay(throttled));
       const ids = new Set(throttled.map(r => r.id));
       // Dependencies outside the retry set have already completed
       const retry = chunk.filter(r => ids.has(r.id)).map(r => {
