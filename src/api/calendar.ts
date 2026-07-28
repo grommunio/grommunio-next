@@ -6,6 +6,7 @@ import { Attachment, Calendar, CalendarGroup, CalendarPermission, Event, FileAtt
 import { batch, del, get, getAll, patch, post, putChunk, ReadOptions, uploadTarget } from "./graph";
 import { EventReponseType } from "../types/calendar";
 import { fileToBase64 } from "../utils";
+import { getFileContent } from "./fileContent";
 
 export const EVENT_SELECT = [
   "id", "subject", "bodyPreview", "start", "end", "isAllDay", "isCancelled", "isOrganizer", "organizer",
@@ -195,7 +196,7 @@ export async function copyFileAttachment(eventId: string, attachment: FileAttach
 }
 
 export async function getEventAttachmentContent(eventId: string, attachmentId: string): Promise<FileAttachment> {
-  return get<FileAttachment>(`/me/events/${eventId}/attachments/${attachmentId}`);
+  return getFileContent<FileAttachment>(`/me/events/${eventId}/attachments/${attachmentId}`, ["id", "name", "contentType", "size", "isInline", "contentId"]);
 }
 
 export async function deleteEventAttachment(eventId: string, attachmentId: string): Promise<void> {

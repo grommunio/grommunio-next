@@ -2,8 +2,9 @@
 // SPDX-FileCopyrightText: 2020-2024 grommunio GmbH
 
 import { ChecklistItem, LinkedResource, TaskFileAttachment, TodoTask, TodoTaskList } from "microsoft-graph";
-import { ApiError, checkLink, del, get, getAll, getNextPage, getPage, Page, patch, post, put, QueryOptions } from "./graph";
+import { ApiError, checkLink, del, getAll, getNextPage, getPage, Page, patch, post, put, QueryOptions } from "./graph";
 import { fileToBase64 } from "../utils";
+import { getFileContent } from "./fileContent";
 
 const tasksBase = (listId: string) => `/me/todo/lists/${listId}/tasks`;
 
@@ -95,7 +96,7 @@ export async function getTaskAttachments(listId: string, taskId: string): Promis
 
 // With contentBytes
 export async function getTaskAttachment(listId: string, taskId: string, attachmentId: string): Promise<TaskFileAttachment> {
-  return get<TaskFileAttachment>(`${attachmentsBase(listId, taskId)}/${attachmentId}`);
+  return getFileContent<TaskFileAttachment>(`${attachmentsBase(listId, taskId)}/${attachmentId}`, ["id", "name", "size", "contentType"]);
 }
 
 async function uploadTaskAttachment(base: string, data: Blob, name: string, contentType: string): Promise<void> {

@@ -6,6 +6,7 @@ import {
   Attachment, EmailAddress, EventMessage, FileAttachment, ItemAttachment, LinkedResource, Message, OutlookCategory, TodoTask, TodoTaskList,
 } from "microsoft-graph";
 import { fileToBase64 } from "../utils";
+import { getFileContent } from "./fileContent";
 import { MessageCategory, MessageListParams, SENSITIVITY_PROPERTY } from "../types/messages";
 import { timeZoneHeaders } from "./calendar";
 import { ApiError, batch, BatchRequest, BatchResponse, client, del, get, getAll, getBlob, getNextPage, getPage, normalizeError, odataString, Page, patch, post, putChunk, quoteSearch, ReadOptions, request, schedule, uploadTarget } from "./graph";
@@ -434,7 +435,7 @@ export function isFileAttachment(attachment: Attachment): boolean {
 }
 
 export async function getAttachment(messageId: string, attachmentId: string): Promise<FileAttachment> {
-  return get<FileAttachment>(`/me/messages/${messageId}/attachments/${attachmentId}`);
+  return getFileContent<FileAttachment>(`/me/messages/${messageId}/attachments/${attachmentId}`, [...ATTACHMENT_SELECT, "contentId"]);
 }
 
 export function isItemAttachment(attachment: Attachment): boolean {

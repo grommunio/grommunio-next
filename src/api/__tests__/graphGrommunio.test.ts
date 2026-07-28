@@ -22,6 +22,7 @@ const testClient = Client.initWithMiddleware({
 vi.mock("../utils", () => ({ get graphClient() { return testClient; }, graphBaseOrigin: () => "https://mail.example.com" }));
 
 const { get, post, batch, putChunk } = await import("../graph");
+const { getFileContent } = await import("../fileContent");
 const { setCurrentSession } = await import("../../auth/session");
 
 // In small steps, the SDK reads response bodies outside the fake clock
@@ -125,5 +126,35 @@ describe("putChunk", () => {
     vi.stubGlobal("fetch", fetchMock);
     await expect(putChunk(url, data, 0, 10)).rejects.toThrow("status 416");
     expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("getFileContent", () => {
+  const tooLarge = () => new Response(JSON.stringify({ error: { code: "ErrorInvalidRequest", message: "E-6163" } }), {
+    status: 400, headers: { "Content-Type": "application/json" },
+  });
+
+  it("reads $value when contentBytes are refused", async () => {
+    handler = url => {
+      if (url.endsWith("/$value")) return new Response("hello", { status: 200, headers: { "Content-Type": "text/plain" } });
+      if (url.includes("$select=")) return { id: "A1", name: "a.txt", contentType: "text/plain", size: 5 };
+      return tooLarge();
+    };
+    const file = await getFileContent<any>("/me/messages/1/attachments/A1", ["id", "name", "contentType", "size"]);
+    expect(file).toEqual({ id: "A1", name: "a.txt", contentType: "text/plain", size: 5, contentBytes: btoa("hello") });
+    expect(calls.some(url => url.endsWith("/me/messages/1/attachments/A1/$value"))).toBe(true);
+  });
+
+  it("takes contentBytes when the server sends them", async () => {
+    handler = () => ({ id: "A1", contentBytes: "aGk=" });
+    await expect(getFileContent<any>("/me/messages/1/attachments/A2", ["id"])).resolves.toEqual({ id: "A1", contentBytes: "aGk=" });
+    expect(calls).toHaveLength(1);
+  });
+
+  it("reports the first refusal when $value fails too", async () => {
+    handler = url => url.endsWith("/$value") ? new Response("{}", { status: 404, headers: { "Content-Type": "application/json" } }) : tooLarge();
+    const err = await getFileContent<any>("/me/messages/1/attachments/A3", ["id"]).catch((e: any) => e);
+    expect(err.status).toBe(400);
+    expect(err.message).toBe("E-6163");
   });
 });
