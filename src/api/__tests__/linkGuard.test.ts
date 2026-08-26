@@ -18,11 +18,15 @@ function signIn(kind: BackendKind, graphBaseUrl: string) {
 
 type Call = { url: string; method: string; authorization: string | null };
 const calls: Call[] = [];
+// The Prefer header of each call
+const prefers: Array<string | null> = [];
 
 // Answers by the first matching part of the URL, {} otherwise
 function serve(answers: Record<string, unknown> = {}) {
   vi.stubGlobal("fetch", vi.fn(async (url: string, init: RequestInit = {}) => {
-    calls.push({ url, method: init.method || "GET", authorization: new Headers(init.headers).get("Authorization") });
+    const headers = new Headers(init.headers);
+    calls.push({ url, method: init.method || "GET", authorization: headers.get("Authorization") });
+    prefers.push(headers.get("Prefer"));
     const key = Object.keys(answers).find(part => url.includes(part));
     const body = key ? answers[key] : {};
     return body instanceof Response ? body.clone() : new Response(JSON.stringify(body), { status: 200, headers: { "Content-Type": "application/json" } });
@@ -40,6 +44,7 @@ async function refused(promise: Promise<unknown>) {
 
 afterEach(() => {
   calls.length = 0;
+  prefers.length = 0;
   resetGraphClient();
   setCurrentSession(undefined);
   vi.unstubAllGlobals();
@@ -200,6 +205,23 @@ describe("delta sync", () => {
     serve({ "$deltatoken=x": { value: [{ id: "a" }], "@odata.deltaLink": next } });
     const result = await getMessagesDelta("inbox", "https://mail.example.com/v1.0/me/mailFolders/inbox/messages/delta?$deltatoken=x");
     expect(result).toEqual({ value: [{ id: "a" }], removed: [], deltaLink: next });
+  });
+
+  // The links of a grommunio server carry no page size
+  it("asks for the page size on every page and every poll", async () => {
+    signIn("grommunio", GROMMUNIO);
+    const base = "https://mail.example.com/v1.0/me/mailFolders/inbox/messages/delta";
+    serve({
+      "$skiptoken=p2": { value: [{ id: "b" }], "@odata.deltaLink": `${base}?$deltatoken=d1` },
+      "$deltatoken=d1": { value: [{ id: "c" }], "@odata.nextLink": `${base}?$skiptoken=p3` },
+      "$skiptoken=p3": { value: [], "@odata.deltaLink": `${base}?$deltatoken=d2` },
+      "/messages/delta": { value: [{ id: "a" }], "@odata.nextLink": `${base}?$skiptoken=p2` },
+    });
+    const first = await getMessagesDelta("inbox");
+    expect(first.value.map(m => m.id)).toEqual(["a", "b"]);
+    const poll = await getMessagesDelta("inbox", first.deltaLink, 25);
+    expect(poll.deltaLink).toBe(`${base}?$deltatoken=d2`);
+    expect(prefers).toEqual(["odata.maxpagesize=50", "odata.maxpagesize=50", "odata.maxpagesize=25", "odata.maxpagesize=25"]);
   });
 });
 

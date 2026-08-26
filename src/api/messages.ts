@@ -168,9 +168,11 @@ export async function getMessagesDelta(folderId: string, deltaLink?: string, top
   const value: Message[] = [];
   const removed: string[] = [];
   let page: Page<Message>;
+  // The links carry no page size, without it the server falls back to its default
+  const headers = { Prefer: `odata.maxpagesize=${top}` };
   if (deltaLink) {
     try {
-      page = await getNextPage<Message>(deltaLink, undefined, POLLING);
+      page = await getNextPage<Message>(deltaLink, headers, POLLING);
     } catch (err) {
       if (!isExpiredSyncState(err)) throw err;
       // Start over, the full folder content is not a change set
@@ -184,7 +186,7 @@ export async function getMessagesDelta(folderId: string, deltaLink?: string, top
       select: MESSAGE_LIST_SELECT,
       filter: `receivedDateTime ge ${since}`,
       top,
-      headers: { Prefer: `odata.maxpagesize=${top}` },
+      headers,
       ...POLLING,
     });
   }
@@ -197,7 +199,7 @@ export async function getMessagesDelta(folderId: string, deltaLink?: string, top
       }
     });
     if (page.nextLink) {
-      page = await getNextPage<Message>(page.nextLink, undefined, POLLING);
+      page = await getNextPage<Message>(page.nextLink, headers, POLLING);
       continue;
     }
     return { value, removed, deltaLink: page.deltaLink };
