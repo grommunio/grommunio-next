@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { getMyDayDates, getUserTasks, MY_DAY_EXTENSION, moveTask, patchTask, resetTaskExpandSupport, setMyDayDate, SMALL_TASK_ATTACHMENT, taskCopyProps } from "../../../api/tasks";
+import { addTaskAttachment, getMyDayDates, getUserTasks, MY_DAY_EXTENSION, moveTask, patchTask, resetTaskExpandSupport, setMyDayDate, SMALL_TASK_ATTACHMENT, taskCopyProps } from "../../../api/tasks";
 import * as graph from "../../../api/graph";
 import { initGraphClient, resetGraphClient } from "../../../api/utils";
 import type { SessionProvider } from "../../../auth/types";
@@ -34,6 +34,38 @@ describe("getUserTasks", () => {
     mocked.getAll.mockRejectedValue(new graph.ApiError("Busy", 503, "ServiceUnavailable"));
     await expect(getUserTasks("L")).rejects.toThrow("Busy");
     expect(mocked.getAll).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("addTaskAttachment", () => {
+  const big = () => new File([new Uint8Array(SMALL_TASK_ATTACHMENT + 1024)], "big.bin", { type: "application/zip" });
+  const upload = async (listed: object[]) => {
+    initGraphClient(session);
+    mocked.post.mockResolvedValue({ uploadUrl: "https://graph.example.com/upload/session" });
+    mocked.put.mockResolvedValue(undefined);
+    mocked.getAll.mockResolvedValue(listed);
+    try {
+      return await addTaskAttachment("L", "t", big());
+    } finally {
+      resetGraphClient();
+    }
+  };
+
+  it("finds the uploaded file where the server counts more than its bytes", async () => {
+    const size = SMALL_TASK_ATTACHMENT + 1024;
+    const added = await upload([{ id: "old", name: "big.bin", size: 7 }, { id: "other", name: "x.bin", size }, { id: "new", name: "big.bin", size: size + 311 }]);
+    expect(added.id).toBe("new");
+  });
+
+  it("prefers the file with the exact size", async () => {
+    const size = SMALL_TASK_ATTACHMENT + 1024;
+    const added = await upload([{ id: "exact", name: "big.bin", size }, { id: "later", name: "big.bin", size: 7 }]);
+    expect(added.id).toBe("exact");
+  });
+
+  it("answers without an id when the list does not have the file", async () => {
+    const added = await upload([{ id: "other", name: "x.bin", size: 1 }]);
+    expect(added).toEqual({ name: "big.bin", size: SMALL_TASK_ATTACHMENT + 1024, contentType: "application/zip" });
   });
 });
 

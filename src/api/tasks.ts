@@ -138,9 +138,9 @@ export async function addTaskAttachment(listId: string, taskId: string, file: Fi
     });
   }
   await uploadTaskAttachment(base, file, file.name, contentType);
-  // The last chunk answers without the attachment
-  const all = await getTaskAttachments(listId, taskId);
-  return [...all].reverse().find(a => a.name === file.name && a.size === file.size) || { name: file.name, size: file.size, contentType };
+  // The last chunk answers without the attachment. A server may count more than the file as its size
+  const all = [...await getTaskAttachments(listId, taskId)].reverse();
+  return all.find(a => a.name === file.name && a.size === file.size) || all.find(a => a.name === file.name) || { name: file.name, size: file.size, contentType };
 }
 
 export async function deleteTaskAttachment(listId: string, taskId: string, attachmentId: string): Promise<void> {
