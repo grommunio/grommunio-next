@@ -3,6 +3,7 @@ import reducer, { roamingApplied, toggleFavoriteCategory, toggleFavoritePerson }
 import { DEFAULT_MAIL_PREFS, loadFavoritePeople, loadPinned, loadPrefs, loadRoamingStamp } from "../prefs";
 import { parseRoaming, ROAMING_MAX_BYTES, roamingDocument, roamingPrefs, roamingSnapshot } from "../roaming";
 import { selectRoamingJson } from "../selectors";
+import { rememberBackend } from "../../../auth/session";
 import type { RootState } from "../../../store";
 
 const initial = () => reducer(undefined, { type: "init" });
@@ -111,6 +112,26 @@ describe("roaming settings", () => {
     expect(loadFavoritePeople()).toEqual([{ name: "Anna", address: "anna@example.com" }]);
     expect(loadPinned()).toEqual([{ id: "a", folderId: "inbox" }, { id: "b" }]);
     expect(loadRoamingStamp()).toBe(1234);
+  });
+});
+
+describe("focused inbox default", () => {
+  it("is on where the server sorts incoming mail and off on a grommunio server", () => {
+    window.localStorage.clear();
+    window.sessionStorage.clear();
+    expect(loadPrefs().focusedInbox).toBe(true);
+    rememberBackend("microsoft");
+    expect(loadPrefs().focusedInbox).toBe(true);
+    rememberBackend("grommunio");
+    expect(loadPrefs().focusedInbox).toBe(false);
+  });
+
+  it("follows what the user chose on either", () => {
+    rememberBackend("grommunio");
+    window.localStorage.setItem("mail.prefs", JSON.stringify({ focusedInbox: true }));
+    expect(loadPrefs().focusedInbox).toBe(true);
+    window.localStorage.clear();
+    window.sessionStorage.clear();
   });
 });
 

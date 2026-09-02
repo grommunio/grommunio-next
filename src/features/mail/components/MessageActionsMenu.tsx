@@ -23,6 +23,7 @@ import { selectOwnAddress, toggleFavoritePerson } from "../mailSlice";
 import { popoutKind } from "../utils";
 import { newRuleRequested } from "../../settings/settingsSlice";
 import { NewContactDialog, useCanAddContact } from "../../contacts/components/AddToContacts";
+import { backendOffers } from "../../calendar/account";
 
 type MessageActionsMenuProps = {
   ids: string[];
@@ -122,7 +123,7 @@ const MessageActionsMenu = ({ ids, anchorEl, anchorPosition, open, onClose, body
           <ListItemIcon><SwapHoriz fontSize="small" /></ListItemIcon>
           <ListItemText>{otherTab === "focused" ? t("Move to Focused") : t("Move to Other")}</ListItemText>
         </MenuItem>,
-        foreignSender ? (
+        foreignSender && backendOffers("inferenceOverrides") ? (
           <MenuItem key="classifyAlways" onClick={run(() => actions.classify(otherTab, true))}>
             <ListItemIcon />
             <ListItemText>{otherTab === "focused" ? t("Always move to Focused") : t("Always move to Other")}</ListItemText>
