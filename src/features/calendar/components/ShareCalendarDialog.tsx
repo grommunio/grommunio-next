@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // SPDX-FileCopyrightText: 2023-2024 grommunio GmbH
 
-import { Box, Button, CircularProgress, Dialog, DialogActions, DialogContent, DialogTitle, IconButton, MenuItem, TextField, Tooltip, Typography } from "@mui/material";
+import { Alert, Box, Button, CircularProgress, Dialog, DialogActions, DialogContent, DialogTitle, IconButton, MenuItem, TextField, Tooltip, Typography } from "@mui/material";
 import { DeleteOutline } from "@mui/icons-material";
 import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -13,7 +13,10 @@ import { isValidEmail } from "../../mail/utils";
 import { useTypeDispatch, useTypeSelector } from "../../../store";
 import { pushAlertStack } from "../../../features/alerts/alertsSlice";
 import { inviteRoles, roleOptions, sameDomain } from "../eventUtils";
-import { isPersonalAccount } from "../account";
+import { backendOffers, isPersonalAccount } from "../account";
+
+// What a calendar added by address makes use of
+const READ_ROLES: CalendarRoleType[] = ["freeBusyRead", "limitedRead", "read"];
 
 type ShareCalendarDialogProps = {
   calendar: Calendar;
@@ -46,6 +49,10 @@ const ShareCalendarDialog = ({ calendar, onClose }: ShareCalendarDialogProps) =>
   const roles = inviteRoles({ isDefaultCalendar: calendar.isDefaultCalendar, personal, external: !personal && !people.every(isInside) });
   // The role may no longer be offered once an address turns out to be external
   const inviteRole = roles.some(r => r.value === role) ? role : "read";
+  // Without it the server only grants the right. The people add the calendar
+  // by address, which opens the default calendar and shows it read-only.
+  const invites = backendOffers("sharingInvitation");
+  const beyondApp = !invites && (!calendar.isDefaultCalendar || !READ_ROLES.includes(inviteRole));
   const canShare = people.length > 0 && people.every(p => isValidEmail(addressOf(p)));
 
   const handleAdd = async () => {
@@ -66,7 +73,7 @@ const ShareCalendarDialog = ({ calendar, onClose }: ShareCalendarDialogProps) =>
     setBusy(false);
     if (failed.length === people.length) return;
     load();
-    dispatch(pushAlertStack({ message: t("Sharing invitation sent"), severity: "success" }));
+    dispatch(pushAlertStack({ message: invites ? t("Sharing invitation sent") : t("Calendar shared"), severity: "success" }));
   };
 
   const handleRole = async (permission: CalendarPermission, newRole: CalendarRoleType) => {
@@ -99,8 +106,15 @@ const ShareCalendarDialog = ({ calendar, onClose }: ShareCalendarDialogProps) =>
       <DialogTitle>{t("Sharing and permissions")} – {calendar.name}</DialogTitle>
       <DialogContent dividers>
         <Typography variant="body2" color="text.secondary" sx={{ mb: 2 }}>
-          {t("Send a sharing invitation by email. You can choose how much access to allow and change it at any time.")}
+          {invites
+            ? t("Send a sharing invitation by email. You can choose how much access to allow and change it at any time.")
+            : t("Give people access to this calendar. No invitation is sent: they add the calendar with your address. You can change the access at any time.")}
         </Typography>
+        {beyondApp && (
+          <Alert severity="info" sx={{ mb: 2 }}>
+            {t("This app opens only the default calendar of another person and shows it read-only. This permission takes effect in other mail clients.")}
+          </Alert>
+        )}
         <Box sx={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 1, mb: 3 }}>
           <Box sx={{ flex: "1 1 220px", minWidth: 0, display: "flex", border: 1, borderColor: "divider", borderRadius: 1, px: 1 }}>
             <RecipientField label={t("Share with")} value={people} onChange={setPeople} />
@@ -115,7 +129,9 @@ const ShareCalendarDialog = ({ calendar, onClose }: ShareCalendarDialogProps) =>
           <Typography variant="body2" color="text.secondary">{t("This calendar is not shared with anyone.")}</Typography>
         ) : sortedPermissions.map(permission => {
           const address = permission.emailAddress?.address || "";
-          const name = address ? (permission.emailAddress?.name || address) : t("My organization");
+          // A server whose entry for everybody reaches past the organization says so
+          const everybody = permission.isInsideOrganization === false ? t("Everyone on this server") : t("My organization");
+          const name = address ? (permission.emailAddress?.name || address) : everybody;
           return (
             <Box key={permission.id} sx={{ display: "flex", alignItems: "center", flexWrap: "wrap", gap: { xs: 1, sm: 1.5 }, py: 1, borderBottom: 1, borderColor: "divider" }}>
               <PersonAvatar name={name} email={address} size={32} />
