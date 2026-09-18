@@ -6,6 +6,7 @@ import type { Message } from "microsoft-graph";
 import type { RootState } from "../../store";
 import * as api from "../../api/notes";
 import { ApiError } from "../../api/graph";
+import { currentSession } from "../../auth/session";
 import { readItem, writeItem } from "../../safeStorage";
 import { pushAlertStack, pushUndoAlert } from "../../features/alerts/alertsSlice";
 
@@ -124,7 +125,8 @@ export const updateNote = createAsyncThunk<NoteSaved, { id: string; content: str
   const props: Message = { subject: noteSubject(content), body: { contentType: "html", content } };
   const existing = getState().notes.notes.find(n => n.id === id);
   try {
-    if (existing?.isDraft !== false) {
+    // Exchange changes drafts only, a grommunio server takes the change on any note
+    if (existing?.isDraft !== false || currentSession()?.kind === "grommunio") {
       try {
         return { note: await api.patchNote({ id, ...props }) };
       } catch (err) {
