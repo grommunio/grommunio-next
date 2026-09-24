@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import DOMPurify from "dompurify";
-import { dateGroup, emlFileName, flagDueDate, flagForPreset, formatListDate, formatRecipient, isValidEmail, normalizeCid, prepareMailHtml, previewText, recipientsSummary, splitAddresses, toRecipient } from "../utils";
+import { dateGroup, emlFileName, isOwnPopout, messageLink, flagDueDate, flagForPreset, formatListDate, formatRecipient, isValidEmail, normalizeCid, prepareMailHtml, previewText, recipientsSummary, splitAddresses, toRecipient } from "../utils";
 import { needsOutline } from "../categories";
 import { purify, replaceInlineImageSources, tinymceLanguage } from "../utils-compose";
 
@@ -147,6 +147,25 @@ describe("compose helpers", () => {
     const html = '<p><img src="blob:http://app/123" alt=""><img src="https://x/y.png"></p>';
     expect(replaceInlineImageSources(html, new Map([["blob:http://app/123", "cid:abc@grommunio"]])))
       .toBe('<p><img src="cid:abc@grommunio" alt=""><img src="https://x/y.png"></p>');
+  });
+});
+
+describe("messageLink", () => {
+  it("is the page the server names for the message", () => {
+    expect(messageLink({ id: "m1", webLink: "https://outlook.example/m1" })).toBe("https://outlook.example/m1");
+  });
+
+  it("is a window of this app where the server has no page", () => {
+    const link = messageLink({ id: "a/b=", webLink: null }, "archive", "https://next.example");
+    expect(link).toBe("https://next.example/mail/archive/a%2Fb%3D?popout=message");
+    expect(isOwnPopout(link!, "https://next.example")).toBe(true);
+    expect(messageLink({ webLink: null })).toBeUndefined();
+  });
+
+  it("tells its own windows from other addresses", () => {
+    expect(isOwnPopout("https://outlook.example/mail/inbox/m1?popout=message", "https://next.example")).toBe(false);
+    expect(isOwnPopout("https://next.example/tasks", "https://next.example")).toBe(false);
+    expect(isOwnPopout("nonsense", "https://next.example")).toBe(false);
   });
 });
 

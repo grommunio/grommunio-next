@@ -138,6 +138,23 @@ describe("createTaskFromMessage", () => {
     }]);
   });
 
+  // A grommunio server answers webLink null, the caller names a window of the app
+  it("links a message that has no page of its own", async () => {
+    getAll.mockResolvedValue([{ id: "tasks", wellknownListName: "defaultList" }]);
+    post.mockResolvedValueOnce({ id: "t1" }).mockResolvedValueOnce({});
+    await createTaskFromMessage({ ...message, webLink: null }, "https://next.example/mail/inbox/m1?popout=message");
+    expect(post.mock.calls[1]).toEqual(["/me/todo/lists/tasks/tasks/t1/linkedResources", {
+      webUrl: "https://next.example/mail/inbox/m1?popout=message", applicationName: "Mail", displayName: "Invoice", externalId: "m1",
+    }]);
+  });
+
+  it("keeps the reference to the message when there is no address at all", async () => {
+    getAll.mockResolvedValue([{ id: "tasks", wellknownListName: "defaultList" }]);
+    post.mockResolvedValueOnce({ id: "t1" }).mockResolvedValueOnce({});
+    await createTaskFromMessage({ ...message, webLink: null });
+    expect(post.mock.calls[1][1]).toEqual({ applicationName: "Mail", displayName: "Invoice", externalId: "m1" });
+  });
+
   it("keeps the task when the link cannot be added", async () => {
     getAll.mockResolvedValue([{ id: "only" }]);
     post.mockResolvedValueOnce({ id: "t2" }).mockRejectedValueOnce(new graph.ApiError("no", 500));

@@ -16,7 +16,7 @@ import { lastLocation, rememberLocation } from "./lastLocation";
 import store, { useTypeDispatch } from "../../store";
 import { createTaskFromMessage } from "../../api/messages";
 import { pushAlertStack } from "../../features/alerts/alertsSlice";
-import { MESSAGE_DRAG } from "../../features/mail/utils";
+import { MESSAGE_DRAG, messageLink } from "../../features/mail/utils";
 import { eventTextFromMessage } from "../../features/mail/utils-compose";
 
 export const RAIL_WIDTH = 64;
@@ -94,7 +94,7 @@ const AppRail = () => {
       return;
     }
     try {
-      for (const message of messages) await createTaskFromMessage(message);
+      for (const message of messages) await createTaskFromMessage(message, messageLink(message));
       // t("Task created")
       // t("{{count}} tasks created")
       dispatch(pushAlertStack(messages.length === 1 ? { message: "Task created", severity: "success" } :

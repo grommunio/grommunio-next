@@ -13,7 +13,7 @@ import type { ChecklistItem, PatternedRecurrence, TaskFileAttachment, TodoTask }
 import { useTypeDispatch, useTypeSelector } from "../../../store";
 import * as api from "../../../api/tasks";
 import { pushAlertStack } from "../../alerts/alertsSlice";
-import { downloadAttachment } from "../../mail/utils";
+import { downloadAttachment, isOwnPopout, openOwnPopout } from "../../mail/utils";
 import { addChecklistItem, deleteChecklistItem, deleteTask, setMyDay, taskAttachmentsChanged, todayKey, updateChecklistItem, updateTask } from "../tasksSlice";
 import { dayjs, Dayjs, graphDateToDate } from "../../calendar/dates";
 import RecurrenceEditor, { describeRecurrence } from "../../calendar/components/RecurrenceEditor";
@@ -139,6 +139,10 @@ const TaskDetail = ({ listId, task, onClose, onDeleted }: TaskDetailProps) => {
   };
 
   const links = (task.linkedResources || []).filter(link => safeWebUrl(link.webUrl));
+  // A message of this app opens signed in, a plain new tab would have to sign in first
+  const openLink = (e: React.MouseEvent, url: string) => {
+    if (isOwnPopout(url) && openOwnPopout(url)) e.preventDefault();
+  };
 
   useEffect(() => {
     setTitle(task.title || "");
@@ -265,7 +269,7 @@ const TaskDetail = ({ listId, task, onClose, onDeleted }: TaskDetailProps) => {
               <Box key={link.id} sx={{ display: "flex", alignItems: "center", gap: 1.5, minHeight: 44 }}>
                 {/outlook|mail/i.test(link.applicationName || "") ? <MailOutlined fontSize="small" color="action" /> : <LinkOutlined fontSize="small" color="action" />}
                 <Typography variant="body2" noWrap sx={{ flex: 1, minWidth: 0 }}>{link.displayName || link.applicationName || link.webUrl}</Typography>
-                <Button size="small" component="a" href={safeWebUrl(link.webUrl)} target="_blank" rel="noopener noreferrer" endIcon={<OpenInNew fontSize="small" />} sx={{ flexShrink: 0, textTransform: "none" }}>
+                <Button size="small" component="a" href={safeWebUrl(link.webUrl)} target="_blank" rel="noopener noreferrer" onClick={(e: React.MouseEvent) => openLink(e, link.webUrl!)} endIcon={<OpenInNew fontSize="small" />} sx={{ flexShrink: 0, textTransform: "none" }}>
                   {link.applicationName ? t("Open in {{app}}", { app: link.applicationName }) : t("Open")}
                 </Button>
               </Box>

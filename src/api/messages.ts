@@ -234,8 +234,9 @@ export async function sendMail(message: Message, saveToSentItems = true): Promis
   await post("/me/sendMail", { message, saveToSentItems });
 }
 
-// A To Do task in the default list that links back to the message
-export async function createTaskFromMessage(message: Message): Promise<TodoTask> {
+// A To Do task in the default list that links back to the message. webUrl is
+// where the message opens, for a server that has no page of its own for it.
+export async function createTaskFromMessage(message: Message, webUrl: string | null | undefined = message.webLink): Promise<TodoTask> {
   const lists = await getAll<TodoTaskList>("/me/todo/lists", { top: 100 });
   const list = lists.find(l => l.wellknownListName === "defaultList") || lists[0];
   if (!list?.id) throw new Error("No task list");
@@ -245,10 +246,10 @@ export async function createTaskFromMessage(message: Message): Promise<TodoTask>
     body: { contentType: "text", content: message.bodyPreview || "" },
     importance: message.importance || "normal",
   });
-  if (message.webLink) {
+  if (webUrl || message.id) {
     // The task is there either way, the link is a convenience
     await post<LinkedResource>(`${base}/${task.id}/linkedResources`, {
-      webUrl: message.webLink, applicationName: "Mail", displayName: message.subject || "", externalId: message.id,
+      ...(webUrl ? { webUrl } : {}), applicationName: "Mail", displayName: message.subject || "", externalId: message.id,
     }).catch(() => undefined);
   }
   return task;

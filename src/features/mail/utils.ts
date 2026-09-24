@@ -640,6 +640,26 @@ const POPOUT_FEATURES = "popup,width=960,height=720";
 
 export const openPopout = (kind: PopoutKind, slug: string, id: string) => window.open(popoutUrl(kind, slug, id), "_blank", POPOUT_FEATURES);
 
+// Where a task points to for its message. A grommunio server has no web page
+// for a message, there the app shows it in a window of its own.
+export function messageLink(message: Message, slug = "inbox", origin: string = window.location.origin): string | undefined {
+  if (message.webLink) return message.webLink;
+  return message.id ? new URL(popoutUrl("message", slug, message.id), origin).href : undefined;
+}
+
+// Whether the address is such a window of this app
+export function isOwnPopout(url: string, origin: string = window.location.origin): boolean {
+  try {
+    const parsed = new URL(url);
+    return parsed.origin === origin && Boolean(popoutKind(parsed.search));
+  } catch {
+    return false;
+  }
+}
+
+// Opened like the other popouts: the new window takes the session of this one along
+export const openOwnPopout = (url: string) => window.open(url, "_blank", POPOUT_FEATURES);
+
 // For content that is only known after a request: browsers block windows opened later
 export const openPendingPopout = () => window.open("", "_blank", POPOUT_FEATURES);
 
