@@ -18,7 +18,7 @@ import { pushAlertStack } from "../../alerts/alertsSlice";
 import { dayjs } from "../../calendar/dates";
 import { isValidEmail } from "../../mail/utils";
 import { presetColor } from "../../mail/categories";
-import { birthdayDate, birthdayValue, buildContactPayload, composeName, ContactDraft, orderFolders } from "../contactUtils";
+import { birthdayDate, birthdayValue, buildContactPayload, composeName, ContactDraft, MAX_PHONES, maxIm, orderFolders } from "../contactUtils";
 import { isImageFile } from "../photo";
 
 type ContactEditorProps = {
@@ -203,14 +203,14 @@ const ContactEditor = ({ contact, folderId, onClose, onSaved }: ContactEditorPro
           {listRows("businessPhones", t("Business"))}
           {listRows("homePhones", t("Home"))}
           <Box sx={{ display: "flex", gap: 1, gridColumn: "1 / -1" }}>
-            <Button size="small" startIcon={<Add />} onClick={() => setDraft({ ...draft, businessPhones: [...draft.businessPhones, ""] })}>{t("Business")}</Button>
-            <Button size="small" startIcon={<Add />} onClick={() => setDraft({ ...draft, homePhones: [...draft.homePhones, ""] })}>{t("Home")}</Button>
+            {draft.businessPhones.length < MAX_PHONES && <Button size="small" startIcon={<Add />} onClick={() => setDraft({ ...draft, businessPhones: [...draft.businessPhones, ""] })}>{t("Business")}</Button>}
+            {draft.homePhones.length < MAX_PHONES && <Button size="small" startIcon={<Add />} onClick={() => setDraft({ ...draft, homePhones: [...draft.homePhones, ""] })}>{t("Home")}</Button>}
           </Box>
         </Group>
 
         <Group title={t("Chat")} defaultOpen={Boolean(contact?.imAddresses?.length)}>
           {listRows("imAddresses", t("IM"))}
-          <Button size="small" startIcon={<Add />} onClick={() => setDraft({ ...draft, imAddresses: [...draft.imAddresses, ""] })} sx={{ justifySelf: "start", gridColumn: "1 / -1" }}>{t("Add chat address")}</Button>
+          {draft.imAddresses.length < maxIm() && <Button size="small" startIcon={<Add />} onClick={() => setDraft({ ...draft, imAddresses: [...draft.imAddresses, ""] })} sx={{ justifySelf: "start", gridColumn: "1 / -1" }}>{t("Add chat address")}</Button>}
         </Group>
 
         <Group title={t("Work")}>

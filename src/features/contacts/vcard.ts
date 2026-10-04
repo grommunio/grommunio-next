@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: 2024 grommunio GmbH
 
 import type { Contact, PhysicalAddress } from "microsoft-graph";
-import { birthdayDate, birthdayHasYear, birthdayValue } from "./contactUtils";
+import { birthdayDate, birthdayHasYear, birthdayValue, MAX_PHONES, maxIm } from "./contactUtils";
 
 const esc = (v?: string | null) => (v || "").replace(/\r\n?/g, "\n").replace(/\\/g, "\\\\").replace(/\n/g, "\\n").replace(/[,;]/g, m => "\\" + m);
 
@@ -156,19 +156,26 @@ export function vcardToContacts(text: string): VCardEntry[] {
   const entries: VCardEntry[] = [];
   let contact: Contact | null = null;
   let photo: VCardPhoto | undefined;
+  // Phone numbers and chat addresses the contact has no room for; they go to the notes
+  let extra: string[] = [];
   unfoldVCard(text).forEach(raw => {
     const line = parseVCardLine(raw);
     if (!line) return;
-    if (line.name === "BEGIN" && line.value.trim().toUpperCase() === "VCARD") { contact = {}; photo = undefined; return; }
+    if (line.name === "BEGIN" && line.value.trim().toUpperCase() === "VCARD") { contact = {}; photo = undefined; extra = []; return; }
     const c = contact;
     if (!c) return;
     const value = unescapeText(line.value).trim();
-    const push = (key: "businessPhones" | "homePhones" | "imAddresses", v: string) => { c[key] = [...(c[key] || []), v]; };
+    const push = (key: "businessPhones" | "homePhones" | "imAddresses", v: string) => {
+      const have = c[key] || [];
+      if (have.length < (key === "imAddresses" ? maxIm() : MAX_PHONES)) c[key] = [...have, v];
+      else extra.push(v);
+    };
     switch (line.name) {
     case "END": {
       const emails = c.emailAddresses || [];
       c.displayName = c.displayName || [c.givenName, c.middleName, c.surname].filter(Boolean).join(" ") || c.companyName || emails[0]?.address || "";
       emails.forEach(e => { e.name = c.displayName; });
+      if (extra.length) c.personalNotes = [c.personalNotes, ...new Set(extra)].filter(Boolean).join("\n");
       if (c.displayName) entries.push({ contact: c, photo });
       contact = null;
       break;

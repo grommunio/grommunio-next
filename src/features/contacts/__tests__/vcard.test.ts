@@ -210,4 +210,20 @@ describe("vCard import", () => {
     expect(entries[0].photo).toEqual({ type: "image/jpeg", base64: "AAAA" });
     expect(entries[1]).toEqual({ contact: { displayName: "Only Company", companyName: "Only Company" }, photo: undefined });
   });
+
+  it("writes numbers and chat addresses beyond the stored slots to the notes", () => {
+    const vcf = [
+      "BEGIN:VCARD", "FN:Bob", "TEL;TYPE=WORK:1", "TEL;TYPE=WORK:2", "TEL;TYPE=WORK:3", "IMPP:xmpp:a@x.org", "IMPP:xmpp:b@x.org",
+      "IMPP:xmpp:c@x.org", "IMPP:xmpp:d@x.org", "NOTE:hello", "END:VCARD",
+    ].join("\n");
+    window.sessionStorage.setItem("auth.backend", "microsoft");
+    expect(vcardToContacts(vcf)[0].contact).toMatchObject({
+      businessPhones: ["1", "2"], imAddresses: ["xmpp:a@x.org", "xmpp:b@x.org", "xmpp:c@x.org"], personalNotes: "hello\n3\nxmpp:d@x.org",
+    });
+    window.sessionStorage.setItem("auth.backend", "grommunio");
+    expect(vcardToContacts(vcf)[0].contact).toMatchObject({
+      businessPhones: ["1", "2"], imAddresses: ["xmpp:a@x.org"], personalNotes: "hello\n3\nxmpp:b@x.org\nxmpp:c@x.org\nxmpp:d@x.org",
+    });
+    window.sessionStorage.removeItem("auth.backend");
+  });
 });

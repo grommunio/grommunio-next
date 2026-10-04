@@ -3,6 +3,7 @@
 
 import type { Contact, EmailAddress, PhysicalAddress } from "microsoft-graph";
 import { DEFAULT_CONTACTS, FAVORITE_PROPERTY } from "../../api/contacts";
+import { storedBackend } from "../../auth/session";
 
 const NO_YEAR = "1604";
 
@@ -299,8 +300,10 @@ export function findDuplicates(contacts: Contact[]): DuplicateGroup[] {
 }
 
 // Exchange stores three addresses and two phone numbers of each kind
-const MAX_EMAILS = 3;
-const MAX_PHONES = 2;
+export const MAX_EMAILS = 3;
+export const MAX_PHONES = 2;
+// Chat addresses: Exchange stores three, gromox one. A longer list is refused as a whole.
+export const maxIm = () => storedBackend() === "grommunio" ? 1 : 3;
 
 function union<T>(lists: Array<T[] | null | undefined>, key: (value: T) => string, max: number, overflow: (value: T) => void): T[] {
   const seen = new Set<string>();
@@ -335,7 +338,7 @@ export function mergeContacts(keep: Contact, others: Contact[]): Contact {
     emailAddresses: union(all.map(c => c.emailAddresses), e => (e.address || "").trim().toLowerCase(), MAX_EMAILS, e => extra.push(e.address!)),
     businessPhones: union(all.map(c => c.businessPhones), phoneKey, MAX_PHONES, p => extra.push(p)),
     homePhones: union(all.map(c => c.homePhones), phoneKey, MAX_PHONES, p => extra.push(p)),
-    imAddresses: union(all.map(c => c.imAddresses), v => v.trim().toLowerCase(), Infinity, () => undefined),
+    imAddresses: union(all.map(c => c.imAddresses), v => v.trim().toLowerCase(), maxIm(), v => extra.push(v)),
     children: union(all.map(c => c.children), v => fold(v).trim(), Infinity, () => undefined),
     categories: union(all.map(c => c.categories), v => v.trim().toLowerCase(), Infinity, () => undefined),
   };

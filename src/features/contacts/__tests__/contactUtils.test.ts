@@ -268,6 +268,16 @@ describe("duplicates", () => {
     const patch = mergeContacts(keep, [{ id: "b", mobilePhone: "2", emailAddresses: [{ address: "4@x.io" }], homePhones: ["30"] }]);
     expect(patch).toEqual({ personalNotes: "4@x.io\n\n30\n\n2" });
   });
+
+  it("keeps as many chat addresses as the backend stores", () => {
+    const keep: Contact = { id: "a", imAddresses: ["a@chat"], businessPhones: ["1"] };
+    const others: Contact[] = [{ id: "b", imAddresses: ["b@chat"], businessPhones: ["2"] }];
+    window.sessionStorage.setItem("auth.backend", "grommunio");
+    expect(mergeContacts(keep, others)).toEqual({ businessPhones: ["1", "2"], personalNotes: "b@chat" });
+    window.sessionStorage.setItem("auth.backend", "microsoft");
+    expect(mergeContacts(keep, others)).toEqual({ businessPhones: ["1", "2"], imAddresses: ["a@chat", "b@chat"] });
+    window.sessionStorage.removeItem("auth.backend");
+  });
 });
 
 describe("contactFromAddress", () => {
