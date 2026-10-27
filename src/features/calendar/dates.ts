@@ -12,7 +12,7 @@ import localeData from "dayjs/plugin/localeData";
 import minMax from "dayjs/plugin/minMax";
 import duration from "dayjs/plugin/duration";
 import updateLocale from "dayjs/plugin/updateLocale";
-import type { DateTimeTimeZone, NullableOption } from "microsoft-graph";
+import type { DateTimeTimeZone, Event, NullableOption } from "microsoft-graph";
 
 dayjs.extend(utc);
 dayjs.extend(timezone);
@@ -87,6 +87,20 @@ export function graphDateToDate(value?: NullableOption<DateTimeTimeZone>): Date 
   }
 }
 
+// All-day events are floating dates. A value shifted by another zone snaps to the nearest local midnight.
+export function graphAllDayToDate(value?: NullableOption<DateTimeTimeZone>): Date {
+  const d = dayjs(graphDateToDate(value));
+  return d.isValid() ? d.add(12, "hour").startOf("day").toDate() : d.toDate();
+}
+
+export function graphEventRange(event: Pick<Event, "start" | "end" | "isAllDay">): { start: Date; end: Date } {
+  if (!event.isAllDay) return { start: graphDateToDate(event.start), end: graphDateToDate(event.end) };
+  const start = graphAllDayToDate(event.start);
+  const end = graphAllDayToDate(event.end);
+  // The end stays exclusive and covers at least one day
+  return { start, end: end > start ? end : dayjs(start).add(1, "day").toDate() };
+}
+
 export function dateToGraphDate(date: Date | Dayjs, allDay = false): DateTimeTimeZone {
   const d = dayjs(date);
   return {
@@ -127,6 +141,15 @@ export function formatDuration(start: Date, end: Date): string {
 export function weekNumber(date: Date | Dayjs, weekStartsOn: number): number {
   const d = dayjs(date);
   return weekStartsOn === 1 ? d.isoWeek() : d.week();
+}
+
+// The days of the week of `date` that are configured as work days
+export function workWeekRange(date: Date | Dayjs, weekStartsOn: number, workDays: number[]): Date[] {
+  const d = dayjs(date).startOf("day");
+  const first = d.subtract((d.day() - weekStartsOn + 7) % 7, "day");
+  const week = Array.from({ length: 7 }, (_, i) => first.add(i, "day"));
+  const shown = week.filter(day => workDays.includes(day.day()));
+  return (shown.length ? shown : week).map(day => day.toDate());
 }
 
 export { dayjs };

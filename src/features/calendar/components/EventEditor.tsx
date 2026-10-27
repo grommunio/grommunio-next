@@ -21,7 +21,7 @@ import type { Attachment, Attendee, Event, FileAttachment, PatternedRecurrence, 
 import { useTypeDispatch, useTypeSelector } from "../../../store";
 import { createEvent, deleteEvent, DeleteMode, loadEventDetails, refreshEvents, updateEvent } from "../calendarSlice";
 import { alignRecurrence, attendeePatch, deleteModeFor, isWritableCalendar, toExclusiveAllDayEnd, toInclusiveAllDayEnd } from "../eventUtils";
-import { dateToGraphDate, dayjs, Dayjs, graphDateToDate, roundToStep } from "../dates";
+import { dateToGraphDate, dayjs, Dayjs, graphEventRange, roundToStep } from "../dates";
 import RecipientField from "../../mail/components/RecipientField";
 import AttachmentList from "../../mail/components/AttachmentList";
 import RecurrenceEditor, { describeRecurrence } from "./RecurrenceEditor";
@@ -160,8 +160,9 @@ const EventEditor = ({ target, onClose }: EventEditorProps) => {
 
   const applyEvent = (ev: Event) => {
     if (target.mode !== "edit") return;
-    const s = dayjs(graphDateToDate(ev.start));
-    const e = dayjs(graphDateToDate(ev.end));
+    const range = graphEventRange(ev);
+    const s = dayjs(range.start);
+    const e = dayjs(range.end);
     setSubject(ev.subject || "");
     setCalendarId(target.event.calendarId);
     setStart(s);

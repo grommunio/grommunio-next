@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: 2024 grommunio GmbH
 
 import { Box, Button, ButtonGroup, Chip, Divider, IconButton, Link, ListItemIcon, ListItemText, Menu, MenuItem, Popover, TextField, Tooltip, Typography } from "@mui/material";
-import { ArrowDropDown, Check, CheckBox, CheckBoxOutlineBlank, Close, DeleteOutline, Edit, HelpOutline, LocationOnOutlined, LockOutlined, PeopleAltOutlined, Repeat, Schedule, Videocam } from "@mui/icons-material";
+import { ArrowDropDown, Check, CheckBox, CheckBoxOutlineBlank, Close, DeleteOutline, Edit, EventBusy, HelpOutline, LocationOnOutlined, LockOutlined, PeopleAltOutlined, Repeat, Schedule, Videocam } from "@mui/icons-material";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useTypeDispatch, useTypeSelector } from "../../../store";
@@ -39,7 +39,9 @@ const EventPopover = ({ event, anchorPosition, onClose, onEdit }: EventPopoverPr
 
   const recurring = event.type === "occurrence" || event.type === "exception" || event.type === "seriesMaster";
   const readOnly = Boolean(event.readOnly);
+  const cancelled = Boolean(event.isCancelled);
   const isOrganizer = event.isOrganizer !== false && !readOnly;
+  const canRespond = !isOrganizer && !readOnly && !cancelled;
   const response = liveResponse ?? event.responseStatus?.response;
   const attendees = event.attendees || [];
   const hasAttendees = attendees.length > 0;
@@ -65,6 +67,13 @@ const EventPopover = ({ event, anchorPosition, onClose, onEdit }: EventPopoverPr
     if (deleteEvent.fulfilled.match(result)) onClose();
   };
 
+  // A cancelled series goes as a whole, a single cancelled occurrence is an exception
+  const removeCancelled = async () => {
+    const id = event.type === "occurrence" && event.seriesMasterId ? event.seriesMasterId : event.id!;
+    const result = await dispatch(deleteEvent({ id, mode: "delete" }));
+    if (deleteEvent.fulfilled.match(result)) onClose();
+  };
+
   const respond = async (type: EventReponseType) => {
     const series = respondToSeries && Boolean(event.seriesMasterId);
     const result = await dispatch(respondToEvent({ id: series ? event.seriesMasterId! : event.id!, response: type, comment: comment.trim() || undefined, sendResponse }));
@@ -84,9 +93,9 @@ const EventPopover = ({ event, anchorPosition, onClose, onEdit }: EventPopoverPr
             {event.sensitivity === "private" && <LockOutlined fontSize="small" sx={{ verticalAlign: "middle", mr: 0.5 }} />}
             {event.subject || t("(No title)")}
           </Typography>
-          {isOrganizer && <Tooltip title={t("Edit")}><IconButton size="small" onClick={withScope("edit")} aria-label={t("Edit")}><Edit fontSize="small" /></IconButton></Tooltip>}
-          {!isOrganizer && !readOnly && <Tooltip title={t("Details")}><IconButton size="small" onClick={() => onEdit("occurrence")} aria-label={t("Details")}><Edit fontSize="small" /></IconButton></Tooltip>}
-          {!readOnly && <Tooltip title={t("Delete")}><IconButton size="small" onClick={withScope("delete")} aria-label={t("Delete")}><DeleteOutline fontSize="small" /></IconButton></Tooltip>}
+          {isOrganizer && !cancelled && <Tooltip title={t("Edit")}><IconButton size="small" onClick={withScope("edit")} aria-label={t("Edit")}><Edit fontSize="small" /></IconButton></Tooltip>}
+          {canRespond && <Tooltip title={t("Details")}><IconButton size="small" onClick={() => onEdit("occurrence")} aria-label={t("Details")}><Edit fontSize="small" /></IconButton></Tooltip>}
+          {!readOnly && !cancelled && <Tooltip title={t("Delete")}><IconButton size="small" onClick={withScope("delete")} aria-label={t("Delete")}><DeleteOutline fontSize="small" /></IconButton></Tooltip>}
           <IconButton size="small" onClick={onClose} aria-label={t("Close")}><Close fontSize="small" /></IconButton>
         </Box>
         <Box sx={{ display: "flex", alignItems: "center", gap: 1.5, mt: 1, color: "text.secondary" }}>
@@ -130,7 +139,17 @@ const EventPopover = ({ event, anchorPosition, onClose, onEdit }: EventPopoverPr
         )}
         <Typography variant="caption" color="text.secondary" sx={{ display: "block", mt: 1.5 }}>{calendar?.name}</Typography>
       </Box>
-      {!isOrganizer && !readOnly && (
+      {cancelled && (
+        <>
+          <Divider />
+          <Box sx={{ p: 1.5, display: "flex", alignItems: "center", gap: 1 }}>
+            <EventBusy fontSize="small" color="error" />
+            <Typography variant="body2" sx={{ flex: 1 }}>{t("This meeting was cancelled.")}</Typography>
+            {!readOnly && <Button size="small" color="error" onClick={removeCancelled}>{t("Remove from calendar")}</Button>}
+          </Box>
+        </>
+      )}
+      {canRespond && (
         <>
           <Divider />
           <Box sx={{ p: 1.5, display: "flex", alignItems: "center", gap: 1 }}>

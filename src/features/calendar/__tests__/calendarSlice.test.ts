@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import reducer, { addSharedCalendar, loadCalendars, loadEvents, removeSharedCalendar } from "../calendarSlice";
+import reducer, { addSharedCalendar, loadCalendars, loadEvents, makeSelectCalendarEvents, removeSharedCalendar, selectCalendarLoadFailed } from "../calendarSlice";
+import type { RootState } from "../../../store";
 
 describe("calendar reducer", () => {
   const initial = reducer(undefined, { type: "init" });
@@ -35,5 +36,39 @@ describe("calendar reducer", () => {
     expect(state.calendars.map(c => c.id)).toEqual(["own"]);
     expect(state.shared).toEqual([]);
     expect(state.calendarErrors).toEqual({});
+  });
+
+  it("keeps the events of a calendar whose reload failed", () => {
+    let state = reducer(initial, loadCalendars.fulfilled([{ id: "a", isDefaultCalendar: true }, { id: "b" }], "r"));
+    state = { ...state, visibleCalendarIds: ["a", "b"] };
+    state = reducer(state, loadEvents.fulfilled({ ...week1, byCalendar: { a: [{ id: "a1" }], b: [{ id: "b1" }] }, errors: {} }, "r1", week1));
+    state = reducer(state, loadEvents.pending("r2", week1));
+    state = reducer(state, loadEvents.fulfilled({ ...week1, byCalendar: { a: [{ id: "a2" }] }, errors: { b: "throttled" } }, "r2", week1));
+    expect(state.events.a.map(e => e.id)).toEqual(["a2"]);
+    expect(state.events.b.map(e => e.id)).toEqual(["b1"]);
+    expect(state.calendarErrors).toEqual({ b: "throttled" });
+    expect(state.loading).toEqual({});
+    expect(selectCalendarLoadFailed({ calendar: state } as RootState)).toBe(false);
+    state = reducer(state, loadEvents.fulfilled({ ...week1, byCalendar: {}, errors: { a: "x", b: "y" } }, "r3", week1));
+    expect(selectCalendarLoadFailed({ calendar: state } as RootState)).toBe(true);
+    state = reducer(state, loadEvents.fulfilled({ ...week1, byCalendar: { a: [], b: [] }, errors: {} }, "r4", week1));
+    expect(state.calendarErrors).toEqual({});
+  });
+
+  it("reports a failed calendar list", () => {
+    const state = reducer(initial, loadCalendars.rejected(new Error("x"), "r", undefined, "offline"));
+    expect(selectCalendarLoadFailed({ calendar: state } as RootState)).toBe(true);
+    expect(selectCalendarLoadFailed({ calendar: reducer(state, loadCalendars.pending("r2")) } as RootState)).toBe(false);
+  });
+
+  it("marks events of calendars without edit rights read-only and keeps cancelled meetings", () => {
+    let state = reducer(initial, loadCalendars.fulfilled([{ id: "own", isDefaultCalendar: true }, { id: "birthdays", canEdit: false }], "r"));
+    state = { ...state, visibleCalendarIds: ["own", "birthdays"] };
+    const at = (dateTime: string) => ({ dateTime, timeZone: "UTC" });
+    const event = (id: string, extra = {}) => ({ id, start: at("2024-09-11T10:00:00"), end: at("2024-09-11T11:00:00"), ...extra });
+    state = reducer(state, loadEvents.fulfilled({ ...week1, byCalendar: { own: [event("e1"), event("e2", { isCancelled: true })], birthdays: [event("e3")] }, errors: {} }, "r", week1));
+    const events = makeSelectCalendarEvents("#000")({ calendar: state } as RootState);
+    expect(events.map(e => [e.id, e.readOnly])).toEqual([["e1", false], ["e2", false], ["e3", true]]);
+    expect(events[1].isCancelled).toBe(true);
   });
 });

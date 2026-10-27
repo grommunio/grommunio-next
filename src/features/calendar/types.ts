@@ -10,7 +10,7 @@ export type CalendarEvent = Event & {
   start_: Date;
   end_: Date;
   color: string;
-  // Shared calendar events are read-only
+  // Shared calendars and own calendars without edit rights
   readOnly?: boolean;
 };
 

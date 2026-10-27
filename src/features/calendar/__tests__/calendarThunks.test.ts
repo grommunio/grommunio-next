@@ -91,4 +91,18 @@ describe("calendar thunks", () => {
     const again = await store.dispatch(addSharedCalendar({ address: "Bob@example.com" }) as any);
     expect(again.payload).toBe(ALREADY_OPEN);
   });
+
+  it("loads the remaining calendars when one of them fails", async () => {
+    const store = makeStore();
+    api.getCalendarView.mockImplementation(async id => {
+      if (id === "broken") throw new Error("throttled");
+      return [{ id: "e1" }];
+    });
+    const result = await store.dispatch(loadEvents({ ...week, calendarIds: ["cal", "broken"] }) as any);
+    expect(loadEvents.fulfilled.match(result)).toBe(true);
+    const state = store.getState().calendar;
+    expect(state.events.cal.map(e => e.id)).toEqual(["e1"]);
+    expect(state.calendarErrors).toEqual({ broken: "throttled" });
+    expect(state.loading).toEqual({});
+  });
 });
