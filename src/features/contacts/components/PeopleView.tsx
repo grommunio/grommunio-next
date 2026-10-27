@@ -1,15 +1,15 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // SPDX-FileCopyrightText: 2024 grommunio GmbH
 
-import { Box, Button, Divider, Drawer, IconButton, InputBase, ListItemIcon, ListItemText, Menu, MenuItem, Tooltip, Typography, useMediaQuery } from "@mui/material";
-import { Add, ContactPageOutlined, CreateNewFolderOutlined, DeleteOutline, DriveFileRenameOutline, Edit, EventOutlined, FileDownloadOutlined, FileUploadOutlined, FolderOutlined, KeyboardArrowDown, MailOutline, MenuOpen, MoreHoriz, PeopleAltOutlined } from "@mui/icons-material";
+import { Box, Button, Divider, Drawer, IconButton, InputBase, LinearProgress, ListItemIcon, ListItemText, Menu, MenuItem, Skeleton, Tooltip, Typography, useMediaQuery } from "@mui/material";
+import { Add, ContactPageOutlined, CreateNewFolderOutlined, DeleteOutline, DriveFileRenameOutline, Edit, EventOutlined, FileDownloadOutlined, FileUploadOutlined, FolderOutlined, KeyboardArrowDown, MailOutline, MenuOpen, MoreHoriz, PeopleAltOutlined, PersonOffOutlined } from "@mui/icons-material";
 import { useTheme } from "@mui/material/styles";
 import { ChangeEvent, KeyboardEvent, MouseEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { useNavigate, useParams } from "react-router-dom";
+import { useNavigate, useParams, useSearchParams } from "react-router-dom";
 import type { Contact, ContactFolder } from "microsoft-graph";
 import { useTypeDispatch, useTypeSelector } from "../../../store";
-import { useGlobalSearch } from "../../../components/layout/SearchContext";
+import { useGlobalSearch, useSearchContext } from "../../../components/layout/SearchContext";
 import useKeyboardShortcuts from "../../../hooks/useKeyboardShortcuts";
 import EmptyState from "../../../components/common/EmptyState";
 import ConfirmDialog from "../../../components/common/ConfirmDialog";
@@ -17,14 +17,14 @@ import ContactList from "./ContactList";
 import ContactCard from "./ContactCard";
 import ContactEditor from "./ContactEditor";
 import {
-  ALL_CONTACTS, clearContactSearches, contactListKey, createContact, createContactFolder, deleteContactFolder, deleteContacts, loadContactFolders,
+  ALL_CONTACTS, contactListKey, createContactFolder, deleteContactFolder, deleteContacts, loadContact, loadContactFolders,
   loadContacts, loadMoreContacts, makeSelectContactList, renameContactFolder, setContactSelection, toggleContactSelection,
 } from "../contactsSlice";
 import { loadCategories } from "../../mail/mailSlice";
-import { contactsToCsv, contactsToVCard, csvToContacts, downloadText } from "../vcard";
+import { contactsToCsv, contactsToVCard, csvToContacts, decodeCsv, downloadText } from "../vcard";
 import { pushAlertStack } from "../../../features/alerts/alertsSlice";
-import { getContacts, getContactsOfFolders } from "../../../api/contacts";
-import { folderWithDescendants, orderFolders, runLimited } from "../contactUtils";
+import { getContacts, getContactsOfFolders, postContactsBulk } from "../../../api/contacts";
+import { folderWithDescendants, matchesContact, orderFolders, splitDuplicates } from "../contactUtils";
 
 const PeopleView = () => {
   const { t } = useTranslation();
@@ -36,7 +36,6 @@ const PeopleView = () => {
   const { folders, foldersLoaded, selection, lists, contacts: contactsById } = useTypeSelector(state => state.contacts);
   const folderTree = useMemo(() => orderFolders(folders), [folders]);
   const [confirmDeleteFolder, setConfirmDeleteFolder] = useState<ContactFolder | null>(null);
-  const [search, setSearch] = useState("");
   const [editor, setEditor] = useState<{ contact?: Contact } | null>(null);
   const [confirmDelete, setConfirmDelete] = useState<string[] | null>(null);
   const [newMenu, setNewMenu] = useState<HTMLElement | null>(null);
@@ -47,17 +46,32 @@ const PeopleView = () => {
   const [foldersVisible, setFoldersVisible] = useState(true);
   // Mobile: the folder pane opens as a drawer
   const [folderDrawer, setFolderDrawer] = useState(false);
-  const [importing, setImporting] = useState(false);
+  const [importing, setImporting] = useState<{ done: number; total: number } | null>(null);
   const importInput = useRef<HTMLInputElement>(null);
+  const [lookup, setLookup] = useState<{ id: string; missing: boolean } | null>(null);
+  const deleted = useRef(new Set<string>());
+  const [searchParams, setSearchParams] = useSearchParams();
+  const { setQuery } = useSearchContext();
 
   const folderId = params.folder || ALL_CONTACTS;
   const contactId = params.contactId ? decodeURIComponent(params.contactId) : undefined;
-  const key = contactListKey(folderId, search || undefined);
+  const search = searchParams.get("q") || "";
+  // A search filters the complete address book, folder lists are only loaded page by page
+  const sourceId = search ? ALL_CONTACTS : folderId;
+  const key = contactListKey(sourceId);
   const list = lists[key];
   const selectList = useMemo(() => makeSelectContactList(key), [key]);
-  const contacts = useTypeSelector(selectList);
+  const listed = useTypeSelector(selectList);
+  const contacts = useMemo(() => {
+    if (!search) return listed;
+    const scope = folderId === ALL_CONTACTS ? null : folderWithDescendants(folders, folderId);
+    return listed.filter(c => (!scope || scope.has(c.parentFolderId || "")) && matchesContact(c, search));
+  }, [listed, search, folderId, folders]);
   const selected = useTypeSelector(state => contactId ? state.contacts.contacts[contactId] : undefined);
   const folder = folders.find(f => f.id === folderId);
+
+  const setSearch = (q: string) => setSearchParams(q ? { q } : {}, { replace: true });
+  const path = (id?: string, target = folderId) => `/contacts/${target}${id ? "/" + encodeURIComponent(id) : ""}${search ? "?q=" + encodeURIComponent(search) : ""}`;
 
   useEffect(() => {
     dispatch(loadContactFolders());
@@ -69,19 +83,33 @@ const PeopleView = () => {
   }, [params.folder]);
 
   useEffect(() => {
-    dispatch(loadContacts({ folderId, search: search || undefined }));
+    dispatch(loadContacts({ folderId: sourceId }));
+  }, [sourceId]);
+
+  // The checked contacts have to stay on screen
+  useEffect(() => {
+    dispatch(setContactSelection([]));
   }, [folderId, search]);
 
-  useGlobalSearch(t("Search people"), q => {
-    dispatch(clearContactSearches());
-    // The same query again does not change state, so reload it here
-    if (q && q === search) dispatch(loadContacts({ folderId, search: q, force: true }));
-    setSearch(q);
-  }, () => setSearch(""));
+  useGlobalSearch(t("Search people"), setSearch, () => setSearch(""));
+
+  // A reloaded page shows its search term again
+  useEffect(() => { if (search) setQuery(search); }, []);
+
+  // An opened contact may be on a list page that is not loaded yet
+  useEffect(() => {
+    if (!contactId || selected || deleted.current.has(contactId)) return;
+    let active = true;
+    setLookup({ id: contactId, missing: false });
+    dispatch(loadContact(contactId)).then(result => {
+      if (active && loadContact.rejected.match(result)) setLookup({ id: contactId, missing: true });
+    });
+    return () => { active = false; };
+  }, [contactId, Boolean(selected)]);
 
   useEffect(() => { setFolderDrawer(false); }, [folderId]);
 
-  const open = (contact: Contact) => navigate(`/contacts/${folderId}/${encodeURIComponent(contact.id!)}`);
+  const open = (contact: Contact) => navigate(path(contact.id!));
 
   const handleSelect = (contact: Contact, e: MouseEvent | KeyboardEvent) => {
     if (e.ctrlKey || e.metaKey) { dispatch(toggleContactSelection(contact.id!)); return; }
@@ -96,8 +124,9 @@ const PeopleView = () => {
 
   const handleDelete = async () => {
     if (!confirmDelete) return;
+    confirmDelete.forEach(id => deleted.current.add(id));
     const result = await dispatch(deleteContacts(confirmDelete));
-    if (deleteContacts.fulfilled.match(result) && confirmDelete.includes(contactId || "")) navigate(`/contacts/${folderId}`);
+    if (deleteContacts.fulfilled.match(result) && result.payload.includes(contactId || "")) navigate(path());
   };
 
   const exportContacts = async (format: "csv" | "vcf", scope: "selection" | "all", ids: string[] = targetIds) => {
@@ -119,26 +148,33 @@ const PeopleView = () => {
     const file = e.target.files?.[0];
     e.target.value = "";
     if (!file) return;
-    setImporting(true);
+    setImporting({ done: 0, total: 0 });
     try {
-      const text = await file.text();
-      const parsed = csvToContacts(text);
+      const parsed = csvToContacts(decodeCsv(await file.arrayBuffer()));
       if (parsed.length === 0) {
+        // t("No contacts found in the file")
         dispatch(pushAlertStack({ message: "No contacts found in the file", severity: "warning" }));
         return;
       }
-      const results = await runLimited(parsed, 4, contact => dispatch(createContact({ contact, folderId, silent: true })));
-      const ok = results.filter(r => createContact.fulfilled.match(r)).length;
-      const failed = parsed.length - ok;
+      const { fresh, duplicates } = splitDuplicates(parsed, await getContactsOfFolders(folders.map(f => f.id!)));
+      if (fresh.length === 0) {
+        // t("All contacts in the file already exist")
+        dispatch(pushAlertStack({ message: "All contacts in the file already exist", severity: "info" }));
+        return;
+      }
+      setImporting({ done: 0, total: fresh.length });
+      const { ok, failed } = await postContactsBulk(fresh, folderId === ALL_CONTACTS ? undefined : folderId, done => setImporting({ done, total: fresh.length }));
+      const params = { count: ok.length, failed, skipped: duplicates.length };
       // t("{{count}} contacts imported") t("{{count}} contacts imported, {{failed}} failed")
-      dispatch(pushAlertStack(failed
-        ? { message: "{{count}} contacts imported, {{failed}} failed", params: { count: ok, failed }, severity: "warning" }
-        : { message: "{{count}} contacts imported", params: { count: ok }, severity: "success" }));
-      dispatch(loadContacts({ folderId, force: true }));
+      // t("{{count}} contacts imported, {{skipped}} duplicates skipped") t("{{count}} contacts imported, {{skipped}} duplicates skipped, {{failed}} failed")
+      const message = "{{count}} contacts imported" + (duplicates.length ? ", {{skipped}} duplicates skipped" : "") + (failed ? ", {{failed}} failed" : "");
+      dispatch(pushAlertStack({ message, params, severity: failed ? "warning" : "success" }));
+      dispatch(loadContacts({ folderId: ALL_CONTACTS, force: true }));
+      if (folderId !== ALL_CONTACTS) dispatch(loadContacts({ folderId, force: true }));
     } catch (err: any) {
       dispatch(pushAlertStack({ message: err?.message || String(err), severity: "error" }));
     } finally {
-      setImporting(false);
+      setImporting(null);
     }
   };
 
@@ -162,13 +198,13 @@ const PeopleView = () => {
   useKeyboardShortcuts([
     { key: "n", handler: () => setEditor({}) },
     { key: "Delete", handler: () => targetIds.length && setConfirmDelete(targetIds) },
-    { key: "Escape", handler: () => { dispatch(setContactSelection([])); if (search) setSearch(""); } },
+    { key: "Escape", handler: () => { dispatch(setContactSelection([])); if (search) { setQuery(""); setSearch(""); } } },
   ], !editor);
 
   const folderItem = (id: string, label: string, icon: JSX.Element, f?: ContactFolder, depth = 0) => {
     const active = folderId === id;
     const isEditing = f && editingFolder?.id === f.id;
-    const go = () => { dispatch(setContactSelection([])); navigate(`/contacts/${id}`); setFolderDrawer(false); };
+    const go = () => { navigate(path(undefined, id)); setFolderDrawer(false); };
     return (
       <Box
         key={id}
@@ -210,20 +246,32 @@ const PeopleView = () => {
 
   return (
     <Box sx={{ display: "flex", flexDirection: "column", height: "100%", overflow: "hidden" }}>
-      <Box role="toolbar" aria-label={t("Contact actions")} sx={{ display: "flex", alignItems: "center", gap: 0.5, px: 1, minHeight: 48, borderBottom: 1, borderColor: "divider", bgcolor: "background.paper" }}>
+      <Box role="toolbar" aria-label={t("Contact actions")} sx={{ display: "flex", alignItems: "center", gap: 0.5, px: 1, minHeight: 48, borderBottom: 1, borderColor: "divider", bgcolor: "background.paper", overflow: "hidden", "& > *": { flexShrink: 0 } }}>
         <Tooltip title={t("Toggle folder pane")}><IconButton size="small" onClick={() => isMobile ? setFolderDrawer(true) : setFoldersVisible(!foldersVisible)} aria-label={t("Toggle folder pane")}><MenuOpen /></IconButton></Tooltip>
-        <Button variant="contained" startIcon={<Add />} endIcon={<KeyboardArrowDown />} onClick={e => setNewMenu(e.currentTarget)} sx={{ mx: 1 }}>{t("New contact")}</Button>
+        {isMobile ? (
+          <Tooltip title={t("New contact")}><Button variant="contained" onClick={e => setNewMenu(e.currentTarget)} aria-label={t("New contact")} sx={{ mx: 1, minWidth: 0, px: 1 }}><Add /></Button></Tooltip>
+        ) : (
+          <Button variant="contained" startIcon={<Add />} endIcon={<KeyboardArrowDown />} onClick={e => setNewMenu(e.currentTarget)} sx={{ mx: 1 }}>{t("New contact")}</Button>
+        )}
         <Menu anchorEl={newMenu} open={Boolean(newMenu)} onClose={() => setNewMenu(null)}>
           <MenuItem onClick={() => { setNewMenu(null); setEditor({}); }}><ListItemIcon><ContactPageOutlined fontSize="small" /></ListItemIcon><ListItemText>{t("Contact")}</ListItemText></MenuItem>
           <MenuItem onClick={() => { setNewMenu(null); setEditingFolder({ value: "" }); if (isMobile) setFolderDrawer(true); }}><ListItemIcon><CreateNewFolderOutlined fontSize="small" /></ListItemIcon><ListItemText>{t("Contact folder")}</ListItemText></MenuItem>
         </Menu>
-        <Divider orientation="vertical" flexItem sx={{ my: 1 }} />
-        <Tooltip title={t("Edit")}><span><IconButton size="small" disabled={!selected || targetIds.length !== 1} onClick={() => selected && setEditor({ contact: selected })} aria-label={t("Edit")}><Edit /></IconButton></span></Tooltip>
-        <Tooltip title={t("Delete")}><span><IconButton size="small" disabled={targetIds.length === 0} onClick={() => setConfirmDelete(targetIds)} aria-label={t("Delete")}><DeleteOutline /></IconButton></span></Tooltip>
-        <Tooltip title={t("Send email")}><span><IconButton size="small" disabled={!selected?.emailAddresses?.[0]?.address || targetIds.length !== 1} onClick={() => selected && handleEmail(selected.emailAddresses![0].address!)} aria-label={t("Send email")}><MailOutline /></IconButton></span></Tooltip>
-        <Tooltip title={t("Schedule meeting")}><span><IconButton size="small" disabled={!selected?.emailAddresses?.[0]?.address || targetIds.length !== 1} onClick={() => selected && handleMeeting(selected)} aria-label={t("Schedule meeting")}><EventOutlined /></IconButton></span></Tooltip>
-        <Box sx={{ flex: 1 }} />
-        <Button size="small" color="inherit" endIcon={<KeyboardArrowDown />} onClick={e => setToolsMenu(e.currentTarget)} disabled={importing}>{t("Manage")}</Button>
+        {/* On a phone the open card has its own actions, only the checked contacts need one here */}
+        {!isMobile && <>
+          <Divider orientation="vertical" flexItem sx={{ my: 1 }} />
+          <Tooltip title={t("Edit")}><span><IconButton size="small" disabled={!selected || targetIds.length !== 1} onClick={() => selected && setEditor({ contact: selected })} aria-label={t("Edit")}><Edit /></IconButton></span></Tooltip>
+        </>}
+        {(!isMobile || selection.length > 0) && <Tooltip title={t("Delete")}><span><IconButton size="small" disabled={targetIds.length === 0} onClick={() => setConfirmDelete(targetIds)} aria-label={t("Delete")}><DeleteOutline /></IconButton></span></Tooltip>}
+        {!isMobile && <>
+          <Tooltip title={t("Send email")}><span><IconButton size="small" disabled={!selected?.emailAddresses?.[0]?.address || targetIds.length !== 1} onClick={() => selected && handleEmail(selected.emailAddresses![0].address!)} aria-label={t("Send email")}><MailOutline /></IconButton></span></Tooltip>
+          <Tooltip title={t("Schedule meeting")}><span><IconButton size="small" disabled={!selected?.emailAddresses?.[0]?.address || targetIds.length !== 1} onClick={() => selected && handleMeeting(selected)} aria-label={t("Schedule meeting")}><EventOutlined /></IconButton></span></Tooltip>
+        </>}
+        {isMobile ? (
+          <Tooltip title={t("More actions")}><Box component="span" sx={{ ml: "auto" }}><IconButton size="small" onClick={e => setToolsMenu(e.currentTarget)} disabled={Boolean(importing)} aria-label={t("More actions")}><MoreHoriz /></IconButton></Box></Tooltip>
+        ) : (
+          <Button size="small" color="inherit" endIcon={<KeyboardArrowDown />} onClick={e => setToolsMenu(e.currentTarget)} disabled={Boolean(importing)} sx={{ ml: "auto" }}>{t("Manage")}</Button>
+        )}
         <Menu anchorEl={toolsMenu} open={Boolean(toolsMenu)} onClose={() => setToolsMenu(null)}>
           <MenuItem onClick={() => { setToolsMenu(null); importInput.current?.click(); }}><ListItemIcon><FileUploadOutlined fontSize="small" /></ListItemIcon><ListItemText>{t("Import contacts (CSV)")}</ListItemText></MenuItem>
           <Divider />
@@ -233,6 +281,14 @@ const PeopleView = () => {
         </Menu>
         <input ref={importInput} type="file" accept=".csv,text/csv" hidden onChange={handleImport} />
       </Box>
+      {importing && (
+        <Box role="status" sx={{ px: 2, py: 0.75, borderBottom: 1, borderColor: "divider", bgcolor: "background.paper" }}>
+          <Typography variant="caption" color="text.secondary">
+            {importing.total ? t("Importing contacts… {{done}} of {{total}}", importing) : t("Reading the file…")}
+          </Typography>
+          <LinearProgress variant={importing.total ? "determinate" : "indeterminate"} value={importing.total ? importing.done / importing.total * 100 : undefined} sx={{ mt: 0.5 }} />
+        </Box>
+      )}
       <Box sx={{ display: "flex", flex: 1, minHeight: 0 }}>
         {foldersVisible && !isMobile && folderPane}
         {isMobile && <Drawer open={folderDrawer} onClose={() => setFolderDrawer(false)} PaperProps={{ sx: { width: 280 } }}>{folderPane}</Drawer>}
@@ -249,7 +305,7 @@ const PeopleView = () => {
               onCheckAll={checked => dispatch(setContactSelection(checked ? contacts.map(c => c.id!) : []))}
               onContextMenu={(c, e) => { e.preventDefault(); setContextMenu({ position: { top: e.clientY, left: e.clientX }, ids: selection.includes(c.id!) ? selection : [c.id!] }); }}
               onLoadMore={handleLoadMore}
-              onRetry={() => dispatch(loadContacts({ folderId, search: search || undefined, force: true }))}
+              onRetry={() => dispatch(loadContacts({ folderId: sourceId, force: true }))}
             />
           </Box>
         )}
@@ -262,8 +318,15 @@ const PeopleView = () => {
                 onDelete={() => setConfirmDelete([selected.id!])}
                 onEmail={handleEmail}
                 onMeeting={() => handleMeeting(selected)}
-                onBack={isMobile ? () => navigate(`/contacts/${folderId}`) : undefined}
+                onBack={isMobile ? () => navigate(path()) : undefined}
               />
+            ) : contactId && lookup?.id === contactId && !lookup.missing ? (
+              <Box sx={{ display: "flex", gap: 2, p: { xs: 2, md: 3 } }} aria-busy>
+                <Skeleton variant="circular" width={88} height={88} />
+                <Box sx={{ flex: 1 }}><Skeleton width="40%" height={36} /><Skeleton width="60%" /><Skeleton width="30%" /></Box>
+              </Box>
+            ) : contactId && lookup?.id === contactId ? (
+              <EmptyState icon={<PersonOffOutlined />} title={t("Contact not found")} description={t("It may have been deleted or moved.")} action={<Button variant="outlined" onClick={() => navigate(path(), { replace: true })}>{t("Back to contacts")}</Button>} />
             ) : (
               <EmptyState icon={<PeopleAltOutlined />} title={t("Select a contact")} description={t("Choose a contact from the list or create a new one.")} action={<Button variant="outlined" startIcon={<Add />} onClick={() => setEditor({})}>{t("New contact")}</Button>} />
             )}
@@ -282,9 +345,7 @@ const PeopleView = () => {
         <MenuItem onClick={() => { setEditingFolder({ id: folderMenu!.folder.id!, value: folderMenu!.folder.displayName || "" }); setFolderMenu(null); }}><ListItemIcon><DriveFileRenameOutline fontSize="small" /></ListItemIcon><ListItemText>{t("Rename")}</ListItemText></MenuItem>
         <MenuItem onClick={() => { setConfirmDeleteFolder(folderMenu!.folder); setFolderMenu(null); }}><ListItemIcon><DeleteOutline fontSize="small" /></ListItemIcon><ListItemText>{t("Delete folder")}</ListItemText></MenuItem>
       </Menu>
-      <Box sx={{ display: "none" }}><MoreHoriz /></Box>
-
-      {editor && <ContactEditor contact={editor.contact} folderId={folderId} onClose={() => setEditor(null)} onSaved={c => !editor.contact && c.id && navigate(`/contacts/${folderId}/${encodeURIComponent(c.id)}`)} />}
+      {editor && <ContactEditor contact={editor.contact} folderId={folderId} onClose={() => setEditor(null)} onSaved={c => !editor.contact && c.id && navigate(path(c.id))} />}
       <ConfirmDialog
         open={Boolean(confirmDelete)}
         title={confirmDelete && confirmDelete.length > 1 ? t("Delete {{count}} contacts?", { count: confirmDelete.length }) : t("Delete contact?")}

@@ -9,7 +9,8 @@ import type { Contact } from "microsoft-graph";
 import type { ContactList as ContactListState } from "../contactsSlice";
 import PersonAvatar from "../../../components/common/PersonAvatar";
 import EmptyState from "../../../components/common/EmptyState";
-import { useTypeSelector } from "../../../store";
+import { useTypeDispatch, useTypeSelector } from "../../../store";
+import { loadContactPhoto } from "../contactsSlice";
 
 type ContactListProps = {
   list?: ContactListState;
@@ -44,6 +45,7 @@ const letterOf = (contact: Contact) => {
 
 const ContactList = ({ list, contacts, selectedId, selection, isSearch, onSelect, onCheck, onCheckAll, onContextMenu, onLoadMore, onRetry }: ContactListProps) => {
   const { t } = useTranslation();
+  const dispatch = useTypeDispatch();
   const photos = useTypeSelector(state => state.contacts.photos);
   const sentinelRef = useRef<HTMLDivElement>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -57,8 +59,31 @@ const ContactList = ({ list, contacts, selectedId, selection, isSearch, onSelect
   }, [onLoadMore, list?.key]);
 
   const selectionMode = selection.length > 0;
-  const allChecked = contacts.length > 0 && selection.length === contacts.length;
+  const allChecked = contacts.length > 0 && contacts.every(c => selection.includes(c.id!));
   const loading = list?.loading && contacts.length === 0;
+
+  // Photos are only fetched for rows that stay on screen for a moment
+  useEffect(() => {
+    const root = scrollRef.current;
+    if (!root) return;
+    const timers = new Map<string, number>();
+    const observer = new IntersectionObserver(entries => entries.forEach(entry => {
+      const id = (entry.target as HTMLElement).dataset.id;
+      if (!id) return;
+      window.clearTimeout(timers.get(id));
+      if (!entry.isIntersecting) return;
+      timers.set(id, window.setTimeout(() => { observer.unobserve(entry.target); dispatch(loadContactPhoto(id)); }, 200));
+    }), { root, rootMargin: "100px" });
+    root.querySelectorAll('[role="option"]').forEach(row => observer.observe(row));
+    return () => {
+      observer.disconnect();
+      timers.forEach(timer => window.clearTimeout(timer));
+    };
+  }, [contacts]);
+
+  useEffect(() => {
+    scrollRef.current?.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: "nearest" });
+  }, [selectedId, loading, list?.key]);
   const focusIndex = Math.max(0, contacts.findIndex(c => c.id === selectedId));
   let lastLetter = "";
 
@@ -96,6 +121,7 @@ const ContactList = ({ list, contacts, selectedId, selection, isSearch, onSelect
               {header && <Typography variant="caption" sx={{ display: "block", px: 1.5, py: 0.25, fontWeight: 700, color: "primary.main", bgcolor: "background.default", position: "sticky", top: 0, zIndex: 1 }}>{header}</Typography>}
               <Box
                 role="option"
+                data-id={contact.id}
                 aria-selected={selected}
                 tabIndex={index === focusIndex ? 0 : -1}
                 onClick={e => onSelect(contact, e)}

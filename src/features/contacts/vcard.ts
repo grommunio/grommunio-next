@@ -2,6 +2,7 @@
 // SPDX-FileCopyrightText: 2024 grommunio GmbH
 
 import type { Contact, PhysicalAddress } from "microsoft-graph";
+import { birthdayDate, birthdayHasYear, birthdayValue } from "./contactUtils";
 
 const esc = (v?: string | null) => (v || "").replace(/\r\n?/g, "\n").replace(/\\/g, "\\\\").replace(/\n/g, "\\n").replace(/[,;]/g, m => "\\" + m);
 
@@ -24,7 +25,8 @@ export function contactsToVCard(contacts: Contact[]): string {
     if (c.mobilePhone) lines.push(`TEL;TYPE=CELL:${c.mobilePhone}`);
     if (c.businessAddress && Object.values(c.businessAddress).some(Boolean)) lines.push(`ADR;TYPE=WORK:${adr(c.businessAddress)}`);
     if (c.homeAddress && Object.values(c.homeAddress).some(Boolean)) lines.push(`ADR;TYPE=HOME:${adr(c.homeAddress)}`);
-    if (c.birthday) lines.push(`BDAY:${c.birthday.slice(0, 10)}`);
+    // Year 1604 marks a birthday without a year, the same way Apple exports it
+    if (birthdayDate(c.birthday)) lines.push(`BDAY${birthdayHasYear(c.birthday) ? "" : ";X-APPLE-OMIT-YEAR=1604"}:${birthdayDate(c.birthday)}`);
     if (c.businessHomePage) lines.push(`URL:${c.businessHomePage}`);
     if (c.personalNotes) lines.push(`NOTE:${esc(c.personalNotes)}`);
     (c.categories || []).length && lines.push(`CATEGORIES:${(c.categories || []).map(esc).join(",")}`);
@@ -58,7 +60,7 @@ const CSV_COLUMNS: Array<[string, (c: Contact) => string]> = [
   ["Home State", c => c.homeAddress?.state || ""],
   ["Home Postal Code", c => c.homeAddress?.postalCode || ""],
   ["Home Country/Region", c => c.homeAddress?.countryOrRegion || ""],
-  ["Birthday", c => c.birthday ? c.birthday.slice(0, 10) : ""],
+  ["Birthday", c => birthdayDate(c.birthday) || ""],
   ["Web Page", c => c.businessHomePage || ""],
   ["Notes", c => c.personalNotes || ""],
 ];
@@ -109,37 +111,78 @@ export function parseCsv(text: string): string[][] {
   return rows;
 }
 
-const norm = (s: string) => s.toLowerCase().replace(/[^a-z0-9]/g, "");
+// Outlook for Windows exports in the ANSI code page, everything else in UTF-8 or UTF-16
+export function decodeCsv(buffer: ArrayBuffer): string {
+  const bytes = new Uint8Array(buffer);
+  if (bytes[0] === 0xff && bytes[1] === 0xfe) return new TextDecoder("utf-16le").decode(bytes.subarray(2));
+  if (bytes[0] === 0xfe && bytes[1] === 0xff) return new TextDecoder("utf-16be").decode(bytes.subarray(2));
+  try {
+    return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+  } catch {
+    return new TextDecoder("windows-1252").decode(bytes);
+  }
+}
 
-// Outlook and Google export layouts
-export function csvToContacts(text: string): Contact[] {
+const norm = (s: string) => s.normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/ß/g, "ss").toLowerCase().replace(/[^a-z0-9]/g, "");
+
+// Whether a locale writes 3/4/1980 as the 3rd of April
+export function dayFirstLocale(locale?: string): boolean {
+  try {
+    const parts = new Intl.DateTimeFormat(locale, { day: "numeric", month: "numeric", year: "numeric" }).formatToParts(new Date(Date.UTC(2000, 0, 2)));
+    return parts.findIndex(p => p.type === "day") < parts.findIndex(p => p.type === "month");
+  } catch {
+    return false;
+  }
+}
+
+// English Outlook and Google export layouts, plus the German Outlook one
+const CSV_HEADERS = {
+  first: ["First Name", "Given Name", "Vorname"],
+  middle: ["Middle Name", "Additional Name", "Weitere Vornamen"],
+  last: ["Last Name", "Family Name", "Nachname"],
+  display: ["Display Name", "Name"],
+  title: ["Title", "Name Prefix", "Anrede"],
+  nick: ["Nickname", "Spitzname"],
+  email1: ["E-mail Address", "E-mail 1 - Value", "Email", "E-Mail-Adresse"],
+  email2: ["E-mail 2 Address", "E-mail 2 - Value", "E-Mail 2: Adresse"],
+  email3: ["E-mail 3 Address", "E-mail 3 - Value", "E-Mail 3: Adresse"],
+  mobile: ["Mobile Phone", "Phone 1 - Value", "Mobiltelefon"],
+  business: ["Business Phone", "Phone 2 - Value", "Telefon geschäftlich"],
+  home: ["Home Phone", "Telefon privat"],
+  company: ["Company", "Organization 1 - Name", "Organization Name", "Firma"],
+  job: ["Job Title", "Organization 1 - Title", "Organization Title", "Position"],
+  department: ["Department", "Organization 1 - Department", "Organization Department", "Abteilung"],
+  bStreet: ["Business Street", "Straße geschäftlich"],
+  bCity: ["Business City", "Ort geschäftlich"],
+  bState: ["Business State", "Region geschäftlich", "Bundesland/Kanton geschäftlich"],
+  bZip: ["Business Postal Code", "Postleitzahl geschäftlich"],
+  bCountry: ["Business Country/Region", "Land/Region geschäftlich"],
+  hStreet: ["Home Street", "Straße privat"],
+  hCity: ["Home City", "Ort privat"],
+  hState: ["Home State", "Region privat", "Bundesland/Kanton privat"],
+  hZip: ["Home Postal Code", "Postleitzahl privat"],
+  hCountry: ["Home Country/Region", "Land/Region privat"],
+  birthday: ["Birthday", "Geburtstag"],
+  web: ["Web Page", "Website 1 - Value", "Webseite"],
+  notes: ["Notes", "Notizen"],
+};
+
+export function csvToContacts(text: string, dayFirst = dayFirstLocale()): Contact[] {
   const rows = parseCsv(text.replace(/^\uFEFF/, ""));
   if (rows.length < 2) return [];
   const header = rows[0].map(norm);
-  const col = (...names: string[]) => {
-    for (const name of names) {
-      const idx = header.indexOf(norm(name));
-      if (idx !== -1) return idx;
-    }
-    return -1;
-  };
+  const cols = {} as Record<keyof typeof CSV_HEADERS, number>;
+  (Object.keys(CSV_HEADERS) as Array<keyof typeof CSV_HEADERS>).forEach(key => {
+    cols[key] = CSV_HEADERS[key].map(name => header.indexOf(norm(name))).find(idx => idx !== -1) ?? -1;
+  });
   const get = (row: string[], idx: number) => idx >= 0 ? (row[idx] || "").trim() : "";
-  const cols = {
-    first: col("First Name", "Given Name"), middle: col("Middle Name", "Additional Name"), last: col("Last Name", "Family Name"),
-    display: col("Display Name", "Name"), nick: col("Nickname"), email1: col("E-mail Address", "E-mail 1 - Value", "Email"),
-    email2: col("E-mail 2 Address", "E-mail 2 - Value"), email3: col("E-mail 3 Address"), mobile: col("Mobile Phone", "Phone 1 - Value"),
-    business: col("Business Phone", "Phone 2 - Value"), home: col("Home Phone"), company: col("Company", "Organization 1 - Name"),
-    job: col("Job Title", "Organization 1 - Title"), department: col("Department", "Organization 1 - Department"),
-    bStreet: col("Business Street"), bCity: col("Business City"), bState: col("Business State"), bZip: col("Business Postal Code"), bCountry: col("Business Country/Region"),
-    hStreet: col("Home Street"), hCity: col("Home City"), hState: col("Home State"), hZip: col("Home Postal Code"), hCountry: col("Home Country/Region"),
-    birthday: col("Birthday"), web: col("Web Page", "Website 1 - Value"), notes: col("Notes"),
-  };
   return rows.slice(1).map(row => {
     const givenName = get(row, cols.first);
     const surname = get(row, cols.last);
     const emails = [get(row, cols.email1), get(row, cols.email2), get(row, cols.email3)].filter(Boolean);
-    const displayName = get(row, cols.display) || [givenName, get(row, cols.middle), surname].filter(Boolean).join(" ") || emails[0] || "";
+    const displayName = get(row, cols.display) || [givenName, get(row, cols.middle), surname].filter(Boolean).join(" ") || get(row, cols.company) || emails[0] || "";
     const contact: Contact = { displayName, givenName, surname, middleName: get(row, cols.middle) || undefined, nickName: get(row, cols.nick) || undefined };
+    if (get(row, cols.title)) contact.title = get(row, cols.title);
     if (emails.length) contact.emailAddresses = emails.map(address => ({ address, name: displayName }));
     if (get(row, cols.mobile)) contact.mobilePhone = get(row, cols.mobile);
     if (get(row, cols.business)) contact.businessPhones = [get(row, cols.business)];
@@ -151,22 +194,25 @@ export function csvToContacts(text: string): Contact[] {
     if (Object.values(bAddr).some(Boolean)) contact.businessAddress = bAddr;
     const hAddr = { street: get(row, cols.hStreet), city: get(row, cols.hCity), state: get(row, cols.hState), postalCode: get(row, cols.hZip), countryOrRegion: get(row, cols.hCountry) };
     if (Object.values(hAddr).some(Boolean)) contact.homeAddress = hAddr;
-    const bday = parseCsvDate(get(row, cols.birthday));
-    if (bday) contact.birthday = bday + "T00:00:00Z";
+    const bday = parseCsvDate(get(row, cols.birthday), dayFirst);
+    if (bday) contact.birthday = birthdayValue(bday);
     if (get(row, cols.web)) contact.businessHomePage = get(row, cols.web);
     if (get(row, cols.notes)) contact.personalNotes = get(row, cols.notes);
     return contact;
   }).filter(c => c.displayName);
 }
 
-// ISO, M/D/YYYY (Outlook en-US) or D.M.YYYY. Outlook writes "0/0/00" for none.
-export function parseCsvDate(value: string): string | undefined {
+// ISO, D.M.YYYY or slashed. A slashed date is M/D/YYYY (Outlook en-US) unless
+// the numbers or the locale say the day comes first. Outlook writes "0/0/00" for none.
+export function parseCsvDate(value: string, dayFirst = false): string | undefined {
   const text = value.trim();
   let y: number, m: number, d: number;
   let match = /^(\d{4})-(\d{1,2})-(\d{1,2})/.exec(text);
   if (match) [y, m, d] = [Number(match[1]), Number(match[2]), Number(match[3])];
-  else if ((match = /^(\d{1,2})\/(\d{1,2})\/(\d{2}|\d{4})$/.exec(text))) [m, d, y] = [Number(match[1]), Number(match[2]), Number(match[3])];
-  else if ((match = /^(\d{1,2})\.(\d{1,2})\.(\d{2}|\d{4})$/.exec(text))) [d, m, y] = [Number(match[1]), Number(match[2]), Number(match[3])];
+  else if ((match = /^(\d{1,2})\/(\d{1,2})\/(\d{2}|\d{4})$/.exec(text))) {
+    const [a, b] = [Number(match[1]), Number(match[2])];
+    [d, m, y] = a > 12 || (dayFirst && b <= 12) ? [a, b, Number(match[3])] : [b, a, Number(match[3])];
+  } else if ((match = /^(\d{1,2})\.(\d{1,2})\.(\d{2}|\d{4})$/.exec(text))) [d, m, y] = [Number(match[1]), Number(match[2]), Number(match[3])];
   else return undefined;
   if (match[3].length === 2 && !match[0].includes("-")) {
     // Two-digit years: not in the future

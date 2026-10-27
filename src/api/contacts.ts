@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: 2020-2024 grommunio GmbH
 
 import { Contact, ContactFolder, Person } from "microsoft-graph";
-import { del, get, getAll, getBlobUrl, getPage, getNextPage, Page, patch, post, put, odataString, quoteSearch } from "./graph";
+import { batch, del, get, getAll, getBlobUrl, getPage, getNextPage, Page, patch, post, put, quoteSearch } from "./graph";
 
 const CONTACT_SELECT = [
   "id", "displayName", "givenName", "surname", "middleName", "nickName", "initials", "title", "emailAddresses",
@@ -18,26 +18,33 @@ export async function getContacts(folderId?: string): Promise<Contact[]> {
   return getAll<Contact>(contactsBase(folderId), { select: CONTACT_SELECT, orderby: "displayName", top: 500 });
 }
 
-const searchFilter = (search: string) => {
-  const term = odataString(search);
-  return `startswith(displayName,${term}) or startswith(givenName,${term}) or startswith(surname,${term}) or emailAddresses/any(a:a/address eq ${term})`;
-};
-
 const byDisplayName = (a: Contact, b: Contact) => (a.displayName || "").localeCompare(b.displayName || "", undefined, { sensitivity: "base" });
 
+// Exchange allows four concurrent requests per mailbox
+export const MAILBOX_CONCURRENCY = 4;
+
+export async function runLimited<T, R>(items: T[], limit: number, task: (item: T) => Promise<R>): Promise<R[]> {
+  const results: R[] = new Array(items.length);
+  let next = 0;
+  const worker = async () => {
+    while (next < items.length) {
+      const i = next++;
+      results[i] = await task(items[i]);
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, worker));
+  return results;
+}
+
 // /me/contacts only covers the default folder
-export async function getContactsOfFolders(folderIds: string[], search?: string): Promise<Contact[]> {
-  const options = search ? { select: CONTACT_SELECT, filter: searchFilter(search), top: 500 } : { select: CONTACT_SELECT, orderby: "displayName", top: 500 };
-  const results = await Promise.all([undefined, ...folderIds].map(id => getAll<Contact>(contactsBase(id), options)));
+export async function getContactsOfFolders(folderIds: string[]): Promise<Contact[]> {
+  const results = await runLimited([undefined, ...folderIds], MAILBOX_CONCURRENCY, id => getContacts(id));
   const seen = new Map<string, Contact>();
   results.flat().forEach(c => { if (c.id && !seen.has(c.id)) seen.set(c.id, c); });
   return [...seen.values()].sort(byDisplayName);
 }
 
-export async function getContactsPage(folderId?: string, search?: string, top = 100): Promise<Page<Contact>> {
-  if (search) {
-    return getPage<Contact>(contactsBase(folderId), { select: CONTACT_SELECT, filter: searchFilter(search), top });
-  }
+export async function getContactsPage(folderId?: string, top = 100): Promise<Page<Contact>> {
   return getPage<Contact>(contactsBase(folderId), { select: CONTACT_SELECT, orderby: "displayName", top, count: true });
 }
 
@@ -49,7 +56,7 @@ export async function getContactsNextPage(nextLink: string): Promise<Page<Contac
 export async function getContactFolders(): Promise<ContactFolder[]> {
   const out: ContactFolder[] = [];
   const walk = async (folders: ContactFolder[]): Promise<void> => {
-    await Promise.all(folders.map(async folder => {
+    for (const folder of folders) {
       const { childFolders, ...rest } = folder;
       out.push(rest);
       if (childFolders?.length) {
@@ -57,7 +64,7 @@ export async function getContactFolders(): Promise<ContactFolder[]> {
         children.forEach(c => { if (!c.parentFolderId) c.parentFolderId = folder.id; });
         await walk(children);
       }
-    }));
+    }
   };
   await walk(await getAll<ContactFolder>("/me/contactFolders", { expand: "childFolders" }));
   return out;
@@ -79,8 +86,44 @@ export async function postContact(contact: Contact, folderId?: string): Promise<
   return post<Contact>(contactsBase(folderId), contact);
 }
 
-export async function deleteContact(contactId: string): Promise<void> {
-  return del('/me/contacts/' + contactId);
+export type BulkResult<T> = { ok: T[]; failed: number; error?: string };
+
+// One $batch item per contact. A contact that is already gone counts as deleted.
+export async function deleteContactsBulk(ids: string[]): Promise<BulkResult<string>> {
+  const result: BulkResult<string> = { ok: [], failed: 0 };
+  for (let i = 0; i < ids.length; i += 20) {
+    const chunk = ids.slice(i, i + 20);
+    try {
+      const responses = await batch(chunk.map((id, n) => ({ id: String(n), method: "DELETE" as const, url: "/me/contacts/" + id })));
+      responses.forEach((r, n) => {
+        if ((r.status >= 200 && r.status < 300) || r.status === 404) result.ok.push(chunk[n]);
+        else { result.failed++; result.error = result.error || r.body?.error?.message; }
+      });
+    } catch (err) {
+      result.failed += chunk.length;
+      result.error = result.error || (err instanceof Error ? err.message : String(err));
+    }
+  }
+  return result;
+}
+
+export async function postContactsBulk(contacts: Contact[], folderId?: string, onProgress?: (done: number) => void): Promise<BulkResult<Contact>> {
+  const result: BulkResult<Contact> = { ok: [], failed: 0 };
+  for (let i = 0; i < contacts.length; i += 20) {
+    const chunk = contacts.slice(i, i + 20);
+    try {
+      const responses = await batch<Contact & { error?: { message?: string } }>(chunk.map((body, n) => ({ id: String(n), method: "POST" as const, url: contactsBase(folderId), body })));
+      responses.forEach(r => {
+        if (r.status >= 200 && r.status < 300 && r.body) result.ok.push(r.body);
+        else { result.failed++; result.error = result.error || r.body?.error?.message; }
+      });
+    } catch (err) {
+      result.failed += chunk.length;
+      result.error = result.error || (err instanceof Error ? err.message : String(err));
+    }
+    onProgress?.(Math.min(i + 20, contacts.length));
+  }
+  return result;
 }
 
 export async function getContact(contactId: string): Promise<Contact> {
@@ -102,7 +145,7 @@ export async function getContactPhoto(contactId: string): Promise<string | null>
   return getBlobUrl(`/me/contacts/${contactId}/photo/$value`);
 }
 
-export async function putContactPhoto(contactId: string, file: File): Promise<void> {
+export async function putContactPhoto(contactId: string, file: Blob): Promise<void> {
   await put(`/me/contacts/${contactId}/photo/$value`, file, { headers: { "Content-Type": file.type || "image/jpeg" } });
 }
 

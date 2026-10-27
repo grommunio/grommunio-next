@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // SPDX-FileCopyrightText: 2024 grommunio GmbH
 
-import { Box, Button, Chip, Collapse, Dialog, DialogActions, DialogContent, DialogTitle, Divider, IconButton, ListItemIcon, ListItemText, Menu, MenuItem, TextField, Tooltip, Typography } from "@mui/material";
+import { Box, Button, Chip, Collapse, Dialog, DialogActions, DialogContent, DialogTitle, Divider, IconButton, ListItemIcon, ListItemText, Menu, MenuItem, TextField, Tooltip, Typography, useMediaQuery } from "@mui/material";
 import { Add, Check, Close, DeleteOutline, ExpandLess, ExpandMore, LabelOutlined, PhotoCamera } from "@mui/icons-material";
+import { useTheme } from "@mui/material/styles";
 import { DatePicker } from "@mui/x-date-pickers/DatePicker";
 import { LocalizationProvider } from "@mui/x-date-pickers/LocalizationProvider";
 import { AdapterDayjs } from "@mui/x-date-pickers/AdapterDayjs";
@@ -10,12 +11,15 @@ import { ChangeEvent, ReactNode, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { Contact, PhysicalAddress } from "microsoft-graph";
 import { useTypeDispatch, useTypeSelector } from "../../../store";
-import { createContact, updateContact } from "../contactsSlice";
+import { createContact, loadContactPhoto, updateContact } from "../contactsSlice";
 import PersonAvatar from "../../../components/common/PersonAvatar";
+import ConfirmDialog from "../../../components/common/ConfirmDialog";
+import { pushAlertStack } from "../../alerts/alertsSlice";
 import { dayjs } from "../../calendar/dates";
 import { isValidEmail } from "../../mail/utils";
 import { presetColor } from "../../mail/categories";
-import { birthdayDate, birthdayValue, buildContactPayload, ContactDraft } from "../contactUtils";
+import { birthdayDate, birthdayValue, buildContactPayload, composeName, ContactDraft } from "../contactUtils";
+import { isImageFile } from "../photo";
 
 type ContactEditorProps = {
   contact?: Contact;
@@ -67,6 +71,8 @@ const AddressFields = ({ value, onChange }: { value: PhysicalAddress; onChange: 
 
 const ContactEditor = ({ contact, folderId, onClose, onSaved }: ContactEditorProps) => {
   const { t } = useTranslation();
+  const theme = useTheme();
+  const isMobile = useMediaQuery(theme.breakpoints.down("sm"));
   const dispatch = useTypeDispatch();
   const categories = useTypeSelector(state => state.mail.categories);
   const existingPhoto = useTypeSelector(state => contact?.id ? state.contacts.photos[contact.id] : undefined);
@@ -75,8 +81,13 @@ const ContactEditor = ({ contact, folderId, onClose, onSaved }: ContactEditorPro
   const [photoUrl, setPhotoUrl] = useState<string | undefined>();
   const [busy, setBusy] = useState(false);
   const [catAnchor, setCatAnchor] = useState<HTMLElement | null>(null);
-  const [nameTouched, setNameTouched] = useState(Boolean(contact?.displayName));
+  // A display name that is not simply the name parts was chosen on purpose
+  const [nameTouched, setNameTouched] = useState(Boolean(contact?.displayName) && contact!.displayName !== composeName(contact!));
+  const [confirmDiscard, setConfirmDiscard] = useState(false);
   const photoInput = useRef<HTMLInputElement>(null);
+  const initial = useRef(JSON.stringify(draft));
+
+  useEffect(() => { if (contact?.id) dispatch(loadContactPhoto(contact.id)); }, [contact?.id]);
 
   useEffect(() => () => { if (photoUrl) URL.revokeObjectURL(photoUrl); }, [photoUrl]);
 
@@ -103,8 +114,15 @@ const ContactEditor = ({ contact, folderId, onClose, onSaved }: ContactEditorPro
 
   const handlePhoto = (e: ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
-    if (file) { setPhoto(file); setPhotoUrl(URL.createObjectURL(file)); }
     e.target.value = "";
+    if (!file) return;
+    if (!isImageFile(file)) {
+      // t("The selected file is not an image")
+      dispatch(pushAlertStack({ message: "The selected file is not an image", severity: "warning" }));
+      return;
+    }
+    setPhoto(file);
+    setPhotoUrl(URL.createObjectURL(file));
   };
 
   const invalidEmails = draft.emailAddresses.filter(e => e.address && !isValidEmail(e.address));
@@ -120,14 +138,17 @@ const ContactEditor = ({ contact, folderId, onClose, onSaved }: ContactEditorPro
     else if (createContact.fulfilled.match(result)) { onSaved?.(result.payload.contact); onClose(); }
   };
 
-  return (
-    <Dialog open onClose={onClose} maxWidth="md" fullWidth PaperProps={{ sx: { maxHeight: "95vh" } }}>
+  const dirty = Boolean(photo) || JSON.stringify(draft) !== initial.current;
+  const requestClose = () => dirty ? setConfirmDiscard(true) : onClose();
+
+  return <>
+    <Dialog open onClose={requestClose} maxWidth="md" fullWidth fullScreen={isMobile} PaperProps={{ sx: isMobile ? undefined : { maxHeight: "95vh" } }}>
       <DialogTitle sx={{ display: "flex", alignItems: "center", gap: 1 }}>
         <Box sx={{ flex: 1 }}>{contact?.id ? t("Edit contact") : t("New contact")}</Box>
-        <IconButton onClick={onClose} aria-label={t("Close")}><Close /></IconButton>
+        <IconButton onClick={requestClose} aria-label={t("Close")}><Close /></IconButton>
       </DialogTitle>
       <DialogContent dividers>
-        <Box sx={{ display: "flex", gap: 3, alignItems: "flex-start", mb: 2 }}>
+        <Box sx={{ display: "flex", flexDirection: { xs: "column", sm: "row" }, gap: { xs: 2, sm: 3 }, alignItems: { xs: "center", sm: "flex-start" }, mb: 2 }}>
           <Box sx={{ position: "relative" }}>
             <PersonAvatar name={draft.displayName || draft.givenName} email={draft.emailAddresses[0]?.address} src={photoUrl || existingPhoto} size={96} sx={{ fontSize: 36 }} />
             <Tooltip title={t("Change photo")}>
@@ -137,7 +158,7 @@ const ContactEditor = ({ contact, folderId, onClose, onSaved }: ContactEditorPro
             </Tooltip>
             <input ref={photoInput} type="file" accept="image/*" hidden onChange={handlePhoto} />
           </Box>
-          <Box sx={{ flex: 1, display: "grid", gridTemplateColumns: { xs: "1fr", sm: "1fr 1fr" }, gap: 1.5 }}>
+          <Box sx={{ flex: 1, width: { xs: "100%", sm: "auto" }, display: "grid", gridTemplateColumns: { xs: "1fr", sm: "1fr 1fr" }, gap: 1.5 }}>
             <TextField label={t("First name")} value={draft.givenName || ""} onChange={setName("givenName")} autoFocus={!contact} />
             <TextField label={t("Last name")} value={draft.surname || ""} onChange={setName("surname")} />
             <TextField label={t("Middle name")} value={draft.middleName || ""} onChange={setName("middleName")} />
@@ -213,11 +234,20 @@ const ContactEditor = ({ contact, folderId, onClose, onSaved }: ContactEditorPro
         {invalidEmails.length > 0 && <Typography variant="caption" color="error" sx={{ display: "block", mt: 1 }}>{t("Some addresses are invalid")}</Typography>}
       </DialogContent>
       <DialogActions>
-        <Button onClick={onClose}>{t("Cancel")}</Button>
+        <Button onClick={requestClose}>{t("Cancel")}</Button>
         <Button variant="contained" onClick={handleSave} disabled={busy || invalidEmails.length > 0 || !(draft.displayName || draft.givenName || draft.surname || draft.emailAddresses[0]?.address)}>{t("Save")}</Button>
       </DialogActions>
     </Dialog>
-  );
+    <ConfirmDialog
+      open={confirmDiscard}
+      title={t("Discard changes?")}
+      description={t("Your changes to this contact will be lost.")}
+      confirmLabel={t("Discard")}
+      destructive
+      onConfirm={onClose}
+      onClose={() => setConfirmDiscard(false)}
+    />
+  </>;
 };
 
 export default ContactEditor;

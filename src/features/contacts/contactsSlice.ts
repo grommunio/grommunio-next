@@ -1,23 +1,24 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // SPDX-FileCopyrightText: 2024 grommunio GmbH
 
-import { createAsyncThunk, createSelector, createSlice, PayloadAction } from "@reduxjs/toolkit";
+import { createAsyncThunk, createSelector, createSlice, PayloadAction, ThunkAction, ThunkDispatch, UnknownAction } from "@reduxjs/toolkit";
 import type { Contact, ContactFolder } from "microsoft-graph";
 import type { RootState } from "../../store";
 import * as api from "../../api/contacts";
 import { ApiError } from "../../api/graph";
 import { pushAlertStack } from "../../features/alerts/alertsSlice";
 import { folderWithDescendants } from "./contactUtils";
+import { preparePhoto } from "./photo";
 
 const errorMessage = (err: unknown) => err instanceof ApiError || err instanceof Error ? err.message : String(err);
 type ThunkApi = { state: RootState; rejectValue: string };
+type AppThunk = ThunkAction<void, RootState, unknown, UnknownAction>;
 
 export const ALL_CONTACTS = "all";
 
 export type ContactList = {
   key: string;
   folderId?: string;
-  search?: string;
   ids: string[];
   nextLink?: string;
   total?: number;
@@ -39,7 +40,7 @@ export type ContactsState = {
   allLoaded: boolean;
 };
 
-export const contactListKey = (folderId?: string, search?: string) => `${folderId || ALL_CONTACTS}|${search || ""}`;
+export const contactListKey = (folderId?: string) => folderId || ALL_CONTACTS;
 
 export const loadContactFolders = createAsyncThunk<ContactFolder[], void, ThunkApi>(
   "contacts/loadFolders",
@@ -57,26 +58,26 @@ async function allFolderIds(state: RootState): Promise<string[]> {
   return folders.map(f => f.id!).filter(Boolean);
 }
 
-export const loadContacts = createAsyncThunk<{ key: string; contacts: Contact[]; nextLink?: string; total?: number }, { folderId?: string; search?: string; force?: boolean }, ThunkApi>(
+export const loadContacts = createAsyncThunk<{ key: string; contacts: Contact[]; nextLink?: string; total?: number }, { folderId?: string; force?: boolean }, ThunkApi>(
   "contacts/loadContacts",
-  async ({ folderId, search }, { getState, rejectWithValue }) => {
-    const key = contactListKey(folderId, search);
+  async ({ folderId }, { getState, rejectWithValue }) => {
+    const key = contactListKey(folderId);
     try {
       // "All contacts" aggregates the default folder and every contact folder
-      if (!folderId || folderId === ALL_CONTACTS) {
-        const contacts = await api.getContactsOfFolders(await allFolderIds(getState()), search);
+      if (key === ALL_CONTACTS) {
+        const contacts = await api.getContactsOfFolders(await allFolderIds(getState()));
         return { key, contacts, total: contacts.length };
       }
-      const page = await api.getContactsPage(folderId === ALL_CONTACTS ? undefined : folderId, search);
+      const page = await api.getContactsPage(folderId);
       return { key, contacts: page.value, nextLink: page.nextLink, total: page.count };
     } catch (err) {
       return rejectWithValue(errorMessage(err));
     }
   },
   {
-    condition: ({ folderId, search, force }, { getState }) => {
-      const list = getState().contacts.lists[contactListKey(folderId, search)];
-      return !list || force || (!list.loaded && !list.loading);
+    condition: ({ folderId, force }, { getState }) => {
+      const list = getState().contacts.lists[contactListKey(folderId)];
+      return !list || (force && !list.loading) || (!list.loaded && !list.loading);
     },
   },
 );
@@ -119,17 +120,39 @@ export const loadContact = createAsyncThunk<Contact, string, ThunkApi>(
   },
 );
 
-// silent: bulk import reports one summary instead
-export const createContact = createAsyncThunk<{ contact: Contact; folderId?: string }, { contact: Contact; folderId?: string; photo?: File; silent?: boolean }, ThunkApi>(
+// Blob URLs stay allocated until they are revoked
+const setContactPhoto = (id: string, url: string | null): AppThunk => (dispatch, getState) => {
+  const previous = getState().contacts.photos[id];
+  if (previous && previous !== url) URL.revokeObjectURL(previous);
+  dispatch(contactsSlice.actions.photoLoaded({ id, url }));
+};
+
+// The contact itself is saved at this point, so a failing photo must not fail the save
+async function uploadPhoto(id: string, photo: File, dispatch: ThunkDispatch<RootState, unknown, UnknownAction>): Promise<boolean> {
+  try {
+    const image = await preparePhoto(photo);
+    await api.putContactPhoto(id, image);
+    dispatch(setContactPhoto(id, URL.createObjectURL(image)));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+const savedAlert = (photoOk: boolean) => photoOk
+  ? pushAlertStack({ message: "Contact saved", severity: "success" })
+  // t("Contact saved, but the photo could not be uploaded")
+  : pushAlertStack({ message: "Contact saved, but the photo could not be uploaded", severity: "warning" });
+
+export const createContact = createAsyncThunk<{ contact: Contact; folderId?: string }, { contact: Contact; folderId?: string; photo?: File }, ThunkApi>(
   "contacts/create",
-  async ({ contact, folderId, photo, silent }, { dispatch, rejectWithValue }) => {
+  async ({ contact, folderId, photo }, { dispatch, rejectWithValue }) => {
     try {
       const created = await api.postContact(contact, folderId === ALL_CONTACTS ? undefined : folderId);
-      if (photo && created.id) await api.putContactPhoto(created.id, photo);
-      if (!silent) dispatch(pushAlertStack({ message: "Contact saved", severity: "success" }));
+      dispatch(savedAlert(!photo || !created.id || await uploadPhoto(created.id, photo, dispatch)));
       return { contact: created, folderId };
     } catch (err) {
-      if (!silent) dispatch(pushAlertStack({ message: errorMessage(err), severity: "error" }));
+      dispatch(pushAlertStack({ message: errorMessage(err), severity: "error" }));
       return rejectWithValue(errorMessage(err));
     }
   },
@@ -139,12 +162,9 @@ export const updateContact = createAsyncThunk<Contact, { contact: Contact; photo
   "contacts/update",
   async ({ contact, photo }, { dispatch, rejectWithValue }) => {
     try {
-      const updated = await api.patchContact(contact);
-      if (photo && contact.id) {
-        await api.putContactPhoto(contact.id, photo);
-        dispatch(contactsSlice.actions.photoLoaded({ id: contact.id, url: URL.createObjectURL(photo) }));
-      }
-      dispatch(pushAlertStack({ message: "Contact saved", severity: "success" }));
+      // Nothing but the photo changed
+      const updated = Object.keys(contact).length > 1 ? await api.patchContact(contact) : contact;
+      dispatch(savedAlert(!photo || !contact.id || await uploadPhoto(contact.id, photo, dispatch)));
       return updated;
     } catch (err) {
       dispatch(pushAlertStack({ message: errorMessage(err), severity: "error" }));
@@ -153,25 +173,44 @@ export const updateContact = createAsyncThunk<Contact, { contact: Contact; photo
   },
 );
 
+// Fulfils with the ids that are gone, so a partial failure still updates the list
 export const deleteContacts = createAsyncThunk<string[], string[], ThunkApi>(
   "contacts/delete",
-  async (ids, { dispatch, rejectWithValue }) => {
-    try {
-      await Promise.all(ids.map(id => api.deleteContact(id)));
-      // t("{{count}} contacts deleted")
-      dispatch(pushAlertStack({ message: ids.length === 1 ? "Contact deleted" : "{{count}} contacts deleted", params: { count: ids.length }, severity: "success" }));
-      return ids;
-    } catch (err) {
-      dispatch(pushAlertStack({ message: errorMessage(err), severity: "error" }));
-      return rejectWithValue(errorMessage(err));
+  async (ids, { dispatch, getState, rejectWithValue }) => {
+    const { ok, failed, error } = await api.deleteContactsBulk(ids);
+    if (ok.length === 0) {
+      dispatch(pushAlertStack({ message: error || "Could not delete the contact", severity: "error" }));
+      return rejectWithValue(error || "Could not delete the contact");
     }
+    const { photos } = getState().contacts;
+    ok.forEach(id => { if (photos[id]) URL.revokeObjectURL(photos[id]!); });
+    // t("Could not delete the contact") t("{{count}} contacts deleted") t("{{count}} contacts deleted, {{failed}} could not be deleted")
+    if (failed) dispatch(pushAlertStack({ message: "{{count}} contacts deleted, {{failed}} could not be deleted", params: { count: ok.length, failed }, severity: "warning" }));
+    else dispatch(pushAlertStack({ message: ok.length === 1 ? "Contact deleted" : "{{count}} contacts deleted", params: { count: ok.length }, severity: "success" }));
+    return ok;
   },
 );
 
+const photoRequests = new Set<string>();
+let photoSlots = 3;
+const photoQueue: Array<() => void> = [];
+
+// A missing photo is remembered as null. Other errors leave no trace, so a later attempt can retry.
 export const loadContactPhoto = createAsyncThunk<{ id: string; url: string | null }, string, ThunkApi>(
   "contacts/loadPhoto",
-  async (id) => ({ id, url: await api.getContactPhoto(id).catch(() => null) }),
-  { condition: (id, { getState }) => getState().contacts.photos[id] === undefined },
+  async (id) => {
+    photoRequests.add(id);
+    if (photoSlots > 0) photoSlots--;
+    else await new Promise<void>(resolve => photoQueue.push(resolve));
+    try {
+      return { id, url: await api.getContactPhoto(id) };
+    } finally {
+      photoRequests.delete(id);
+      const next = photoQueue.shift();
+      if (next) next(); else photoSlots++;
+    }
+  },
+  { condition: (id, { getState }) => getState().contacts.photos[id] === undefined && !photoRequests.has(id) },
 );
 
 export const createContactFolder = createAsyncThunk<ContactFolder, string, ThunkApi>(
@@ -237,9 +276,6 @@ const contactsSlice = createSlice({
       if (idx === -1) state.selection.push(action.payload); else state.selection.splice(idx, 1);
     },
     photoLoaded(state, action: PayloadAction<{ id: string; url: string | null }>) { state.photos[action.payload.id] = action.payload.url; },
-    clearContactSearches(state) {
-      Object.keys(state.lists).filter(k => !k.endsWith("|")).forEach(k => delete state.lists[k]);
-    },
   },
   extraReducers: builder => {
     builder
@@ -248,8 +284,8 @@ const contactsSlice = createSlice({
         state.foldersLoaded = true;
       })
       .addCase(loadContacts.pending, (state, action) => {
-        const key = contactListKey(action.meta.arg.folderId, action.meta.arg.search);
-        state.lists[key] = { ...(state.lists[key] || { key, folderId: action.meta.arg.folderId, search: action.meta.arg.search, ids: [], loadingMore: false, loaded: false }), loading: true, error: undefined };
+        const key = contactListKey(action.meta.arg.folderId);
+        state.lists[key] = { ...(state.lists[key] || { key, folderId: action.meta.arg.folderId, ids: [], loadingMore: false, loaded: false }), loading: true, error: undefined };
       })
       .addCase(loadContacts.fulfilled, (state, action) => {
         const list = state.lists[action.payload.key];
@@ -260,9 +296,11 @@ const contactsSlice = createSlice({
         list.total = action.payload.total;
         list.loading = false;
         list.loaded = true;
+        // The aggregated list is what recipient suggestions need as well
+        if (list.key === ALL_CONTACTS) state.allLoaded = true;
       })
       .addCase(loadContacts.rejected, (state, action) => {
-        const list = state.lists[contactListKey(action.meta.arg.folderId, action.meta.arg.search)];
+        const list = state.lists[contactListKey(action.meta.arg.folderId)];
         if (list) { list.loading = false; list.loaded = true; list.error = action.payload || action.error.message; }
       })
       .addCase(loadMoreContacts.pending, (state, action) => { const l = state.lists[action.meta.arg]; if (l) l.loadingMore = true; })
@@ -285,7 +323,6 @@ const contactsSlice = createSlice({
         const { contact, folderId } = action.payload;
         merge(state, [contact]);
         Object.values(state.lists).forEach(list => {
-          if (list.search) return;
           const inScope = !list.folderId || list.folderId === ALL_CONTACTS || list.folderId === folderId;
           if (inScope && contact.id) {
             list.ids = [...list.ids, contact.id].sort((a, b) => byName(state.contacts[a], state.contacts[b]));
@@ -317,7 +354,7 @@ const contactsSlice = createSlice({
       .addCase(deleteContactFolder.fulfilled, (state, action) => {
         const removed = folderWithDescendants(state.folders, action.payload);
         state.folders = state.folders.filter(f => !removed.has(f.id!));
-        Object.keys(state.lists).filter(k => removed.has(k.split("|")[0])).forEach(k => delete state.lists[k]);
+        Object.keys(state.lists).filter(k => removed.has(k)).forEach(k => delete state.lists[k]);
         // Drop the deleted folders' contacts from the aggregated lists
         Object.values(state.lists).forEach(list => {
           const before = list.ids.length;
@@ -328,7 +365,7 @@ const contactsSlice = createSlice({
   },
 });
 
-export const { setContactSelection, toggleContactSelection, clearContactSearches } = contactsSlice.actions;
+export const { setContactSelection, toggleContactSelection } = contactsSlice.actions;
 export default contactsSlice.reducer;
 
 export const selectAllContacts = createSelector([(state: RootState) => state.contacts.contacts], contacts => Object.values(contacts).sort(byName));
