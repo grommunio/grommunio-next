@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // SPDX-FileCopyrightText: 2024 grommunio GmbH
 
-import { Box, Button, ButtonGroup, CircularProgress, IconButton, Menu, MenuItem, ToggleButton, ToggleButtonGroup, Tooltip, Typography, useMediaQuery } from "@mui/material";
+import { Alert, Box, Button, ButtonGroup, CircularProgress, IconButton, Menu, MenuItem, ToggleButton, ToggleButtonGroup, Tooltip, Typography, useMediaQuery } from "@mui/material";
 import { Add, ChevronLeft, ChevronRight, KeyboardArrowDown, MenuOpen, Print, Today } from "@mui/icons-material";
 import { useTheme } from "@mui/material/styles";
-import { Calendar as BigCalendar, dayjsLocalizer, SlotInfo, View, Views } from "react-big-calendar";
+import { Calendar as BigCalendar, SlotInfo, View, Views } from "react-big-calendar";
 import withDragAndDrop, { EventInteractionArgs } from "react-big-calendar/lib/addons/dragAndDrop";
 import "react-big-calendar/lib/css/react-big-calendar.css";
 import "react-big-calendar/lib/addons/dragAndDrop/styles.css";
@@ -19,8 +19,10 @@ import useKeyboardShortcuts from "../../../hooks/useKeyboardShortcuts";
 import CalendarSidebar from "./CalendarSidebar";
 import EventPopover from "./EventPopover";
 import EventEditor, { EventEditorTarget } from "./EventEditor";
-import { eventMoved, loadCalendars, loadEvents, makeSelectCalendarEvents, selectCalendarLoading, setView, updateCalendarPrefs, updateEvent } from "../calendarSlice";
-import { applyWeekStart, dateToGraphDate, dayjs, roundToStep, setDayjsLocale, weekNumber } from "../dates";
+import { makeWorkWeekView } from "./WorkWeekView";
+import { eventMoved, loadCalendars, loadEvents, makeSelectCalendarEvents, selectCalendarLoadFailed, selectCalendarLoading, setView, updateCalendarPrefs, updateEvent } from "../calendarSlice";
+import { applyWeekStart, dateToGraphDate, dayjs, roundToStep, setDayjsLocale, weekNumber, workWeekRange } from "../dates";
+import { createLocalizer } from "../localizer";
 import { isAllDaySelection } from "../eventUtils";
 import { loadCategories } from "../../mail/mailSlice";
 import type { CalendarEvent, CalendarViewName } from "../types";
@@ -55,14 +57,16 @@ function rangeFor(view: CalendarViewName, date: Date, weekStartsOn: number): { s
   }
 }
 
-function titleFor(view: CalendarViewName, date: Date, weekStartsOn: number): string {
+function titleFor(view: CalendarViewName, date: Date, weekStartsOn: number, workDays: number[]): string {
   const d = dayjs(date);
   if (view === "day") return d.format("dddd, LL");
   if (view === "month") return d.format("MMMM YYYY");
   if (view === "agenda") return `${d.format("LL")} – ${d.add(30, "day").format("LL")}`;
   const { start, end } = rangeFor(view, date, weekStartsOn);
-  const s = dayjs(start);
-  const e = dayjs(end).subtract(1, "day");
+  const shown = view === "work_week" ? workWeekRange(date, weekStartsOn, workDays) : [start, dayjs(end).subtract(1, "day").toDate()];
+  const s = dayjs(shown[0]);
+  const e = dayjs(shown[shown.length - 1]);
+  if (s.isSame(e, "day")) return s.format("dddd, LL");
   if (s.isSame(e, "month")) return `${s.format("D")} – ${e.format("D MMMM YYYY")}`;
   return `${s.format("D MMM")} – ${e.format("D MMM YYYY")}`;
 }
@@ -78,9 +82,11 @@ const CalendarView = () => {
 
   const { view: storedView, prefs, calendarsLoaded, visibleCalendarIds, calendars } = useTypeSelector(state => state.calendar);
   const loading = useTypeSelector(selectCalendarLoading);
+  const loadFailed = useTypeSelector(selectCalendarLoadFailed);
   const selectEvents = useMemo(() => makeSelectCalendarEvents(theme.palette.primary.main), [theme.palette.primary.main]);
   const events = useTypeSelector(selectEvents);
-  const [localeReady, setLocaleReady] = useState("en");
+  // null until the dayjs locale is loaded, so the grid never renders with English formats first
+  const [localeReady, setLocaleReady] = useState<string | null>(null);
   const [popover, setPopover] = useState<{ event: CalendarEvent; position: { top: number; left: number } } | null>(null);
   const [editor, setEditor] = useState<EventEditorTarget | null>(null);
   const [viewMenu, setViewMenu] = useState<HTMLElement | null>(null);
@@ -98,22 +104,16 @@ const CalendarView = () => {
   }, [i18n.language]);
 
   const localizer = useMemo(() => {
-    dayjs.locale(localeReady);
+    if (localeReady) dayjs.locale(localeReady);
     // Week start comes from the preference, not the locale
     applyWeekStart(prefs.weekStartsOn);
-    const l = dayjsLocalizer(dayjs);
-    l.startOfWeek = () => prefs.weekStartsOn;
-    // The stock month grid forces Monday in leap years
-    l.firstVisibleDay = (d: Date) => dayjs(d).startOf("month").startOf("week").toDate();
-    l.lastVisibleDay = (d: Date) => dayjs(d).endOf("month").endOf("week").toDate();
-    l.visibleDays = (d: Date) => {
-      const days: Date[] = [];
-      const last = dayjs(d).endOf("month").endOf("week");
-      for (let day = dayjs(d).startOf("month").startOf("week"); !day.isAfter(last); day = day.add(1, "day")) days.push(day.toDate());
-      return days;
-    };
-    return l;
+    return createLocalizer(prefs.weekStartsOn);
   }, [localeReady, prefs.weekStartsOn]);
+
+  const workDaysKey = prefs.workDays.join(",");
+  const views = useMemo(() => ({
+    day: true, work_week: makeWorkWeekView(prefs.workDays, prefs.weekStartsOn), week: true, month: true, agenda: true,
+  }), [workDaysKey, prefs.weekStartsOn]);
 
   useEffect(() => {
     dispatch(loadCalendars());
@@ -156,6 +156,11 @@ const CalendarView = () => {
   useGlobalSearch(t("Search events"), q => setSearch(q.toLowerCase()), () => setSearch(""));
 
   const go = (newView: CalendarViewName, newDate: Date) => navigate(`/calendar/${newView}/${dayjs(newDate).format("YYYY-MM-DD")}`);
+
+  const reload = () => {
+    if (!calendarsLoaded) dispatch(loadCalendars());
+    else dispatch(loadEvents({ start: range.start.toISOString(), end: range.end.toISOString() }));
+  };
 
   const navigateBy = (delta: number) => {
     const unit = view === "month" ? "month" : view === "day" ? "day" : view === "agenda" ? "month" : "week";
@@ -265,6 +270,7 @@ const CalendarView = () => {
   }, [prefs.showWeekNumbers, prefs.weekStartsOn, t]);
 
   const currentView = VIEWS.find(v => v.value === view)!;
+  const title = localeReady ? titleFor(view, date, prefs.weekStartsOn, prefs.workDays) : "";
   const messages = useMemo(() => ({
     today: t("Today"), previous: t("Back"), next: t("Next"), month: t("Month"), week: t("Week"), work_week: t("Work week"), day: t("Day"), agenda: t("Agenda"),
     date: t("Date"), time: t("Time"), event: t("Event"), allDay: t("All day"), noEventsInRange: t("There are no events in this range."),
@@ -287,7 +293,7 @@ const CalendarView = () => {
           <IconButton size="small" onClick={() => navigateBy(-1)} aria-label={t("Back")}><ChevronLeft /></IconButton>
           <IconButton size="small" onClick={() => navigateBy(1)} aria-label={t("Next")}><ChevronRight /></IconButton>
         </ButtonGroup>
-        <Typography variant="h6" sx={{ fontWeight: 600, fontSize: 16, mx: 1, whiteSpace: "nowrap" }}>{titleFor(view, date, prefs.weekStartsOn)}</Typography>
+        <Typography variant="h6" sx={{ fontWeight: 600, fontSize: 16, mx: 1, whiteSpace: "nowrap" }}>{title}</Typography>
         {prefs.showWeekNumbers && view !== "month" && view !== "agenda" && (
           <Typography variant="body2" color="text.secondary" sx={{ whiteSpace: "nowrap" }}>
             {t("Week {{n}}", { n: weekNumber(date, prefs.weekStartsOn) })}
@@ -318,15 +324,21 @@ const CalendarView = () => {
           </Box>
         )}
         <Box className="gn-calendar" sx={{ flex: 1, minWidth: 0, p: 1.5, bgcolor: "background.default" }} style={cssVars}>
-          <Typography className="gn-print-only" variant="h6" sx={{ mb: 1 }}>{titleFor(view, date, prefs.weekStartsOn)}</Typography>
-          <DnDCalendar
+          <Typography className="gn-print-only" variant="h6" sx={{ mb: 1 }}>{title}</Typography>
+          {loadFailed && (
+            <Alert className="gn-no-print" severity="error" sx={{ mb: 1 }} action={<Button color="inherit" size="small" onClick={reload}>{t("Retry")}</Button>}>
+              {t("The calendar could not be loaded.")}
+            </Alert>
+          )}
+          {localeReady && <DnDCalendar
             localizer={localizer}
             culture={localeReady}
             events={shownEvents}
             date={date}
             view={currentView.rbc}
-            views={[Views.DAY, Views.WORK_WEEK, Views.WEEK, Views.MONTH, Views.AGENDA]}
+            views={views}
             onNavigate={d => go(view, d)}
+            onDrillDown={d => go("day", d)}
             onView={v => { const found = VIEWS.find(x => x.rbc === v); if (found) go(found.value, date); }}
             startAccessor="start_"
             endAccessor="end_"
@@ -343,11 +355,11 @@ const CalendarView = () => {
             length={30}
             onSelectSlot={handleSelectSlot}
             onSelectEvent={handleSelectEvent}
-            onDoubleClickEvent={event => !event.readOnly && setEditor({ mode: "edit", event, scope: "occurrence" })}
+            onDoubleClickEvent={event => !event.readOnly && !event.isCancelled && setEditor({ mode: "edit", event, scope: "occurrence" })}
             onEventDrop={moveOrResize}
             onEventResize={moveOrResize}
-            draggableAccessor={e => e.isOrganizer !== false && !e.readOnly}
-            resizableAccessor={e => e.isOrganizer !== false && !e.readOnly}
+            draggableAccessor={e => e.isOrganizer !== false && !e.readOnly && !e.isCancelled}
+            resizableAccessor={e => e.isOrganizer !== false && !e.readOnly && !e.isCancelled}
             eventPropGetter={eventPropGetter}
             slotPropGetter={slotPropGetter}
             messages={messages}
@@ -361,7 +373,7 @@ const CalendarView = () => {
               agendaTimeRangeFormat: ({ start, end }: { start: Date; end: Date }) => `${dayjs(start).format("LT")} – ${dayjs(end).format("LT")}`,
               dayRangeHeaderFormat: ({ start, end }: { start: Date; end: Date }) => `${dayjs(start).format("LL")} – ${dayjs(end).format("LL")}`,
             }}
-          />
+          />}
         </Box>
       </Box>
       {popover && (

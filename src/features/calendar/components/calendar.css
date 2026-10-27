@@ -5,12 +5,14 @@
 .gn-calendar {
   --rbc-border: var(--gn-divider);
   --rbc-today: var(--gn-today);
+  display: flex;
+  flex-direction: column;
   height: 100%;
   font-size: 13px;
   color: var(--gn-text);
 }
 
-.gn-calendar .rbc-calendar { height: 100%; }
+.gn-calendar .rbc-calendar { flex: 1; min-height: 0; height: auto; }
 .gn-calendar .rbc-toolbar { display: none; }
 
 .gn-calendar .rbc-time-view,
@@ -52,7 +54,15 @@
 .gn-calendar .rbc-date-cell.rbc-now { font-weight: 700; color: var(--gn-primary); }
 .gn-calendar .rbc-date-cell > a { color: inherit; }
 .gn-calendar .rbc-time-gutter .rbc-timeslot-group { font-size: 11px; color: var(--gn-text-secondary); }
-.gn-calendar .rbc-label { padding: 0 6px; }
+.gn-calendar .rbc-label { padding: 0 6px; white-space: nowrap; }
+/* rbc measures the gutter once on mount, a fixed width keeps header and body aligned */
+.gn-calendar .rbc-time-gutter,
+.gn-calendar .rbc-time-header-gutter {
+  width: 64px !important;
+  min-width: 64px !important;
+  max-width: 64px !important;
+  box-sizing: border-box;
+}
 .gn-calendar .rbc-current-time-indicator { background-color: var(--gn-primary); height: 2px; }
 .gn-calendar .rbc-time-slot.gn-nonworking { background-color: var(--gn-nonworking); }
 

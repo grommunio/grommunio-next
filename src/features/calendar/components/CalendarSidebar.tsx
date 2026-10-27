@@ -110,7 +110,7 @@ const CalendarSidebar = ({ date, onDateChange, events }: CalendarSidebarProps) =
           <Typography variant="body2" noWrap sx={{ flex: 1, ml: 0.5 }}>{calendar.name}</Typography>
         )}
         {calendarErrors[calendar.id!] && (
-          <Tooltip title={t("This calendar could not be loaded. It may not be shared with you.")}>
+          <Tooltip title={isSharedCalendarId(calendar.id) ? t("This calendar could not be loaded. It may not be shared with you.") : t("This calendar could not be loaded.")}>
             <ErrorOutline fontSize="small" color="error" sx={{ mr: 0.5 }} />
           </Tooltip>
         )}
@@ -129,9 +129,18 @@ const CalendarSidebar = ({ date, onDateChange, events }: CalendarSidebarProps) =
           onChange={value => value && onDateChange(value.toDate())}
           showDaysOutsideCurrentMonth
           displayWeekNumber={prefs.showWeekNumbers}
+          fixedWeekNumber={6}
           slots={{ day: DayWithEvents as any }}
           slotProps={{ day: { eventDays } as any }}
-          sx={{ width: "100%", maxHeight: 300, "& .MuiPickersDay-root": { fontSize: 12 }, "& .MuiDayCalendar-weekDayLabel": { fontSize: 11 } }}
+          // Stock cells are 40px wide, seven of them (eight with week numbers) don't fit the sidebar
+          sx={{
+            width: "100%", height: "auto", maxHeight: "none", flexShrink: 0,
+            "& .MuiPickersDay-root, & .MuiDayCalendar-weekDayLabel, & .MuiDayCalendar-weekNumber, & .MuiDayCalendar-weekNumberLabel": { width: 32, height: 32, margin: 0 },
+            "& .MuiPickersDay-root": { fontSize: 12 },
+            "& .MuiDayCalendar-weekDayLabel, & .MuiDayCalendar-weekNumber, & .MuiDayCalendar-weekNumberLabel": { fontSize: 11 },
+            "& .MuiDayCalendar-slideTransition": { minHeight: 6 * 36 },
+            "& .MuiPickersCalendarHeader-root": { pl: 2.5, pr: 1 },
+          }}
         />
       </LocalizationProvider>
       <Divider />
