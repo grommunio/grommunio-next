@@ -80,8 +80,11 @@ const ConversationListItem = memo(function ConversationListItem({
         borderColor: "divider",
         bgcolor: selected ? (theme => theme.palette.mode === "dark" ? "rgba(255,255,255,0.08)" : alpha(theme.palette.primary.main, 0.08)) : checked ? "action.selected" : "transparent",
         "&:hover": { bgcolor: selected ? undefined : "action.hover" },
-        "&:hover .hover-actions, &:focus-within .hover-actions": { opacity: 1 },
-        "&:hover .list-date, &:focus-within .list-date": { opacity: 0 },
+        "&:hover .hover-actions, &:focus-visible .hover-actions": { opacity: 1 },
+        "&:hover .list-date, &:focus-visible .list-date": { opacity: 0 },
+        // Separate rules: browsers without :has() would drop the whole selector list
+        "&:has(:focus-visible) .hover-actions": { opacity: 1 },
+        "&:has(:focus-visible) .list-date": { opacity: 0 },
         "&:focus-visible": { outline: "2px solid", outlineColor: "primary.main", outlineOffset: -2 },
         "&::before": unread ? {
           content: '""', position: "absolute", left: 0, top: 6, bottom: 6, width: 3, borderRadius: 2, bgcolor: "primary.main",

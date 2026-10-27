@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // SPDX-FileCopyrightText: 2024 grommunio GmbH
 
-import type { OutlookCategory } from "microsoft-graph";
+import type { Message, OutlookCategory } from "microsoft-graph";
 
 // Outlook's 25 preset colors, keyed by Graph preset name
 // Dynamic translation keys, picked up by scripts/extractTranslations.py:
@@ -67,4 +67,21 @@ export function presetColor(preset?: string | null): string {
 export function categoryColor(name: string, categories: OutlookCategory[]): string {
   const category = categories.find(c => c.displayName === name);
   return presetColor(category?.color || undefined);
+}
+
+type CategoryGroup = { ids: string[]; categories: string[] };
+
+// Messages that end up with the same categories share an update, unchanged ones are left out
+export function groupByCategories(messages: Message[], name: string, remove: boolean): CategoryGroup[] {
+  const groups = new Map<string, CategoryGroup>();
+  messages.forEach(m => {
+    const current = m.categories || [];
+    if (current.includes(name) !== remove) return;
+    const categories = remove ? current.filter(c => c !== name) : [...current, name];
+    const key = JSON.stringify(categories);
+    const group = groups.get(key) || { ids: [], categories };
+    group.ids.push(m.id!);
+    groups.set(key, group);
+  });
+  return Array.from(groups.values());
 }

@@ -11,6 +11,7 @@ import {
 import { pushAlertStack } from "../../features/alerts/alertsSlice";
 import { getMessageSource } from "../../api/messages";
 import { buildPrintDocument, printHtml } from "./utils";
+import { groupByCategories } from "./categories";
 
 // Shared by toolbar, context menu and shortcuts
 export default function useMailActions(ids: string[]) {
@@ -80,11 +81,8 @@ export default function useMailActions(ids: string[]) {
   const toggleCategory = useCallback((category: OutlookCategory) => {
     const name = category.displayName || "";
     const remove = appliedCategories.includes(name);
-    targets.forEach(m => {
-      const current = m.categories || [];
-      const next = remove ? current.filter(c => c !== name) : current.includes(name) ? current : [...current, name];
-      dispatch(updateMessages({ ids: [m.id!], props: { categories: next } }));
-    });
+    // One request per resulting set, so a large selection goes out as a batch
+    groupByCategories(targets, name, remove).forEach(group => dispatch(updateMessages({ ids: group.ids, props: { categories: group.categories } })));
   }, [dispatch, targets, appliedCategories]);
 
   const clearCategories = useCallback(() => {
