@@ -4,7 +4,7 @@
 import type { AuthenticationProvider } from "@microsoft/microsoft-graph-client";
 import { Person, User } from "microsoft-graph";
 import { ensureClient } from "./utils";
-import { get, getAll, getBlobUrl } from "./graph";
+import { get, getAll, getBlobUrl, getPage, quoteSearch } from "./graph";
 
 export async function getUser(authProvider: AuthenticationProvider): Promise<User> {
   ensureClient(authProvider);
@@ -14,9 +14,19 @@ export async function getUser(authProvider: AuthenticationProvider): Promise<Use
 }
 
 export async function getMyPhoto(): Promise<string | null> {
-  return getBlobUrl("/me/photo/$value");
+  return getBlobUrl("/me/photo/$value", { background: true });
 }
 
 export async function getPeople(): Promise<Array<Person>> {
   return getAll<Person>('/me/people', { top: 100 });
+}
+
+// Ranked by how often the user works with them
+export async function searchPeople(query: string, top = 5): Promise<Array<Person>> {
+  const page = await getPage<Person>('/me/people', {
+    search: quoteSearch(query),
+    top,
+    select: ['id', 'displayName', 'scoredEmailAddresses'],
+  });
+  return page.value;
 }

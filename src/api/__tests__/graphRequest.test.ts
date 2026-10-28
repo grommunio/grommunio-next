@@ -11,7 +11,8 @@ const testClient = Client.initWithMiddleware({
     execute: async (context: any) => {
       const url = typeof context.request === "string" ? context.request : context.request.url;
       calls.push({ url, init: context.options });
-      context.response = new Response(JSON.stringify(handler(url, context.options)), {
+      const result = await handler(url, context.options);
+      context.response = result instanceof Response ? result : new Response(JSON.stringify(result), {
         status: 200, headers: { "Content-Type": "application/json" },
       });
     },
@@ -20,7 +21,7 @@ const testClient = Client.initWithMiddleware({
 
 vi.mock("../utils", () => ({ get graphClient() { return testClient; } }));
 
-const { request, getAll, batch, retryDelay } = await import("../graph");
+const { request, get, post, patch, getAll, batch, retryDelay, schedule } = await import("../graph");
 
 const fullUrl = (req: unknown) => (req as { buildFullUrl(): string }).buildFullUrl();
 
@@ -51,6 +52,130 @@ describe("request", () => {
   it("keeps nested $expand options intact", () => {
     const query = new URL(fullUrl(request("/me/mailFolders", { expand: "childFolders($select=id,displayName)" }))).searchParams;
     expect(query.get("$expand")).toBe("childFolders($select=id,displayName)");
+  });
+});
+
+const deferred = () => {
+  let resolve!: (value: unknown) => void;
+  const promise = new Promise(r => { resolve = r; });
+  return { promise, resolve };
+};
+
+// In small steps, the SDK reads response bodies outside the fake clock
+const advance = async (ms: number) => {
+  for (let elapsed = 0; elapsed < ms; elapsed += 100) await vi.advanceTimersByTimeAsync(100);
+};
+
+const throttled = (retryAfter?: string) => new Response(JSON.stringify({ error: { code: "TooManyRequests", message: "Slow down" } }), {
+  status: 429, headers: { "Content-Type": "application/json", ...(retryAfter ? { "Retry-After": retryAfter } : {}) },
+});
+
+describe("schedule", () => {
+  it("runs at most four tasks at once, in order", async () => {
+    const gates = Array.from({ length: 6 }, deferred);
+    const started: number[] = [];
+    const all = gates.map((gate, i) => schedule(() => { started.push(i); return gate.promise; }));
+    expect(started).toEqual([0, 1, 2, 3]);
+    gates[1].resolve(null);
+    await all[1];
+    expect(started).toEqual([0, 1, 2, 3, 4]);
+    gates.forEach(gate => gate.resolve(null));
+    await Promise.all(all);
+    expect(started).toEqual([0, 1, 2, 3, 4, 5]);
+  });
+
+  it("lets writes pass queued reads and keeps background work to two slots", async () => {
+    const gates = Array.from({ length: 4 }, deferred);
+    const started: string[] = [];
+    const task = (name: string, gate?: { promise: Promise<unknown> }) => () => { started.push(name); return gate ? gate.promise : Promise.resolve(null); };
+    const running = [
+      schedule(task("bg1", gates[0]), "background"),
+      schedule(task("bg2", gates[1]), "background"),
+      schedule(task("bg3", gates[2]), "background"),
+      schedule(task("read1", gates[3])),
+    ];
+    expect(started).toEqual(["bg1", "bg2", "read1"]);
+    const rest = [schedule(task("read2")), schedule(task("read3")), schedule(task("write"), "write")];
+    expect(started).toEqual(["bg1", "bg2", "read1", "read2"]);
+    await rest[0];
+    await Promise.all(rest);
+    expect(started.slice(4)).toEqual(["write", "read3"]);
+    gates.forEach(gate => gate.resolve(null));
+    await Promise.all(running);
+    expect(started).toContain("bg3");
+  });
+
+  it("frees the slot when a task throws", async () => {
+    await expect(schedule(() => { throw new Error("boom"); })).rejects.toThrow("boom");
+    await expect(schedule(() => Promise.resolve(1))).resolves.toBe(1);
+  });
+});
+
+describe("get", () => {
+  it("shares identical requests that overlap", async () => {
+    const gate = deferred();
+    handler = () => gate.promise;
+    const first = get<{ value: number[] }>("/me/mailFolders", { top: 10 });
+    const second = get<{ value: number[] }>("/me/mailFolders", { top: 10 });
+    const other = get("/me/mailFolders", { top: 20 });
+    gate.resolve({ value: [1] });
+    const [a, b] = await Promise.all([first, second, other]);
+    expect(calls).toHaveLength(2);
+    expect(b).toEqual(a);
+    expect(b).not.toBe(a);
+    await get("/me/mailFolders", { top: 10 });
+    expect(calls).toHaveLength(3);
+  });
+
+  it("does not join a request that was sent before a change", async () => {
+    const gate = deferred();
+    handler = (_url, init) => init.method === "GET" ? gate.promise : {};
+    const before = get("/me/messages/1");
+    const change = patch("/me/messages/1", { isRead: true });
+    const after = get("/me/messages/1");
+    gate.resolve({ id: "1" });
+    await Promise.all([before, change, after]);
+    expect(calls.filter(c => c.init.method === "GET")).toHaveLength(2);
+  });
+
+  it("waits for Retry-After once and holds back other requests meanwhile", async () => {
+    vi.useFakeTimers();
+    handler = url => url.includes("/me/a") && calls.length === 1 ? throttled("3") : { ok: true };
+    const first = get("/me/a");
+    await vi.advanceTimersByTimeAsync(0);
+    const second = get("/me/b");
+    await vi.advanceTimersByTimeAsync(2900);
+    expect(calls).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(100);
+    await expect(first).resolves.toEqual({ ok: true });
+    await expect(second).resolves.toEqual({ ok: true });
+    expect(calls).toHaveLength(3);
+  });
+
+  it("gives up after two retries", async () => {
+    vi.useFakeTimers();
+    handler = () => throttled();
+    const result = get<any>("/me/c").catch((err: any) => err);
+    await advance(4000);
+    const err = await result;
+    expect(err.status).toBe(429);
+    expect(err.code).toBe("TooManyRequests");
+    expect(calls).toHaveLength(3);
+  });
+});
+
+describe("writes", () => {
+  it("retries an idempotent PATCH after 503 but not a POST", async () => {
+    vi.useFakeTimers();
+    handler = () => new Response("{}", { status: 503, headers: { "Content-Type": "application/json" } });
+    const posted = post<any>("/me/sendMail", {}).catch((err: any) => err);
+    await advance(100);
+    expect((await posted).status).toBe(503);
+    expect(calls).toHaveLength(1);
+    const patched = patch<any>("/me/messages/1", {}).catch((err: any) => err);
+    await advance(4000);
+    expect((await patched).status).toBe(503);
+    expect(calls).toHaveLength(4);
   });
 });
 

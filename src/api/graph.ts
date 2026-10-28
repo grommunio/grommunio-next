@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // SPDX-FileCopyrightText: 2024 grommunio GmbH
 
-import { Client, GraphError, PageIterator, PageCollection } from "@microsoft/microsoft-graph-client";
+import { Client, GraphError, PageCollection } from "@microsoft/microsoft-graph-client";
 import { graphClient } from "./utils";
 
 // Typed helpers over the Graph SDK: paging, query options, error mapping.
@@ -17,6 +17,8 @@ export type QueryOptions = {
   skip?: number;
   count?: boolean;
   headers?: Record<string, string>;
+  // Polling and prefetching, never takes the last free connections
+  background?: boolean;
 };
 
 export class ApiError extends Error {
@@ -30,6 +32,111 @@ export class ApiError extends Error {
     this.code = code;
   }
 }
+
+// Graph throttles a mailbox at 4 concurrent requests per app
+const MAX_CONCURRENT = 4;
+const MAX_BACKGROUND = 2;
+const MAX_RETRIES = 2;
+const MAX_THROTTLE_WAIT = 30;
+
+type Priority = "write" | "read" | "background";
+type Job = { priority: Priority; start: () => void };
+
+const queue: Job[] = [];
+let active = 0;
+let activeBackground = 0;
+let pausedUntil = 0;
+let pauseTimer: ReturnType<typeof setTimeout> | undefined;
+
+function pump() {
+  if (pauseTimer) return;
+  while (active < MAX_CONCURRENT) {
+    const index = queue.findIndex(job => job.priority !== "background" || activeBackground < MAX_BACKGROUND);
+    if (index < 0) return;
+    const [job] = queue.splice(index, 1);
+    active++;
+    if (job.priority === "background") activeBackground++;
+    job.start();
+  }
+}
+
+// Nothing is sent until the pause is over, a longer one replaces a shorter one
+function pause(seconds: number) {
+  const until = Date.now() + seconds * 1000;
+  if (pauseTimer && until <= pausedUntil) return;
+  clearTimeout(pauseTimer);
+  pausedUntil = until;
+  pauseTimer = setTimeout(() => { pauseTimer = undefined; pump(); }, seconds * 1000);
+}
+
+// First in, first out. Changes the user made go ahead of queued reads.
+export function schedule<T>(task: () => Promise<T>, priority: Priority = "read"): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const done = () => {
+      active--;
+      if (priority === "background") activeBackground--;
+      pump();
+    };
+    const job: Job = {
+      priority,
+      // A task may throw before it returns its promise
+      start: () => new Promise<T>(started => started(task())).then(
+        value => { done(); resolve(value); },
+        err => { done(); reject(err); },
+      ),
+    };
+    const firstRead = priority === "write" ? queue.findIndex(j => j.priority !== "write") : -1;
+    if (firstRead >= 0) queue.splice(firstRead, 0, job);
+    else queue.push(job);
+    pump();
+  });
+}
+
+const THROTTLED = 429;
+const UNAVAILABLE = new Set([503, 504]);
+
+// Seconds to wait before the next attempt, undefined when retrying is pointless
+export function retryWait(err: unknown, attempt: number, idempotent: boolean): number | undefined {
+  if (!(err instanceof GraphError) || attempt >= MAX_RETRIES) return undefined;
+  if (err.statusCode !== THROTTLED && !(idempotent && UNAVAILABLE.has(err.statusCode))) return undefined;
+  const header = Number(err.headers?.get("Retry-After"));
+  const seconds = Number.isFinite(header) && header > 0 ? header : 2 ** attempt;
+  return Math.min(seconds, MAX_THROTTLE_WAIT);
+}
+
+// Every Graph call goes through here. A throttled response holds back the
+// whole queue for Retry-After, so the waiting requests do not run into it too.
+async function send<T>(task: () => Promise<T>, priority: Priority, idempotent = true): Promise<T> {
+  // A read after this change must not join one that was sent before it
+  if (priority === "write") inFlight.clear();
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return await schedule(task, priority);
+    } catch (err) {
+      const wait = retryWait(err, attempt, idempotent);
+      if (wait === undefined) throw normalizeError(err);
+      pause(wait);
+    }
+  }
+}
+
+const inFlight = new Map<string, Promise<unknown>>();
+
+// Callers may change or freeze the result, so followers get their own copy
+const copyOf = <T>(value: T): T => value && typeof value === "object" && !(value instanceof Blob) ? structuredClone(value) : value;
+
+// Identical reads that overlap share one request
+function share<T>(key: string, task: () => Promise<T>): Promise<T> {
+  const running = inFlight.get(key) as Promise<T> | undefined;
+  if (running) return running.then(copyOf);
+  const promise: Promise<T> = task().finally(() => {
+    if (inFlight.get(key) === promise) inFlight.delete(key);
+  });
+  inFlight.set(key, promise);
+  return promise;
+}
+
+const readPriority = (options?: QueryOptions): Priority => options?.background ? "background" : "read";
 
 export function client(): Client {
   if (!graphClient) {
@@ -82,44 +189,26 @@ export function request(path: string, options: QueryOptions = {}) {
   return req;
 }
 
-export async function get<T>(path: string, options?: QueryOptions): Promise<T> {
-  try {
-    return await request(path, options).get();
-  } catch (err) {
-    throw normalizeError(err);
-  }
+export function get<T>(path: string, options?: QueryOptions): Promise<T> {
+  const query = { ...options, background: undefined };
+  return share(`GET ${path} ${JSON.stringify(query)}`, () => send<T>(() => request(path, query).get(), readPriority(options)));
 }
 
-export async function post<T>(path: string, body?: unknown, options?: QueryOptions): Promise<T> {
-  try {
-    return await request(path, options).post(body ?? null);
-  } catch (err) {
-    throw normalizeError(err);
-  }
+// A POST may have been carried out before a 503, so only throttling is retried
+export function post<T>(path: string, body?: unknown, options?: QueryOptions): Promise<T> {
+  return send<T>(() => request(path, options).post(body ?? null), "write", false);
 }
 
-export async function patch<T>(path: string, body: unknown, options?: QueryOptions): Promise<T> {
-  try {
-    return await request(path, options).patch(body);
-  } catch (err) {
-    throw normalizeError(err);
-  }
+export function patch<T>(path: string, body: unknown, options?: QueryOptions): Promise<T> {
+  return send<T>(() => request(path, options).patch(body), "write");
 }
 
-export async function put<T>(path: string, body: unknown, options?: QueryOptions): Promise<T> {
-  try {
-    return await request(path, options).put(body);
-  } catch (err) {
-    throw normalizeError(err);
-  }
+export function put<T>(path: string, body: unknown, options?: QueryOptions): Promise<T> {
+  return send<T>(() => request(path, options).put(body), "write");
 }
 
-export async function del(path: string): Promise<void> {
-  try {
-    await client().api(path).delete();
-  } catch (err) {
-    throw normalizeError(err);
-  }
+export function del(path: string): Promise<void> {
+  return send<void>(() => client().api(path).delete(), "write");
 }
 
 export type Page<T> = {
@@ -152,18 +241,14 @@ export function toPage<T>(response: PageCollection): Page<T> {
 // limit guards against runaway paging
 export async function getAll<T>(path: string, options?: QueryOptions, limit = 5000): Promise<T[]> {
   const result: T[] = [];
-  try {
-    const response: PageCollection = await request(path, options).get();
-    // Without requestOptions later pages lose headers like Prefer
-    const iterator = new PageIterator(client(), response, (item: T) => {
-      result.push(item);
-      return result.length < limit;
-    }, options?.headers ? { headers: options.headers } : undefined);
-    await iterator.iterate();
-  } catch (err) {
-    throw normalizeError(err);
+  let page = await getPage<T>(path, options);
+  result.push(...page.value);
+  while (page.nextLink && result.length < limit) {
+    // Later pages need the headers again (Prefer) but no query options
+    page = await getPage<T>(page.nextLink, { headers: options?.headers, background: options?.background });
+    result.push(...page.value);
   }
-  return result;
+  return result.length > limit ? result.slice(0, limit) : result;
 }
 
 export type BatchRequest = {
@@ -185,8 +270,6 @@ export type BatchResponse<T = any> = {
 const RETRYABLE = new Set([429, 503, 504]);
 const MAX_RETRY_WAIT = 10;
 
-const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
-
 export function retryDelay(responses: BatchResponse[]): number {
   const seconds = responses.map(r => {
     const h = r.headers || {};
@@ -198,18 +281,17 @@ export function retryDelay(responses: BatchResponse[]): number {
 }
 
 async function postBatch<T>(chunk: BatchRequest[]): Promise<Map<string, BatchResponse<T>>> {
-  try {
-    const response = await client().api("/$batch").post({ requests: chunk });
-    const byId = new Map<string, BatchResponse<T>>();
-    (response.responses || []).forEach((r: BatchResponse<T>) => byId.set(r.id, r));
-    return byId;
-  } catch (err) {
-    throw normalizeError(err);
-  }
+  const readOnly = chunk.every(r => r.method === "GET");
+  const task = () => send<{ responses?: BatchResponse<T>[] }>(() => client().api("/$batch").post({ requests: chunk }), readOnly ? "read" : "write", false);
+  const response = await (readOnly ? share(`BATCH ${JSON.stringify(chunk)}`, task) : task());
+  const byId = new Map<string, BatchResponse<T>>();
+  (response.responses || []).forEach(r => byId.set(r.id, r));
+  return byId;
 }
 
 // 20 requests per $batch call. Throttled items (429/503/504) get one retry
-// after Retry-After, failures only show up in each item's status.
+// after Retry-After, which holds back all other requests as well.
+// Failures only show up in each item's status.
 export async function batch<T = any>(requests: BatchRequest[]): Promise<BatchResponse<T>[]> {
   const results: BatchResponse<T>[] = [];
   for (let i = 0; i < requests.length; i += 20) {
@@ -220,7 +302,7 @@ export async function batch<T = any>(requests: BatchRequest[]): Promise<BatchRes
     const byId = await postBatch<T>(chunk);
     const throttled = chunk.map(r => byId.get(r.id)).filter((r): r is BatchResponse<T> => !!r && RETRYABLE.has(r.status));
     if (throttled.length) {
-      await sleep(retryDelay(throttled) * 1000);
+      pause(retryDelay(throttled));
       const ids = new Set(throttled.map(r => r.id));
       // Dependencies outside the retry set have already completed
       const retry = chunk.filter(r => ids.has(r.id)).map(r => {
@@ -235,14 +317,16 @@ export async function batch<T = any>(requests: BatchRequest[]): Promise<BatchRes
   return results;
 }
 
-export async function getBlobUrl(path: string): Promise<string | null> {
+export function getBlob(path: string, options?: QueryOptions): Promise<Blob> {
+  return share(`BLOB ${path}`, () => send<Blob>(() => client().api(path).responseType("blob" as any).get(), readPriority(options)));
+}
+
+export async function getBlobUrl(path: string, options?: QueryOptions): Promise<string | null> {
   try {
-    const blob: Blob = await client().api(path).responseType("blob" as any).get();
-    return URL.createObjectURL(blob);
+    return URL.createObjectURL(await getBlob(path, options));
   } catch (err) {
-    const e = normalizeError(err);
-    if (e.status === 404) return null;
-    throw e;
+    if ((err as ApiError).status === 404) return null;
+    throw err;
   }
 }
 

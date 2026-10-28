@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // SPDX-FileCopyrightText: 2020-2024 grommunio GmbH
 
-import { Client } from "@microsoft/microsoft-graph-client";
+import { AuthenticationHandler, Client, HTTPMessageHandler, TelemetryHandler } from "@microsoft/microsoft-graph-client";
 import type { AuthenticationProvider } from "@microsoft/microsoft-graph-client";
 import getConfig from "../config";
 
@@ -16,10 +16,20 @@ export function customHostsFor(baseUrl: string): Set<string> | undefined {
   }
 }
 
+// The SDK's browser chain without its RetryHandler: api/graph.ts retries itself,
+// two layers would multiply the attempts while holding a connection.
+function middlewareChain(authProvider: AuthenticationProvider) {
+  const authentication = new AuthenticationHandler(authProvider);
+  const telemetry = new TelemetryHandler();
+  authentication.setNext(telemetry);
+  telemetry.setNext(new HTTPMessageHandler());
+  return authentication;
+}
+
 export function initGraphClient(authProvider: AuthenticationProvider): Client {
   const config = getConfig();
   graphClient = Client.initWithMiddleware({
-    authProvider,
+    middleware: middlewareChain(authProvider),
     baseUrl: config.graphBaseUrl,
     defaultVersion: config.graphVersion,
     customHosts: customHostsFor(config.graphBaseUrl),
