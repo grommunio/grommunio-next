@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { dateToGraphDate, dayjs, formatDuration, formatEventRange, graphAllDayToDate, graphDateToDate, graphEventRange, roundToStep, workWeekRange } from "../dates";
+import { dateToGraphDate, dayjs, formatDuration, formatEventRange, graphAllDayToDate, graphDateToDate, graphEventRange, ianaTimeZone, roundToStep, workWeekRange } from "../dates";
 
 describe("graphDateToDate", () => {
   it("interprets wall clock times without zone as local time", () => {
@@ -11,6 +11,19 @@ describe("graphDateToDate", () => {
   it("converts UTC values", () => {
     const date = graphDateToDate({ dateTime: "2024-09-11T10:30:00.0000000", timeZone: "UTC" });
     expect(date.toISOString()).toBe("2024-09-11T10:30:00.000Z");
+  });
+
+  it("converts Windows zone names", () => {
+    expect(graphDateToDate({ dateTime: "2024-09-11T10:30:00.0000000", timeZone: "Pacific Standard Time" }).toISOString()).toBe("2024-09-11T17:30:00.000Z");
+    expect(graphDateToDate({ dateTime: "2024-01-11T10:30:00", timeZone: "W. Europe Standard Time" }).toISOString()).toBe("2024-01-11T09:30:00.000Z");
+    expect(graphDateToDate({ dateTime: "2024-09-11T10:30:00", timeZone: "tzone://Microsoft/Utc" }).toISOString()).toBe("2024-09-11T10:30:00.000Z");
+  });
+
+  it("maps zone names to IANA and rejects unknown ones", () => {
+    expect(ianaTimeZone("W. Europe Standard Time")).toBe("Europe/Berlin");
+    expect(ianaTimeZone("Europe/Vienna")).toBe("Europe/Vienna");
+    expect(ianaTimeZone("Customized Time Zone")).toBeUndefined();
+    expect(ianaTimeZone(undefined)).toBeUndefined();
   });
 
   it("returns an invalid date for missing input", () => {
@@ -94,5 +107,13 @@ describe("workWeekRange", () => {
 
   it("falls back to the whole week without work days", () => {
     expect(days("2026-12-02T10:00:00", 1, [])).toHaveLength(7);
+  });
+});
+
+describe("formatEventRange with a time format", () => {
+  it("uses the given pattern for times", () => {
+    const start = new Date("2024-09-11T14:05:00");
+    expect(formatEventRange(start, new Date("2024-09-11T15:00:00"), false, "HH:mm")).toContain("14:05 – 15:00");
+    expect(formatEventRange(start, new Date("2024-09-12T15:00:00"), false, "h:mm A")).toContain("2:05 PM");
   });
 });
