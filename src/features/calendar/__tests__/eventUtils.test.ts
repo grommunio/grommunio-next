@@ -2,7 +2,8 @@ import { describe, expect, it } from "vitest";
 import type { PatternedRecurrence } from "microsoft-graph";
 import { applyWeekStart, dayjs } from "../dates";
 import {
-  alignRecurrence, availabilityRanges, isAllDaySelection, safeHttpUrl, sameDomain, toExclusiveAllDayEnd, toInclusiveAllDayEnd,
+  alignRecurrence, availabilityRanges, duplicatePayload, isAllDaySelection, isWorkingTime, matchesSearch, safeHttpUrl, sameDomain, timePattern,
+  toExclusiveAllDayEnd, toInclusiveAllDayEnd, workingTime,
 } from "../eventUtils";
 
 describe("all-day end conversion", () => {
@@ -113,5 +114,75 @@ describe("weekNumber", () => {
     // 2024-12-30 belongs to ISO week 1 of 2025
     expect(weekNumber(new Date("2024-12-30T12:00:00"), 1)).toBe(1);
     expect(weekNumber(new Date("2024-10-28T12:00:00"), 1)).toBe(44);
+  });
+});
+
+describe("working hours", () => {
+  const prefs = { workDays: [1, 2, 3, 4, 5], workDayStart: 8, workDayEnd: 17 };
+  const localMinutes = (iso: string) => { const d = new Date(iso); return d.getHours() * 60 + d.getMinutes(); };
+
+  it("falls back to the local preferences without mailbox hours", () => {
+    expect(workingTime(undefined, prefs)).toEqual({ days: [1, 2, 3, 4, 5], start: 480, end: 1020 });
+    expect(workingTime({ daysOfWeek: [], startTime: "09:00:00", endTime: "17:00:00" }, prefs).start).toBe(480);
+  });
+
+  it("keeps half hours and the mailbox days", () => {
+    const zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+    const result = workingTime({ daysOfWeek: ["sunday", "monday", "saturday"], startTime: "08:30:00.0000000", endTime: "17:30:00.0000000", timeZone: { name: zone } }, prefs);
+    expect(result).toEqual({ days: [0, 1, 6], start: 510, end: 1050 });
+  });
+
+  it("shifts the hours from the mailbox zone to the browser zone", () => {
+    const reference = new Date("2024-09-11T12:00:00");
+    const day = dayjs(reference).format("YYYY-MM-DD");
+    const result = workingTime({ daysOfWeek: ["monday"], startTime: "08:30:00", endTime: "17:00:00", timeZone: { name: "UTC" } }, prefs, reference);
+    expect(result.start).toBe(localMinutes(`${day}T08:30:00Z`));
+    expect(result.end).toBe(localMinutes(`${day}T17:00:00Z`) || 1440);
+  });
+
+  it("compares minutes and handles hours that wrap around midnight", () => {
+    const wednesday = (time: string) => new Date(`2024-09-11T${time}:00`);
+    const day = { days: [3], start: 510, end: 1050 };
+    expect(isWorkingTime(day, wednesday("08:00"))).toBe(false);
+    expect(isWorkingTime(day, wednesday("08:30"))).toBe(true);
+    expect(isWorkingTime(day, wednesday("17:00"))).toBe(true);
+    expect(isWorkingTime(day, wednesday("17:30"))).toBe(false);
+    expect(isWorkingTime(day, new Date("2024-09-12T09:00:00"))).toBe(false);
+    const night = { days: [3], start: 1320, end: 360 };
+    expect(isWorkingTime(night, wednesday("23:00"))).toBe(true);
+    expect(isWorkingTime(night, wednesday("05:30"))).toBe(true);
+    expect(isWorkingTime(night, wednesday("12:00"))).toBe(false);
+  });
+});
+
+describe("timePattern", () => {
+  it("translates the mailbox format and defaults to the locale's", () => {
+    expect(timePattern("h:mm tt")).toBe("h:mm A");
+    expect(timePattern("HH:mm")).toBe("HH:mm");
+    expect(timePattern(undefined)).toBe("LT");
+  });
+});
+
+describe("matchesSearch", () => {
+  const event = { subject: "Budget Review", location: { displayName: "Room Vienna" }, bodyPreview: "Quarterly numbers", organizer: { emailAddress: { name: "Ada" } } };
+
+  it("looks at subject, location, body and organizer", () => {
+    expect(matchesSearch(event, "budget")).toBe(true);
+    expect(matchesSearch(event, " VIENNA ")).toBe(true);
+    expect(matchesSearch(event, "quarterly")).toBe(true);
+    expect(matchesSearch(event, "ada")).toBe(true);
+    expect(matchesSearch(event, "lunch")).toBe(false);
+    expect(matchesSearch({}, "x")).toBe(false);
+  });
+});
+
+describe("duplicatePayload", () => {
+  it("copies the content without ids, attendees or the series", () => {
+    const start = { dateTime: "2024-09-11T10:00:00", timeZone: "UTC" };
+    const copy = duplicatePayload({
+      id: "e1", subject: "Sync", start, end: start, isAllDay: false, showAs: "busy", categories: ["Blue"], seriesMasterId: "m1", type: "occurrence",
+      attendees: [{ emailAddress: { address: "a@example.com" } }], recurrence: null, iCalUId: "uid", body: { contentType: "html", content: "<p>x</p>" },
+    });
+    expect(copy).toEqual({ subject: "Sync", start, end: start, isAllDay: false, showAs: "busy", categories: ["Blue"], body: { contentType: "html", content: "<p>x</p>" } });
   });
 });

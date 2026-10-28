@@ -2,18 +2,32 @@
 // SPDX-FileCopyrightText: 2024 grommunio GmbH
 
 import { Box, Button, ButtonGroup, Chip, Divider, IconButton, Link, ListItemIcon, ListItemText, Menu, MenuItem, Popover, TextField, Tooltip, Typography } from "@mui/material";
-import { ArrowDropDown, Check, CheckBox, CheckBoxOutlineBlank, Close, DeleteOutline, Edit, EventBusy, HelpOutline, LocationOnOutlined, LockOutlined, PeopleAltOutlined, Repeat, Schedule, Videocam } from "@mui/icons-material";
-import { useState } from "react";
+import { ArrowDropDown, Check, CheckBox, CheckBoxOutlineBlank, Close, DeleteOutline, Edit, EventAvailable, EventBusy, HelpOutline, LocationOnOutlined, LockOutlined, MoreHoriz, PendingOutlined, PeopleAltOutlined, Repeat, Schedule, Videocam } from "@mui/icons-material";
+import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useTypeDispatch, useTypeSelector } from "../../../store";
-import { deleteEvent, DeleteMode, refreshEvents, respondToEvent } from "../calendarSlice";
-import { deleteModeFor, safeHttpUrl } from "../eventUtils";
+import { deleteEvent, DeleteMode, loadEventDetails, refreshEvents, respondToEvent } from "../calendarSlice";
+import { deleteModeFor, safeHttpUrl, timePattern } from "../eventUtils";
+import { isSharedCalendarId } from "../prefs";
 import { EventReponseType } from "../../../types/calendar";
 import { formatEventRange } from "../dates";
 import type { CalendarEvent } from "../types";
 import { presetColor } from "../../mail/categories";
 import ConfirmDialog from "../../../components/common/ConfirmDialog";
 import DeclineDeleteDialog from "./DeclineDeleteDialog";
+import EventActionsMenu from "./EventActionsMenu";
+import { describeRecurrence } from "./RecurrenceEditor";
+
+const SHOWN_ATTENDEES = 6;
+
+function responseIcon(response: string | null | undefined, t: (key: string) => string) {
+  switch (response) {
+  case "accepted": return <Tooltip title={t("Accepted")}><EventAvailable sx={{ fontSize: 16 }} color="success" aria-label={t("Accepted")} /></Tooltip>;
+  case "tentativelyAccepted": return <Tooltip title={t("Tentative")}><HelpOutline sx={{ fontSize: 16 }} color="warning" aria-label={t("Tentative")} /></Tooltip>;
+  case "declined": return <Tooltip title={t("Declined")}><EventBusy sx={{ fontSize: 16 }} color="error" aria-label={t("Declined")} /></Tooltip>;
+  default: return <Tooltip title={t("No response")}><PendingOutlined sx={{ fontSize: 16 }} color="disabled" aria-label={t("No response")} /></Tooltip>;
+  }
+}
 
 type EventPopoverProps = {
   event: CalendarEvent;
@@ -22,13 +36,19 @@ type EventPopoverProps = {
   onEdit: (scope: "occurrence" | "series") => void;
 };
 
-const EventPopover = ({ event, anchorPosition, onClose, onEdit }: EventPopoverProps) => {
+const EventPopover = ({ event: snapshot, anchorPosition, onClose, onEdit }: EventPopoverProps) => {
   const { t } = useTranslation();
   const dispatch = useTypeDispatch();
+  // The prop is a snapshot from the click; the store has later changes
+  const stored = useTypeSelector(state => state.calendar.events[snapshot.calendarId]?.find(e => e.id === snapshot.id));
+  const event: CalendarEvent = stored ? { ...snapshot, ...stored } : snapshot;
   const calendar = useTypeSelector(state => state.calendar.calendars.find(c => c.id === event.calendarId));
   const categories = useTypeSelector(state => state.mail.categories);
-  // The prop is a snapshot from the click; the store has the latest response
-  const liveResponse = useTypeSelector(state => state.calendar.events[event.calendarId]?.find(e => e.id === event.id)?.responseStatus?.response);
+  const timeFormat = timePattern(useTypeSelector(state => state.settings.mailboxSettings.timeFormat));
+  // Occurrences don't carry the pattern, the series master does
+  const masterId = event.type === "seriesMaster" ? event.id : event.seriesMasterId;
+  const recurrence = useTypeSelector(state => event.recurrence || (masterId ? state.calendar.details[masterId]?.recurrence : undefined));
+  const [actions, setActions] = useState<HTMLElement | null>(null);
   const [scopeMenu, setScopeMenu] = useState<{ anchor: HTMLElement; action: "edit" | "delete" } | null>(null);
   const [confirm, setConfirm] = useState<"occurrence" | "series" | null>(null);
   const [rsvpMenu, setRsvpMenu] = useState<HTMLElement | null>(null);
@@ -42,11 +62,15 @@ const EventPopover = ({ event, anchorPosition, onClose, onEdit }: EventPopoverPr
   const cancelled = Boolean(event.isCancelled);
   const isOrganizer = event.isOrganizer !== false && !readOnly;
   const canRespond = !isOrganizer && !readOnly && !cancelled;
-  const response = liveResponse ?? event.responseStatus?.response;
+  const response = event.responseStatus?.response;
   const attendees = event.attendees || [];
   const hasAttendees = attendees.length > 0;
   const deleteMode = deleteModeFor(event);
   const joinUrl = safeHttpUrl(event.onlineMeeting?.joinUrl || event.onlineMeetingUrl);
+
+  useEffect(() => {
+    if (masterId && !recurrence && !isSharedCalendarId(event.calendarId)) dispatch(loadEventDetails(masterId));
+  }, [masterId]);
 
   const withScope = (action: "edit" | "delete") => (e: React.MouseEvent<HTMLElement>) => {
     if (recurring) setScopeMenu({ anchor: e.currentTarget, action });
@@ -96,16 +120,17 @@ const EventPopover = ({ event, anchorPosition, onClose, onEdit }: EventPopoverPr
           {isOrganizer && !cancelled && <Tooltip title={t("Edit")}><IconButton size="small" onClick={withScope("edit")} aria-label={t("Edit")}><Edit fontSize="small" /></IconButton></Tooltip>}
           {canRespond && <Tooltip title={t("Details")}><IconButton size="small" onClick={() => onEdit("occurrence")} aria-label={t("Details")}><Edit fontSize="small" /></IconButton></Tooltip>}
           {!readOnly && !cancelled && <Tooltip title={t("Delete")}><IconButton size="small" onClick={withScope("delete")} aria-label={t("Delete")}><DeleteOutline fontSize="small" /></IconButton></Tooltip>}
+          <Tooltip title={t("More actions")}><IconButton size="small" onClick={e => setActions(e.currentTarget)} aria-label={t("More actions")} aria-haspopup="menu"><MoreHoriz fontSize="small" /></IconButton></Tooltip>
           <IconButton size="small" onClick={onClose} aria-label={t("Close")}><Close fontSize="small" /></IconButton>
         </Box>
         <Box sx={{ display: "flex", alignItems: "center", gap: 1.5, mt: 1, color: "text.secondary" }}>
           <Schedule fontSize="small" />
-          <Typography variant="body2">{formatEventRange(event.start_, event.end_, Boolean(event.isAllDay))}</Typography>
+          <Typography variant="body2">{formatEventRange(event.start_, event.end_, Boolean(event.isAllDay), timeFormat)}</Typography>
         </Box>
         {recurring && (
           <Box sx={{ display: "flex", alignItems: "center", gap: 1.5, mt: 0.5, color: "text.secondary" }}>
             <Repeat fontSize="small" />
-            <Typography variant="body2">{t("Repeats")}</Typography>
+            <Typography variant="body2">{recurrence ? describeRecurrence(recurrence, t) : t("Repeats")}</Typography>
           </Box>
         )}
         {event.location?.displayName && (
@@ -123,10 +148,17 @@ const EventPopover = ({ event, anchorPosition, onClose, onEdit }: EventPopoverPr
         {hasAttendees && (
           <Box sx={{ display: "flex", alignItems: "flex-start", gap: 1.5, mt: 0.5, color: "text.secondary" }}>
             <PeopleAltOutlined fontSize="small" />
-            <Typography variant="body2" sx={{ wordBreak: "break-word" }}>
-              {event.organizer?.emailAddress?.name && <>{event.organizer.emailAddress.name} ({t("Organizer")})<br /></>}
-              {attendees.slice(0, 5).map(a => a.emailAddress?.name || a.emailAddress?.address).join(", ")}{attendees.length > 5 ? ` +${attendees.length - 5}` : ""}
-            </Typography>
+            <Box sx={{ minWidth: 0 }}>
+              {event.organizer?.emailAddress?.name && <Typography variant="body2" sx={{ wordBreak: "break-word" }}>{event.organizer.emailAddress.name} ({t("Organizer")})</Typography>}
+              {attendees.slice(0, SHOWN_ATTENDEES).map((a, i) => (
+                <Box key={`${a.emailAddress?.address}/${i}`} sx={{ display: "flex", alignItems: "center", gap: 0.75 }}>
+                  {responseIcon(a.status?.response, t)}
+                  <Typography variant="body2" noWrap>{a.emailAddress?.name || a.emailAddress?.address}</Typography>
+                  {a.type === "optional" && <Typography variant="caption" sx={{ flexShrink: 0 }}>({t("Optional")})</Typography>}
+                </Box>
+              ))}
+              {attendees.length > SHOWN_ATTENDEES && <Typography variant="caption">{t("+{{count}} more", { count: attendees.length - SHOWN_ATTENDEES })}</Typography>}
+            </Box>
           </Box>
         )}
         {Boolean(event.categories?.length) && (
@@ -185,6 +217,7 @@ const EventPopover = ({ event, anchorPosition, onClose, onEdit }: EventPopoverPr
           </Menu>
         </>
       )}
+      {actions && <EventActionsMenu event={event} anchorEl={actions} onClose={() => setActions(null)} />}
       <Menu anchorEl={scopeMenu?.anchor} open={Boolean(scopeMenu)} onClose={() => setScopeMenu(null)}>
         <MenuItem onClick={() => chooseScope("occurrence")}>{scopeMenu?.action === "edit" ? t("This event") : t("Delete this event")}</MenuItem>
         <MenuItem onClick={() => chooseScope("series")}>{scopeMenu?.action === "edit" ? t("All events in the series") : t("Delete all events in the series")}</MenuItem>

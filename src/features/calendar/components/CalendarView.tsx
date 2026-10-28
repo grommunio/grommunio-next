@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // SPDX-FileCopyrightText: 2024 grommunio GmbH
 
-import { Alert, Box, Button, ButtonGroup, CircularProgress, IconButton, Menu, MenuItem, ToggleButton, ToggleButtonGroup, Tooltip, Typography, useMediaQuery } from "@mui/material";
+import { Alert, Box, Button, ButtonGroup, CircularProgress, Drawer, IconButton, Menu, MenuItem, ToggleButton, ToggleButtonGroup, Tooltip, Typography, useMediaQuery } from "@mui/material";
 import { Add, ChevronLeft, ChevronRight, KeyboardArrowDown, MenuOpen, Print, Today } from "@mui/icons-material";
 import { useTheme } from "@mui/material/styles";
-import { Calendar as BigCalendar, SlotInfo, View, Views } from "react-big-calendar";
+import { Calendar as BigCalendar, EventProps, SlotInfo, View, Views } from "react-big-calendar";
 import withDragAndDrop, { EventInteractionArgs } from "react-big-calendar/lib/addons/dragAndDrop";
 import "react-big-calendar/lib/css/react-big-calendar.css";
 import "react-big-calendar/lib/addons/dragAndDrop/styles.css";
@@ -14,16 +14,18 @@ import { useTranslation } from "react-i18next";
 import { useLocation, useNavigate, useParams } from "react-router-dom";
 import type { Recipient } from "microsoft-graph";
 import { useTypeDispatch, useTypeSelector } from "../../../store";
-import { useGlobalSearch } from "../../../components/layout/SearchContext";
+import { useGlobalSearch, useSearchContext } from "../../../components/layout/SearchContext";
 import useKeyboardShortcuts from "../../../hooks/useKeyboardShortcuts";
 import CalendarSidebar from "./CalendarSidebar";
 import EventPopover from "./EventPopover";
+import EventActionsMenu from "./EventActionsMenu";
+import SearchResults from "./SearchResults";
 import EventEditor, { EventEditorTarget } from "./EventEditor";
 import { makeWorkWeekView } from "./WorkWeekView";
 import { eventMoved, loadCalendars, loadEvents, makeSelectCalendarEvents, selectCalendarLoadFailed, selectCalendarLoading, setView, updateCalendarPrefs, updateEvent } from "../calendarSlice";
 import { applyWeekStart, dateToGraphDate, dayjs, roundToStep, setDayjsLocale, weekNumber, workWeekRange } from "../dates";
 import { createLocalizer } from "../localizer";
-import { isAllDaySelection } from "../eventUtils";
+import { isAllDaySelection, isWorkingTime, timePattern, workingTime } from "../eventUtils";
 import { loadCategories } from "../../mail/mailSlice";
 import type { CalendarEvent, CalendarViewName } from "../types";
 import { pushAlertStack } from "../../../features/alerts/alertsSlice";
@@ -37,6 +39,22 @@ const VIEWS: Array<{ value: CalendarViewName; label: string; rbc: View }> = [
   { value: "month", label: "Month", rbc: Views.MONTH },
   { value: "agenda", label: "Agenda", rbc: Views.AGENDA },
 ];
+
+// Hour height per time step, so the smallest slot never gets thinner than a line of text
+const HOUR_HEIGHT: Record<number, number> = { 15: 96, 30: 56, 60: 40 };
+// Below this an event only has room for its subject
+const SHORT_EVENT_MINUTES = 45;
+
+// The id lets the context menu find the event of a clicked element
+const EventLabel = ({ event, title }: EventProps<CalendarEvent>) => <span data-event-id={event.id}>{title}</span>;
+
+const AgendaEvent = ({ event, title }: EventProps<CalendarEvent>) => (
+  <span className="gn-agenda-event" data-event-id={event.id}>
+    <span className="gn-agenda-dot" style={{ backgroundColor: event.color }} />
+    <span>{title}</span>
+    {event.location?.displayName && <span className="gn-agenda-location">{event.location.displayName}</span>}
+  </span>
+);
 
 function rangeFor(view: CalendarViewName, date: Date, weekStartsOn: number): { start: Date; end: Date } {
   const d = dayjs(date);
@@ -78,9 +96,12 @@ const CalendarView = () => {
   const navigate = useNavigate();
   const location = useLocation();
   const params = useParams<{ view?: string; date?: string }>();
-  const isMobile = useMediaQuery(theme.breakpoints.down("md"));
+  const isMobile = useMediaQuery(theme.breakpoints.down("md"), { noSsr: true });
+  const { setQuery } = useSearchContext();
 
   const { view: storedView, prefs, calendarsLoaded, visibleCalendarIds, calendars } = useTypeSelector(state => state.calendar);
+  const mailboxWorkingHours = useTypeSelector(state => state.settings.mailboxSettings.workingHours);
+  const timeFormat = timePattern(useTypeSelector(state => state.settings.mailboxSettings.timeFormat));
   const loading = useTypeSelector(selectCalendarLoading);
   const loadFailed = useTypeSelector(selectCalendarLoadFailed);
   const selectEvents = useMemo(() => makeSelectCalendarEvents(theme.palette.primary.main), [theme.palette.primary.main]);
@@ -89,10 +110,14 @@ const CalendarView = () => {
   const [localeReady, setLocaleReady] = useState<string | null>(null);
   const [popover, setPopover] = useState<{ event: CalendarEvent; position: { top: number; left: number } } | null>(null);
   const [editor, setEditor] = useState<EventEditorTarget | null>(null);
+  const [contextMenu, setContextMenu] = useState<{ event: CalendarEvent; position: { top: number; left: number } } | null>(null);
   const [viewMenu, setViewMenu] = useState<HTMLElement | null>(null);
+  const [drawerOpen, setDrawerOpen] = useState(false);
   const [search, setSearch] = useState("");
 
-  const view: CalendarViewName = (VIEWS.find(v => v.value === params.view)?.value) || storedView;
+  // Seven columns don't fit a phone
+  const preferredView: CalendarViewName = isMobile && (storedView === "week" || storedView === "work_week") ? "day" : storedView;
+  const view: CalendarViewName = (VIEWS.find(v => v.value === params.view)?.value) || preferredView;
   const date = useMemo(() => {
     const parsed = params.date ? dayjs(params.date) : null;
     return parsed && parsed.isValid() ? parsed.toDate() : new Date();
@@ -110,9 +135,11 @@ const CalendarView = () => {
     return createLocalizer(prefs.weekStartsOn);
   }, [localeReady, prefs.weekStartsOn]);
 
-  const workDaysKey = prefs.workDays.join(",");
+  const working = useMemo(() => workingTime(mailboxWorkingHours, prefs, date), [mailboxWorkingHours, prefs.workDays.join(","), prefs.workDayStart, prefs.workDayEnd, date]);
+  const workDays = working.days;
+  const workDaysKey = workDays.join(",");
   const views = useMemo(() => ({
-    day: true, work_week: makeWorkWeekView(prefs.workDays, prefs.weekStartsOn), week: true, month: true, agenda: true,
+    day: true, work_week: makeWorkWeekView(workDays, prefs.weekStartsOn), week: true, month: true, agenda: true,
   }), [workDaysKey, prefs.weekStartsOn]);
 
   useEffect(() => {
@@ -132,7 +159,8 @@ const CalendarView = () => {
   useEffect(() => {
     if (!params.view || !params.date) {
       navigate(`/calendar/${view}/${dayjs(date).format("YYYY-MM-DD")}`, { replace: true });
-    } else if (view !== storedView) {
+    } else if (view !== storedView && view !== preferredView) {
+      // The phone fallback must not replace the stored view
       dispatch(setView(view));
     }
   }, [params.view, params.date, view]);
@@ -153,7 +181,18 @@ const CalendarView = () => {
     return () => clearInterval(timer);
   }, [range.start.getTime(), range.end.getTime(), visibleCalendarIds.join(",")]);
 
-  useGlobalSearch(t("Search events"), q => setSearch(q.toLowerCase()), () => setSearch(""));
+  // First and last day on screen, for the mini calendar
+  const shown = useMemo(() => {
+    if (view === "day") return { start: date, end: date };
+    if (view === "month") return { start: dayjs(date).startOf("month").toDate(), end: dayjs(date).endOf("month").toDate() };
+    if (view === "work_week") {
+      const days = workWeekRange(date, prefs.weekStartsOn, workDays);
+      return { start: days[0], end: days[days.length - 1] };
+    }
+    return { start: range.start, end: dayjs(range.end).subtract(1, "minute").toDate() };
+  }, [view, date, range, prefs.weekStartsOn, workDaysKey]);
+
+  useGlobalSearch(t("Search events"), q => setSearch(q.trim()), () => setSearch(""));
 
   const go = (newView: CalendarViewName, newDate: Date) => navigate(`/calendar/${newView}/${dayjs(newDate).format("YYYY-MM-DD")}`);
 
@@ -167,10 +206,11 @@ const CalendarView = () => {
     go(view, dayjs(date).add(delta, unit).toDate());
   };
 
-  const shownEvents = useMemo(() => {
-    if (!search) return events;
-    return events.filter(e => (e.subject || "").toLowerCase().includes(search) || (e.location?.displayName || "").toLowerCase().includes(search) || (e.bodyPreview || "").toLowerCase().includes(search));
-  }, [events, search]);
+  const leaveSearch = (target: Date) => {
+    setSearch("");
+    setQuery("");
+    go(view, target);
+  };
 
   const handleSelectSlot = (slot: SlotInfo) => {
     setPopover(null);
@@ -188,9 +228,21 @@ const CalendarView = () => {
     setEditor({ mode: "create", start: slot.start, end: slot.end });
   };
 
-  const handleSelectEvent = (event: CalendarEvent, e: React.SyntheticEvent) => {
-    const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
-    setPopover({ event, position: { top: rect.bottom + 4, left: Math.min(rect.left, window.innerWidth - 380) } });
+  const openPopover = (event: CalendarEvent, anchor: HTMLElement) => {
+    const rect = anchor.getBoundingClientRect();
+    setPopover({ event, position: { top: rect.bottom + 4, left: Math.max(Math.min(rect.left, window.innerWidth - 380), 0) } });
+  };
+
+  const handleSelectEvent = (event: CalendarEvent, e: React.SyntheticEvent) => openPopover(event, e.currentTarget as HTMLElement);
+
+  const handleContextMenu = (e: React.MouseEvent) => {
+    const host = (e.target as HTMLElement).closest(".rbc-event, .rbc-agenda-event-cell");
+    const id = host?.querySelector("[data-event-id]")?.getAttribute("data-event-id");
+    const event = id ? events.find(x => x.id === id) : undefined;
+    if (!event) return;
+    e.preventDefault();
+    setPopover(null);
+    setContextMenu({ event, position: { top: e.clientY, left: e.clientX } });
   };
 
   const moveOrResize = useCallback(async ({ event, start, end, isAllDay }: EventInteractionArgs<CalendarEvent>) => {
@@ -219,17 +271,17 @@ const CalendarView = () => {
     if (event.showAs === "tentative" || event.responseStatus?.response === "tentativelyAccepted") classes.push("gn-event-tentative");
     if (event.responseStatus?.response === "declined") classes.push("gn-event-declined");
     if (event.isCancelled) classes.push("gn-event-cancelled");
+    if (!event.isAllDay && dayjs(event.end_).diff(event.start_, "minute") < SHORT_EVENT_MINUTES) classes.push("gn-event-short");
+    // The agenda puts these on the whole table row, which keeps the plain background
+    if (view === "agenda") return { className: classes.join(" ") };
     return {
       className: classes.join(" "),
       style: { backgroundColor: event.color, color: theme.palette.getContrastText(event.color), borderLeftColor: "rgba(0,0,0,0.25)" },
     };
-  }, [theme]);
+  }, [theme, view]);
 
-  const slotPropGetter = useCallback((slotDate: Date) => {
-    const d = dayjs(slotDate);
-    const working = prefs.workDays.includes(d.day()) && d.hour() >= prefs.workDayStart && d.hour() < prefs.workDayEnd;
-    return { className: working ? undefined : "gn-nonworking" };
-  }, [prefs.workDays, prefs.workDayStart, prefs.workDayEnd]);
+  const slotPropGetter = useCallback((slotDate: Date) => ({ className: isWorkingTime(working, slotDate) ? undefined : "gn-nonworking" }), [working]);
+  const scrollToTime = useMemo(() => dayjs().startOf("day").add(Math.max(working.start - 60, 0), "minute").toDate(), [working.start]);
 
   useKeyboardShortcuts([
     { key: "n", handler: () => setEditor({ mode: "create", start: roundToStep(dayjs()).toDate(), end: roundToStep(dayjs()).add(prefs.defaultDuration, "minute").toDate() }) },
@@ -249,28 +301,52 @@ const CalendarView = () => {
     "--gn-text": theme.palette.text.primary,
     "--gn-text-secondary": theme.palette.text.secondary,
     "--gn-primary": theme.palette.primary.main,
+    "--gn-paper": theme.palette.background.paper,
+    "--gn-hour-height": `${HOUR_HEIGHT[prefs.timeStep] || 40}px`,
     "--gn-today": dark ? "rgba(79,120,199,0.14)" : "rgba(29,75,153,0.07)",
     "--gn-offrange": dark ? "rgba(255,255,255,0.03)" : "rgba(0,0,0,0.025)",
     "--gn-nonworking": dark ? "rgba(255,255,255,0.025)" : "rgba(0,0,0,0.02)",
     "--gn-selection": dark ? "rgba(79,120,199,0.4)" : "rgba(29,75,153,0.2)",
   } as React.CSSProperties;
 
-  // Week number in the first cell of each month row
-  const monthComponents = useMemo(() => !prefs.showWeekNumbers ? {} : {
-    month: {
-      dateHeader: ({ date: d, label }: { date: Date; label: string }) => (
-        <Box component="span" sx={{ display: "flex", justifyContent: "space-between", gap: 0.5 }}>
-          {dayjs(d).day() === prefs.weekStartsOn
-            ? <Box component="span" sx={{ color: "text.secondary", fontSize: 10 }} aria-label={t("Week {{n}}", { n: weekNumber(d, prefs.weekStartsOn) })}>{weekNumber(d, prefs.weekStartsOn)}</Box>
-            : <span />}
-          <span>{label}</span>
-        </Box>
-      ),
-    },
-  }, [prefs.showWeekNumbers, prefs.weekStartsOn, t]);
+  const components = useMemo(() => ({
+    event: EventLabel,
+    agenda: { event: AgendaEvent },
+    // Week number in the first cell of each month row
+    ...(prefs.showWeekNumbers ? {
+      month: {
+        dateHeader: ({ date: d, label }: { date: Date; label: string }) => (
+          <Box component="span" sx={{ display: "flex", justifyContent: "space-between", gap: 0.5 }}>
+            {dayjs(d).day() === prefs.weekStartsOn
+              ? <Box component="span" sx={{ color: "text.secondary", fontSize: 10 }} aria-label={t("Week {{n}}", { n: weekNumber(d, prefs.weekStartsOn) })}>{weekNumber(d, prefs.weekStartsOn)}</Box>
+              : <span />}
+            <span>{label}</span>
+          </Box>
+        ),
+      },
+    } : {}),
+  }), [prefs.showWeekNumbers, prefs.weekStartsOn, t]);
+
+  const formats = useMemo(() => ({
+    timeGutterFormat: (d: Date) => dayjs(d).format(timeFormat),
+    eventTimeRangeFormat: ({ start, end }: { start: Date; end: Date }) => `${dayjs(start).format(timeFormat)} – ${dayjs(end).format(timeFormat)}`,
+    eventTimeRangeStartFormat: ({ start }: { start: Date }) => `${dayjs(start).format(timeFormat)} –`,
+    eventTimeRangeEndFormat: ({ end }: { end: Date }) => `– ${dayjs(end).format(timeFormat)}`,
+    selectRangeFormat: ({ start, end }: { start: Date; end: Date }) => `${dayjs(start).format(timeFormat)} – ${dayjs(end).format(timeFormat)}`,
+    dayFormat: (d: Date) => dayjs(d).format("ddd D"),
+    dayHeaderFormat: (d: Date) => dayjs(d).format("dddd, LL"),
+    agendaDateFormat: (d: Date) => dayjs(d).format("ddd, LL"),
+    agendaTimeFormat: (d: Date) => dayjs(d).format(timeFormat),
+    agendaTimeRangeFormat: ({ start, end }: { start: Date; end: Date }) => `${dayjs(start).format(timeFormat)} – ${dayjs(end).format(timeFormat)}`,
+    dayRangeHeaderFormat: ({ start, end }: { start: Date; end: Date }) => `${dayjs(start).format("LL")} – ${dayjs(end).format("LL")}`,
+  }), [timeFormat]);
+
+  const sidebar = (
+    <CalendarSidebar date={date} onDateChange={d => { go(view, d); setDrawerOpen(false); }} shown={shown} />
+  );
 
   const currentView = VIEWS.find(v => v.value === view)!;
-  const title = localeReady ? titleFor(view, date, prefs.weekStartsOn, prefs.workDays) : "";
+  const title = localeReady ? titleFor(view, date, prefs.weekStartsOn, workDays) : "";
   const messages = useMemo(() => ({
     today: t("Today"), previous: t("Back"), next: t("Next"), month: t("Month"), week: t("Week"), work_week: t("Work week"), day: t("Day"), agenda: t("Agenda"),
     date: t("Date"), time: t("Time"), event: t("Event"), allDay: t("All day"), noEventsInRange: t("There are no events in this range."),
@@ -280,11 +356,9 @@ const CalendarView = () => {
   return (
     <Box sx={{ display: "flex", flexDirection: "column", height: "100%", overflow: "hidden" }}>
       <Box className="gn-no-print" role="toolbar" aria-label={t("Calendar actions")} sx={{ display: "flex", alignItems: "center", gap: 1, px: 1.5, minHeight: 48, borderBottom: 1, borderColor: "divider", bgcolor: "background.paper", flexWrap: "wrap" }}>
-        {!isMobile && (
-          <Tooltip title={t("Toggle sidebar")}>
-            <IconButton size="small" onClick={() => dispatch(updateCalendarPrefs({ sidebarVisible: !prefs.sidebarVisible }))} aria-label={t("Toggle sidebar")}><MenuOpen /></IconButton>
-          </Tooltip>
-        )}
+        <Tooltip title={t("Toggle sidebar")}>
+          <IconButton size="small" onClick={() => isMobile ? setDrawerOpen(true) : dispatch(updateCalendarPrefs({ sidebarVisible: !prefs.sidebarVisible }))} aria-label={t("Toggle sidebar")}><MenuOpen /></IconButton>
+        </Tooltip>
         <Button variant="contained" startIcon={<Add />} onClick={() => setEditor({ mode: "create", start: roundToStep(dayjs()).toDate(), end: roundToStep(dayjs()).add(prefs.defaultDuration, "minute").toDate() })} sx={{ whiteSpace: "nowrap" }}>
           {t("New event")}
         </Button>
@@ -320,20 +394,26 @@ const CalendarView = () => {
       <Box sx={{ display: "flex", flex: 1, minHeight: 0 }}>
         {prefs.sidebarVisible && !isMobile && (
           <Box className="gn-no-print" sx={{ width: 264, flexShrink: 0, borderRight: 1, borderColor: "divider", bgcolor: "background.paper" }}>
-            <CalendarSidebar date={date} onDateChange={d => go(view === "month" ? "day" : view, d)} events={events} />
+            {sidebar}
           </Box>
         )}
-        <Box className="gn-calendar" sx={{ flex: 1, minWidth: 0, p: 1.5, bgcolor: "background.default" }} style={cssVars}>
+        <Drawer className="gn-no-print" open={isMobile && drawerOpen} onClose={() => setDrawerOpen(false)} PaperProps={{ sx: { width: 280, maxWidth: "90vw" } }}>
+          {sidebar}
+        </Drawer>
+        <Box className="gn-calendar" sx={{ flex: 1, minWidth: 0, p: 1.5, bgcolor: "background.default" }} style={cssVars} onContextMenu={handleContextMenu}>
           <Typography className="gn-print-only" variant="h6" sx={{ mb: 1 }}>{title}</Typography>
           {loadFailed && (
             <Alert className="gn-no-print" severity="error" sx={{ mb: 1 }} action={<Button color="inherit" size="small" onClick={reload}>{t("Retry")}</Button>}>
               {t("The calendar could not be loaded.")}
             </Alert>
           )}
-          {localeReady && <DnDCalendar
+          {localeReady && search && (
+            <SearchResults query={search} timeFormat={timeFormat} onSelect={openPopover} onGoTo={leaveSearch} />
+          )}
+          {localeReady && !search && <DnDCalendar
             localizer={localizer}
             culture={localeReady}
-            events={shownEvents}
+            events={events}
             date={date}
             view={currentView.rbc}
             views={views}
@@ -350,7 +430,7 @@ const CalendarView = () => {
             popup
             step={prefs.timeStep}
             timeslots={60 / prefs.timeStep}
-            scrollToTime={dayjs().hour(Math.max(prefs.workDayStart - 1, 0)).minute(0).toDate()}
+            scrollToTime={scrollToTime}
             showMultiDayTimes
             length={30}
             onSelectSlot={handleSelectSlot}
@@ -363,16 +443,8 @@ const CalendarView = () => {
             eventPropGetter={eventPropGetter}
             slotPropGetter={slotPropGetter}
             messages={messages}
-            components={monthComponents}
-            formats={{
-              timeGutterFormat: (d: Date) => dayjs(d).format("LT"),
-              eventTimeRangeFormat: ({ start, end }: { start: Date; end: Date }) => `${dayjs(start).format("LT")} – ${dayjs(end).format("LT")}`,
-              dayFormat: (d: Date) => dayjs(d).format("ddd D"),
-              dayHeaderFormat: (d: Date) => dayjs(d).format("dddd, LL"),
-              agendaDateFormat: (d: Date) => dayjs(d).format("ddd, LL"),
-              agendaTimeRangeFormat: ({ start, end }: { start: Date; end: Date }) => `${dayjs(start).format("LT")} – ${dayjs(end).format("LT")}`,
-              dayRangeHeaderFormat: ({ start, end }: { start: Date; end: Date }) => `${dayjs(start).format("LL")} – ${dayjs(end).format("LL")}`,
-            }}
+            components={components}
+            formats={formats}
           />}
         </Box>
       </Box>
@@ -382,6 +454,14 @@ const CalendarView = () => {
           anchorPosition={popover.position}
           onClose={() => setPopover(null)}
           onEdit={scope => { setEditor({ mode: "edit", event: popover.event, scope }); setPopover(null); }}
+        />
+      )}
+      {contextMenu && (
+        <EventActionsMenu
+          event={contextMenu.event}
+          anchorPosition={contextMenu.position}
+          onClose={() => setContextMenu(null)}
+          onOpen={() => setEditor({ mode: "edit", event: contextMenu.event, scope: "occurrence" })}
         />
       )}
       {editor && <EventEditor target={editor} onClose={() => setEditor(null)} />}

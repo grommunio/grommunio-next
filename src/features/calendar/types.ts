@@ -20,7 +20,8 @@ export type CalendarState = {
   calendarsLoading: boolean;
   visibleCalendarIds: string[];
   events: Record<string, Event[]>;
-  loading: Record<string, boolean>;
+  // Calendar id -> id of the request that loads it
+  loading: Record<string, string>;
   range?: { start: string; end: string };
   // Older responses are ignored
   requestedRange?: { start: string; end: string };
@@ -29,6 +30,8 @@ export type CalendarState = {
   prefs: CalendarPrefs;
   shared: Array<{ address: string; name: string; color?: string }>;
   calendarErrors: Record<string, string>;
+  // Counts saved event changes, for lists that keep their own copy of events
+  changes: number;
   error?: string;
 };
 

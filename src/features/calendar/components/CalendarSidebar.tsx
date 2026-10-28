@@ -7,7 +7,7 @@ import { DateCalendar } from "@mui/x-date-pickers/DateCalendar";
 import { LocalizationProvider } from "@mui/x-date-pickers/LocalizationProvider";
 import { AdapterDayjs } from "@mui/x-date-pickers/AdapterDayjs";
 import { PickersDay, PickersDayProps } from "@mui/x-date-pickers/PickersDay";
-import { useTheme } from "@mui/material/styles";
+import { alpha, useTheme } from "@mui/material/styles";
 import { KeyboardEvent, MouseEvent, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { Calendar } from "microsoft-graph";
@@ -16,28 +16,35 @@ import { CALENDAR_COLORS, calendarColor, createCalendar, deleteCalendar, removeS
 import { isSharedCalendarId } from "../prefs";
 import AddSharedCalendarDialog from "./AddSharedCalendarDialog";
 import { dayjs, Dayjs } from "../dates";
-import type { CalendarEvent } from "../types";
 import ConfirmDialog from "../../../components/common/ConfirmDialog";
 import ShareCalendarDialog from "./ShareCalendarDialog";
 
 type CalendarSidebarProps = {
   date: Date;
   onDateChange: (date: Date) => void;
-  events: CalendarEvent[];
+  // First and last day the main view shows
+  shown: { start: Date; end: Date };
 };
 
-function DayWithEvents(props: PickersDayProps<Dayjs> & { eventDays?: Set<string> }) {
-  const { eventDays, day, outsideCurrentMonth, ...other } = props;
-  const hasEvents = !outsideCurrentMonth && eventDays?.has(day.format("YYYY-MM-DD"));
+function DayInRange(props: PickersDayProps<Dayjs> & { shownStart?: Dayjs; shownEnd?: Dayjs }) {
+  const { shownStart, shownEnd, day, ...other } = props;
+  const inRange = Boolean(shownStart && shownEnd) && !day.isBefore(shownStart, "day") && !day.isAfter(shownEnd, "day");
+  const first = inRange && day.isSame(shownStart, "day");
+  const last = inRange && day.isSame(shownEnd, "day");
   return (
-    <Box sx={{ position: "relative" }}>
-      <PickersDay {...other} day={day} outsideCurrentMonth={outsideCurrentMonth} />
-      {hasEvents && <Box sx={{ position: "absolute", bottom: 3, left: "50%", width: 4, height: 4, ml: "-2px", borderRadius: "50%", bgcolor: other.selected ? "primary.contrastText" : "primary.main" }} />}
+    <Box
+      sx={{
+        bgcolor: theme => inRange && !(first && last) ? alpha(theme.palette.primary.main, 0.14) : undefined,
+        borderTopLeftRadius: first ? "50%" : 0, borderBottomLeftRadius: first ? "50%" : 0,
+        borderTopRightRadius: last ? "50%" : 0, borderBottomRightRadius: last ? "50%" : 0,
+      }}
+    >
+      <PickersDay {...other} day={day} />
     </Box>
   );
 }
 
-const CalendarSidebar = ({ date, onDateChange, events }: CalendarSidebarProps) => {
+const CalendarSidebar = ({ date, onDateChange, shown }: CalendarSidebarProps) => {
   const { t } = useTranslation();
   const theme = useTheme();
   const dispatch = useTypeDispatch();
@@ -53,18 +60,8 @@ const CalendarSidebar = ({ date, onDateChange, events }: CalendarSidebarProps) =
   const [confirmDelete, setConfirmDelete] = useState<Calendar | null>(null);
   const [sharing, setSharing] = useState<Calendar | null>(null);
 
-  const eventDays = useMemo(() => {
-    const set = new Set<string>();
-    events.forEach(e => {
-      let d = dayjs(e.start_).startOf("day");
-      const end = dayjs(e.end_).subtract(1, "minute");
-      while (d.isBefore(end) || d.isSame(end, "day")) {
-        set.add(d.format("YYYY-MM-DD"));
-        d = d.add(1, "day");
-      }
-    });
-    return set;
-  }, [events]);
+  const shownStart = useMemo(() => dayjs(shown.start), [shown.start.getTime()]);
+  const shownEnd = useMemo(() => dayjs(shown.end), [shown.end.getTime()]);
 
   const commitEdit = () => {
     if (!editing) return;
@@ -130,8 +127,8 @@ const CalendarSidebar = ({ date, onDateChange, events }: CalendarSidebarProps) =
           showDaysOutsideCurrentMonth
           displayWeekNumber={prefs.showWeekNumbers}
           fixedWeekNumber={6}
-          slots={{ day: DayWithEvents as any }}
-          slotProps={{ day: { eventDays } as any }}
+          slots={{ day: DayInRange as any }}
+          slotProps={{ day: { shownStart, shownEnd } as any }}
           // Stock cells are 40px wide, seven of them (eight with week numbers) don't fit the sidebar
           sx={{
             width: "100%", height: "auto", maxHeight: "none", flexShrink: 0,

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import reducer, { addSharedCalendar, loadCalendars, loadEvents, makeSelectCalendarEvents, removeSharedCalendar, selectCalendarLoadFailed } from "../calendarSlice";
+import reducer, { addSharedCalendar, loadCalendars, loadEvents, makeSelectCalendarEvents, removeSharedCalendar, selectCalendarLoadFailed, selectCalendarLoading, toggleCalendarVisible } from "../calendarSlice";
 import type { RootState } from "../../../store";
 
 describe("calendar reducer", () => {
@@ -21,8 +21,36 @@ describe("calendar reducer", () => {
     let state = reducer(initial, loadEvents.pending("r1", { ...week1, calendarIds: ["cal"] }));
     state = reducer(state, loadEvents.pending("r2", { ...week2, calendarIds: ["cal"] }));
     state = reducer(state, loadEvents.rejected(new Error("x"), "r1", { ...week1, calendarIds: ["cal"] }, "x"));
-    expect(state.loading.cal).toBe(true);
+    expect(state.loading.cal).toBe("r2");
     expect(state.error).toBeUndefined();
+  });
+
+  it("stops loading when a calendar is hidden while a stale request is running", () => {
+    let state = reducer(initial, loadCalendars.fulfilled([{ id: "a", isDefaultCalendar: true }, { id: "b" }], "r"));
+    state = { ...state, visibleCalendarIds: ["a", "b"] };
+    state = reducer(state, loadEvents.pending("r1", week1));
+    state = reducer(state, toggleCalendarVisible("b"));
+    expect(state.loading).toEqual({ a: "r1" });
+    state = reducer(state, loadEvents.pending("r2", week2));
+    state = reducer(state, loadEvents.fulfilled({ ...week2, byCalendar: { a: [] }, errors: {} }, "r2", week2));
+    state = reducer(state, loadEvents.fulfilled({ ...week1, byCalendar: { a: [], b: [] }, errors: {} }, "r1", week1));
+    expect(selectCalendarLoading({ calendar: state } as RootState)).toBe(false);
+    expect(state.range).toEqual(week2);
+  });
+
+  it("clears the loading state of a stale request that nothing replaced", () => {
+    let state = reducer(initial, loadEvents.pending("r1", { ...week1, calendarIds: ["a", "b"] }));
+    state = reducer(state, loadEvents.pending("r2", { ...week2, calendarIds: ["a"] }));
+    state = reducer(state, loadEvents.fulfilled({ ...week2, byCalendar: { a: [] }, errors: {} }, "r2", { ...week2, calendarIds: ["a"] }));
+    expect(state.loading).toEqual({ b: "r1" });
+    state = reducer(state, loadEvents.rejected(new Error("x"), "r1", { ...week1, calendarIds: ["a", "b"] }, "x"));
+    expect(state.loading).toEqual({});
+    expect(state.error).toBeUndefined();
+  });
+
+  it("counts saved changes", () => {
+    const state = reducer(initial, { type: "calendar/deleteEvent/fulfilled", payload: "e1" });
+    expect(state.changes).toBe(initial.changes + 1);
   });
 
   it("adds, shows and removes shared calendars", () => {

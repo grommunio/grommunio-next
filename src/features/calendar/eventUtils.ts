@@ -1,9 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // SPDX-FileCopyrightText: 2024 grommunio GmbH
 
-import type { Calendar, CalendarPermission, CalendarRoleType, DayOfWeek, Event, PatternedRecurrence, WeekIndex } from "microsoft-graph";
-import { dayjs, Dayjs } from "./dates";
+import type { Calendar, CalendarPermission, CalendarRoleType, DayOfWeek, Event, PatternedRecurrence, WeekIndex, WorkingHours } from "microsoft-graph";
+import { dayjs, Dayjs, ianaTimeZone } from "./dates";
 import { isSharedCalendarId } from "./prefs";
+import { toDayjsPattern } from "../settings/formats";
+import { parseTimeOfDay } from "../settings/workingHours";
+import type { CalendarPrefs } from "./types";
 
 export const WEEKDAYS: DayOfWeek[] = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"];
 export const WEEK_INDEX: WeekIndex[] = ["first", "second", "third", "fourth", "last"];
@@ -105,6 +108,52 @@ export function attendeePatch(event: Event): Event {
     if (event[key] !== undefined) (result as Record<string, unknown>)[key] = event[key];
   });
   return result;
+}
+
+// The time format of the mailbox, the locale's default without one
+export const timePattern = (timeFormat?: string | null): string => timeFormat ? toDayjsPattern(timeFormat) : "LT";
+
+// Minutes of the day in browser time; start > end when the hours wrap around midnight
+export type WorkingTime = { days: number[]; start: number; end: number };
+
+// Mailbox working hours win over the local preferences, shifted from their zone to the browser's
+export function workingTime(hours: WorkingHours | null | undefined, prefs: Pick<CalendarPrefs, "workDays" | "workDayStart" | "workDayEnd">, reference: Date = new Date()): WorkingTime {
+  const fallback = { days: prefs.workDays, start: prefs.workDayStart * 60, end: prefs.workDayEnd * 60 };
+  const start = parseTimeOfDay(hours?.startTime);
+  const end = parseTimeOfDay(hours?.endTime);
+  if (!hours?.daysOfWeek?.length || start === null || end === null || start === end) return fallback;
+  const days = hours.daysOfWeek.map(d => (WEEKDAYS.indexOf(d) + 1) % 7).sort((a, b) => a - b);
+  const zone = ianaTimeZone(hours.timeZone?.name);
+  if (!zone) return { days, start, end };
+  const day = dayjs(reference).format("YYYY-MM-DD");
+  const local = (minutes: number) => {
+    const d = dayjs(dayjs.tz(`${day}T00:00:00`, zone).add(minutes, "minute").toDate());
+    return d.hour() * 60 + d.minute();
+  };
+  return { days, start: local(start), end: local(end) || 24 * 60 };
+}
+
+export function isWorkingTime(working: WorkingTime, date: Date): boolean {
+  const d = dayjs(date);
+  if (!working.days.includes(d.day())) return false;
+  const minutes = d.hour() * 60 + d.minute();
+  return working.start <= working.end ? minutes >= working.start && minutes < working.end : minutes >= working.start || minutes < working.end;
+}
+
+export function matchesSearch(event: Event, query: string): boolean {
+  const q = query.trim().toLowerCase();
+  if (!q) return true;
+  return [event.subject, event.location?.displayName, event.bodyPreview, event.organizer?.emailAddress?.name]
+    .some(value => (value || "").toLowerCase().includes(q));
+}
+
+// A stand-alone copy: no attendees, no series
+export function duplicatePayload(event: Event): Event {
+  const copy: Event = {};
+  (["subject", "body", "start", "end", "isAllDay", "location", "showAs", "sensitivity", "importance", "categories", "isReminderOn", "reminderMinutesBeforeStart"] as const).forEach(key => {
+    if (event[key] !== undefined && event[key] !== null) (copy as Record<string, unknown>)[key] = event[key];
+  });
+  return copy;
 }
 
 // Dynamic translation keys, picked up by scripts/extractTranslations.py:

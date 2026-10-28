@@ -63,6 +63,8 @@
   max-width: 64px !important;
   box-sizing: border-box;
 }
+/* One hour; grows with finer time steps so a single slot stays readable */
+.gn-calendar .rbc-timeslot-group { min-height: var(--gn-hour-height, 40px); }
 .gn-calendar .rbc-current-time-indicator { background-color: var(--gn-primary); height: 2px; }
 .gn-calendar .rbc-time-slot.gn-nonworking { background-color: var(--gn-nonworking); }
 
@@ -82,8 +84,25 @@
 .gn-calendar .rbc-event:focus-visible { outline: 2px solid var(--gn-text); outline-offset: 1px; }
 .gn-calendar .rbc-event-label { font-size: 11px; opacity: 0.8; }
 .gn-calendar .rbc-event-content { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.gn-calendar .rbc-day-slot .rbc-event-content { white-space: normal; }
+/* Subject first, the time below it as far as there is room */
+.gn-calendar .rbc-day-slot .rbc-event { flex-flow: column nowrap; overflow: hidden; }
+.gn-calendar .rbc-day-slot .rbc-event-content { order: 1; flex: none; height: auto; min-height: 0; line-height: 1.3; white-space: normal; }
+.gn-calendar .rbc-day-slot .rbc-event-label { order: 2; padding-right: 0; }
+.gn-calendar .rbc-day-slot .gn-event-short { padding-top: 0; padding-bottom: 0; }
+.gn-calendar .rbc-day-slot .gn-event-short .rbc-event-label { display: none; }
+.gn-calendar .rbc-day-slot .gn-event-short .rbc-event-content { white-space: nowrap; }
 .gn-calendar .rbc-show-more { background: transparent; color: var(--gn-primary); font-size: 11px; padding: 0 6px; }
+.gn-calendar .rbc-show-more:hover,
+.gn-calendar .rbc-show-more:focus { color: var(--gn-primary); text-decoration: underline; }
+.gn-calendar .rbc-overlay {
+  background-color: var(--gn-paper);
+  border-color: var(--gn-divider);
+  border-radius: 8px;
+  color: var(--gn-text);
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.3);
+  min-width: 180px;
+}
+.gn-calendar .rbc-overlay-header { border-bottom-color: var(--gn-divider); font-weight: 500; }
 .gn-calendar .rbc-slot-selection { background-color: var(--gn-selection); color: var(--gn-text); border-radius: 4px; font-size: 11px; padding: 2px 4px; }
 .gn-calendar .rbc-day-slot .rbc-events-container { margin-right: 6px; }
 .gn-calendar .rbc-allday-cell .rbc-row-content { min-height: 24px; }
@@ -91,6 +110,9 @@
 .gn-calendar .rbc-agenda-date-cell,
 .gn-calendar .rbc-agenda-time-cell { white-space: nowrap; color: var(--gn-text-secondary); }
 .gn-calendar .rbc-agenda-event-cell { cursor: pointer; }
+.gn-agenda-event { display: flex; align-items: center; gap: 8px; }
+.gn-agenda-dot { width: 10px; height: 10px; border-radius: 50%; flex-shrink: 0; }
+.gn-agenda-location { color: var(--gn-text-secondary); }
 .gn-calendar .rbc-agenda-empty { padding: 24px; color: var(--gn-text-secondary); text-align: center; }
 
 /* drag and drop addon */
@@ -99,7 +121,7 @@
 .gn-calendar .rbc-addons-dnd .rbc-event { cursor: grab; }
 
 .gn-event-private { font-style: italic; }
-.gn-event-tentative { background-image: repeating-linear-gradient(45deg, transparent 0 4px, rgba(255,255,255,0.45) 4px 8px); }
+.rbc-event.gn-event-tentative { background-image: repeating-linear-gradient(45deg, transparent 0 4px, rgba(255,255,255,0.45) 4px 8px); }
 .gn-event-declined { opacity: 0.45; text-decoration: line-through; }
 .gn-event-cancelled { text-decoration: line-through; opacity: 0.6; }
 

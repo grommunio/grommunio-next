@@ -142,6 +142,29 @@ export const addSharedCalendar = createAsyncThunk<SharedCalendarRef, { address: 
 // t("This calendar is already open")
 // t("The calendar of {{name}} could not be opened. It may not be shared with you.")
 
+// Search looks at a fixed window around today instead of the shown range
+export const loadSearchEvents = createAsyncThunk<Record<string, Event[]>, { start: string; end: string }, ThunkApi>(
+  "calendar/loadSearchEvents",
+  async ({ start, end }, { getState, rejectWithValue }) => {
+    const state = getState().calendar;
+    const results = await Promise.all(state.visibleCalendarIds.map(async id => {
+      try {
+        if (!isSharedCalendarId(id)) return [id, await api.getCalendarView(id, start, end, browserTimeZone())] as const;
+        const ref = state.shared.find(r => sharedCalendarId(r.address) === id);
+        return [id, ref ? await api.getSharedCalendarView(ref.address, start, end, browserTimeZone()) : []] as const;
+      } catch (err) {
+        return [id, errorMessage(err)] as const;
+      }
+    }));
+    const failed = results.find(([, events]) => typeof events === "string");
+    // Partial results are fine, nothing at all is an error
+    if (failed && results.every(([, events]) => typeof events === "string")) return rejectWithValue(failed[1] as string);
+    const byCalendar: Record<string, Event[]> = {};
+    results.forEach(([id, events]) => { if (typeof events !== "string") byCalendar[id] = [...events]; });
+    return byCalendar;
+  },
+);
+
 // For series changes, only the server can expand the occurrences
 export const refreshEvents = createAsyncThunk<void, void, ThunkApi>(
   "calendar/refreshEvents",
@@ -284,6 +307,7 @@ const initialState: CalendarState = {
   prefs: loadCalendarPrefs(),
   shared: loadSharedCalendars(),
   calendarErrors: {},
+  changes: 0,
 };
 
 // Fake entries for shared calendars so sidebar and colors treat them alike
@@ -312,6 +336,13 @@ function replaceEvent(state: CalendarState, event: Event) {
   if (state.details[event.id!]) state.details[event.id!] = { ...state.details[event.id!], ...event };
 }
 
+// A calendar a newer request took over keeps loading
+function finishLoading(state: CalendarState, requestId: string) {
+  Object.keys(state.loading).forEach(id => {
+    if (state.loading[id] === requestId) delete state.loading[id];
+  });
+}
+
 const calendarSlice = createSlice({
   name: "calendar",
   initialState,
@@ -329,6 +360,7 @@ const calendarSlice = createSlice({
       saveVisibleCalendars(state.visibleCalendarIds);
       delete state.events[id];
       delete state.calendarErrors[id];
+      delete state.loading[id];
     },
     setSharedCalendarColor(state, action: PayloadAction<{ id: string; color: string }>) {
       state.shared = state.shared.map(r => sharedCalendarId(r.address) === action.payload.id ? { ...r, color: action.payload.color } : r);
@@ -342,6 +374,7 @@ const calendarSlice = createSlice({
         state.visibleCalendarIds.splice(idx, 1);
         delete state.events[action.payload];
         delete state.calendarErrors[action.payload];
+        delete state.loading[action.payload];
       }
       saveVisibleCalendars(state.visibleCalendarIds);
     },
@@ -405,14 +438,16 @@ const calendarSlice = createSlice({
         state.visibleCalendarIds = state.visibleCalendarIds.filter(id => id !== action.payload);
         delete state.events[action.payload];
         delete state.calendarErrors[action.payload];
+        delete state.loading[action.payload];
         saveVisibleCalendars(state.visibleCalendarIds);
       })
       .addCase(loadEvents.pending, (state, action) => {
         state.requestedRange = { start: action.meta.arg.start, end: action.meta.arg.end };
-        (action.meta.arg.calendarIds || state.visibleCalendarIds).forEach(id => { state.loading[id] = true; });
+        (action.meta.arg.calendarIds || state.visibleCalendarIds).forEach(id => { state.loading[id] = action.meta.requestId; });
       })
       .addCase(loadEvents.fulfilled, (state, action) => {
         const { start, end, byCalendar } = action.payload;
+        finishLoading(state, action.meta.requestId);
         // Stale response for a range the user already left
         if (state.requestedRange && (state.requestedRange.start !== start || state.requestedRange.end !== end)) return;
         if (!state.range || state.range.start !== start || state.range.end !== end) {
@@ -422,41 +457,41 @@ const calendarSlice = createSlice({
         state.range = { start, end };
         Object.entries(byCalendar).forEach(([id, events]) => {
           state.events[id] = events;
-          delete state.loading[id];
           delete state.calendarErrors[id];
         });
         // Failed calendars keep the events they had for this range
-        Object.entries(action.payload.errors).forEach(([id, message]) => {
-          delete state.loading[id];
-          state.calendarErrors[id] = message;
-        });
+        Object.entries(action.payload.errors).forEach(([id, message]) => { state.calendarErrors[id] = message; });
         state.error = undefined;
       })
       .addCase(loadEvents.rejected, (state, action) => {
         const { start, end } = action.meta.arg;
+        finishLoading(state, action.meta.requestId);
         if (state.requestedRange && (state.requestedRange.start !== start || state.requestedRange.end !== end)) return;
-        state.loading = {};
         state.error = action.payload || action.error.message;
       })
       .addCase(loadEventDetails.fulfilled, (state, action) => {
         if (action.payload.id) state.details[action.payload.id] = action.payload;
       })
       .addCase(createEvent.fulfilled, (state, action) => {
+        state.changes++;
         const calendarId = action.meta.arg.calendarId || state.calendars.find(c => c.isDefaultCalendar)?.id || state.visibleCalendarIds[0];
         if (calendarId && state.events[calendarId] && !action.payload.event.recurrence) {
           state.events[calendarId].push(action.payload.event);
         }
       })
       .addCase(updateEvent.fulfilled, (state, action) => {
+        state.changes++;
         replaceEvent(state, action.payload.event);
       })
       .addCase(deleteEvent.fulfilled, (state, action) => {
+        state.changes++;
         Object.keys(state.events).forEach(calendarId => {
           state.events[calendarId] = state.events[calendarId].filter(e => e.id !== action.payload && e.seriesMasterId !== action.payload);
         });
         delete state.details[action.payload];
       })
       .addCase(respondToEvent.fulfilled, (state, action) => {
+        state.changes++;
         const response = RESPONSE_MAP[action.payload.response];
         replaceEvent(state, { id: action.payload.id, responseStatus: { response: response as any, time: new Date().toISOString() } });
       });
@@ -470,21 +505,23 @@ export const selectCalendars = (state: RootState) => state.calendar.calendars;
 export const selectVisibleCalendarIds = (state: RootState) => state.calendar.visibleCalendarIds;
 export const selectCalendarEventsRaw = (state: RootState) => state.calendar.events;
 
+export function toCalendarEvents(calendars: Calendar[], events: Record<string, Event[]>, visible: string[], fallbackColor: string): CalendarEvent[] {
+  const result: CalendarEvent[] = [];
+  visible.forEach(calendarId => {
+    const calendar = calendars.find(c => c.id === calendarId);
+    const color = calendarColor(calendar, fallbackColor);
+    const readOnly = isSharedCalendarId(calendarId) || calendar?.canEdit === false;
+    (events[calendarId] || []).forEach(event => {
+      const { start, end } = graphEventRange(event);
+      result.push({ ...event, calendarId, color, readOnly, start_: start, end_: end });
+    });
+  });
+  return result;
+}
+
 export const makeSelectCalendarEvents = (fallbackColor: string) => createSelector(
   [selectCalendars, selectCalendarEventsRaw, selectVisibleCalendarIds],
-  (calendars, events, visible): CalendarEvent[] => {
-    const result: CalendarEvent[] = [];
-    visible.forEach(calendarId => {
-      const calendar = calendars.find(c => c.id === calendarId);
-      const color = calendarColor(calendar, fallbackColor);
-      const readOnly = isSharedCalendarId(calendarId) || calendar?.canEdit === false;
-      (events[calendarId] || []).forEach(event => {
-        const { start, end } = graphEventRange(event);
-        result.push({ ...event, calendarId, color, readOnly, start_: start, end_: end });
-      });
-    });
-    return result;
-  },
+  (calendars, events, visible): CalendarEvent[] => toCalendarEvents(calendars, events, visible, fallbackColor),
 );
 
 // Nothing can be shown: the calendar list or every visible calendar failed
