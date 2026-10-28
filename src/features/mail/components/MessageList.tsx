@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // SPDX-FileCopyrightText: 2024 grommunio GmbH
 
-import { Box, Button, Checkbox, CircularProgress, Divider, IconButton, ListItemIcon, ListItemText, Menu, MenuItem, Skeleton, Tab, Tabs, Tooltip, Typography } from "@mui/material";
+import { Box, Button, Checkbox, CircularProgress, Divider, IconButton, LinearProgress, ListItemIcon, ListItemText, Menu, MenuItem, Skeleton, Tab, Tabs, Tooltip, Typography } from "@mui/material";
 import { ArrowDownward, ArrowUpward, Check, FilterList, Refresh, SwapVert, InboxOutlined, SearchOff } from "@mui/icons-material";
 import { Fragment, KeyboardEvent, MouseEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -13,7 +13,7 @@ import ConversationListItem, { ConversationAction } from "./ConversationListItem
 import EmptyState from "../../../components/common/EmptyState";
 import { dateGroup, DateGroup } from "../utils";
 import { useTypeDispatch, useTypeSelector } from "../../../store";
-import { canSortBy, updatePrefs } from "../mailSlice";
+import { canSortBy, isSearchFilter, selectOwnAddress, updatePrefs } from "../mailSlice";
 import { ConversationGroup, conversationViewApplies, ListRow } from "../conversations";
 
 type MessageListProps = {
@@ -88,6 +88,8 @@ const MessageList = ({
   const dispatch = useTypeDispatch();
   const prefs = useTypeSelector(state => state.mail.prefs);
   const categories = useTypeSelector(state => state.mail.categories);
+  const ownAddress = useTypeSelector(selectOwnAddress);
+  const foldersError = useTypeSelector(state => state.mail.foldersError);
   const [filterAnchor, setFilterAnchor] = useState<HTMLElement | null>(null);
   const [sortAnchor, setSortAnchor] = useState<HTMLElement | null>(null);
   const sentinelRef = useRef<HTMLDivElement>(null);
@@ -107,13 +109,13 @@ const MessageList = ({
   // Infinite scroll. Re-observe after each load, the sentinel may never leave the viewport
   useEffect(() => {
     const sentinel = sentinelRef.current;
-    if (!sentinel || !list?.loaded || list.loading || list.loadingMore || !list.nextLink) return;
+    if (!sentinel || !list?.loaded || list.loading || list.loadingMore || list.refreshing || list.loadMoreError || !list.nextLink) return;
     const observer = new IntersectionObserver(entries => {
       if (entries[0]?.isIntersecting) onLoadMore();
     }, { root: scrollRef.current, rootMargin: "200px" });
     observer.observe(sentinel);
     return () => observer.disconnect();
-  }, [onLoadMore, list?.key, list?.loaded, list?.loading, list?.loadingMore, list?.nextLink, messages.length]);
+  }, [onLoadMore, list?.key, list?.loaded, list?.loading, list?.loadingMore, list?.refreshing, list?.loadMoreError, list?.nextLink, messages.length]);
 
   // Keep focus on the open row when it changes
   useEffect(() => {
@@ -209,12 +211,15 @@ const MessageList = ({
 
   useEffect(() => {
     scrollRef.current?.scrollTo({ top: 0 });
-  }, [list?.key, filter, sort.field, sort.direction]);
+  }, [list?.key, filter, sort.field, sort.direction, list?.inference]);
 
   const groupByDate = sort.field === "receivedDateTime" && !isSearch;
   let lastGroup: DateGroup | null = null;
 
-  const loading = list?.loading && messages.length === 0;
+  // No list yet means the folder itself is still being resolved
+  const loading = list ? list.loading && messages.length === 0 : !isSearch && !foldersError;
+  // Rows of a list that is being replaced stay visible but can't be used
+  const reloading = Boolean(list?.loading) && messages.length > 0;
 
   return (
     <Box component="section" role="region" sx={{ display: "flex", flexDirection: "column", height: "100%", overflow: "hidden" }} aria-label={t("Message list")}>
@@ -255,7 +260,16 @@ const MessageList = ({
         </>}
       </Box>
 
-      <Box ref={scrollRef} role="listbox" aria-multiselectable aria-label={t("Messages")} onKeyDown={handleKeyDown} sx={{ flex: 1, overflowY: "auto", overflowX: "hidden" }}>
+      {reloading && <LinearProgress aria-label={t("Loading")} sx={{ height: 2, mt: "-2px", flexShrink: 0 }} />}
+      <Box
+        ref={scrollRef}
+        role="listbox"
+        aria-multiselectable
+        aria-busy={reloading || undefined}
+        aria-label={t("Messages")}
+        onKeyDown={reloading ? undefined : handleKeyDown}
+        sx={{ flex: 1, overflowY: "auto", overflowX: "hidden", ...(reloading && { opacity: 0.5, pointerEvents: "none" }) }}
+      >
         {loading && Array.from({ length: 8 }).map((_, i) => (
           <Box key={i} sx={{ display: "flex", gap: 1, p: 1, borderBottom: 1, borderColor: "divider" }}>
             <Skeleton variant="circular" width={32} height={32} />
@@ -342,6 +356,12 @@ const MessageList = ({
         {list?.loadingMore && (
           <Box sx={{ display: "flex", justifyContent: "center", p: 2 }}><CircularProgress size={20} /></Box>
         )}
+        {list?.loadMoreError && !list.loadingMore && (
+          <Box role="alert" sx={{ display: "flex", alignItems: "center", justifyContent: "center", gap: 1, p: 1.5 }}>
+            <Typography variant="body2" color="text.secondary" title={list.loadMoreError}>{t("More messages could not be loaded")}</Typography>
+            <Button size="small" onClick={onLoadMore}>{t("Try again")}</Button>
+          </Box>
+        )}
         {list?.loaded && !list.nextLink && messages.length > 0 && (
           <Typography variant="caption" sx={{ display: "block", textAlign: "center", color: "text.secondary", py: 2 }}>
             {t("End of list")}
@@ -350,7 +370,7 @@ const MessageList = ({
       </Box>
 
       <Menu anchorEl={filterAnchor} open={Boolean(filterAnchor)} onClose={() => setFilterAnchor(null)}>
-        {FILTERS.map(f => (
+        {FILTERS.filter(f => !isSearchFilter(f.value) || ownAddress).map(f => (
           <MenuItem key={f.value} selected={filter === f.value} onClick={() => { onFilter(f.value); setFilterAnchor(null); }}>
             <ListItemIcon>{filter === f.value && <Check fontSize="small" />}</ListItemIcon>
             <ListItemText>{t(f.label)}</ListItemText>
@@ -375,7 +395,7 @@ const MessageList = ({
           </Typography>
         )}
         <Divider />
-        <MenuItem onClick={() => { onSort({ ...sort, direction: sort.direction === "asc" ? "desc" : "asc" }); setSortAnchor(null); }}>
+        <MenuItem disabled={isSearchFilter(filter)} onClick={() => { onSort({ ...sort, direction: sort.direction === "asc" ? "desc" : "asc" }); setSortAnchor(null); }}>
           <ListItemIcon>{sort.direction === "asc" ? <ArrowUpward fontSize="small" /> : <ArrowDownward fontSize="small" />}</ListItemIcon>
           <ListItemText>{sort.direction === "asc" ? t("Ascending") : t("Descending")}</ListItemText>
         </MenuItem>

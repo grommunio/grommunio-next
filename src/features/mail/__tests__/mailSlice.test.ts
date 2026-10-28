@@ -1,8 +1,10 @@
 import { describe, expect, it } from "vitest";
 import reducer, {
-  buildListParams, canSortBy, effectiveSort, filterToOData, findFolder, isInsideFolder, listKey, loadFolders, loadMessages, loadMoreMessages,
-  messagesReceived, messagesRemoved, messagesRestored, setListSort, setSelection, shiftNextLink, sortToOData, toggleSelection, togglePinned,
+  adjustUnreadCount, buildListParams, canSortBy, effectiveSort, filterToOData, findFolder, isInsideFolder, listKey, loadFolders, loadMessages,
+  loadMoreMessages, messagesReceived, messagesRemoved, messagesRestored, reconcileFirstPage, setListFilter, setListSort, setSelection,
+  shiftNextLink, sortToOData, toggleSelection, togglePinned,
 } from "../mailSlice";
+import { groupByCategories } from "../categories";
 import type { ExtendedMailFolder } from "../../../types/messages";
 
 const folders: ExtendedMailFolder[] = [
@@ -22,8 +24,7 @@ describe("mail helpers", () => {
     expect(filterToOData("all")).toBeUndefined();
     expect(filterToOData("unread")).toBe("isRead eq false");
     expect(filterToOData("flagged")).toBe("flag/flagStatus eq 'flagged'");
-    expect(filterToOData("tome", "me@x.org")).toContain("me@x.org");
-    expect(filterToOData("tome", "o'neil@x.org")).toContain("o''neil@x.org");
+    expect(filterToOData("tome")).toBeUndefined();
     expect(sortToOData({ field: "from", direction: "asc" })).toBe("from/emailAddress/name asc");
     expect(sortToOData({ field: "receivedDateTime", direction: "desc" })).toBe("receivedDateTime desc");
   });
@@ -65,6 +66,23 @@ describe("mail reducer", () => {
     expect(state.messages.m1).toBeUndefined();
   });
 
+  it("ignores folder results that are older than a newer load or a local change", () => {
+    const unread = (state: typeof initial) => state.folders.find(f => f.id === "custom-id")?.unreadItemCount;
+    const withCount = (n: number) => folders.map(f => f.id === "custom-id" ? { ...f, unreadItemCount: n } : f);
+    let state = reducer(initial, loadFolders.fulfilled(withCount(3), "r0"));
+    state = reducer(state, loadFolders.pending("r1"));
+    state = reducer(state, loadFolders.pending("r2"));
+    state = reducer(state, loadFolders.fulfilled(withCount(2), "r2"));
+    state = reducer(state, loadFolders.fulfilled(withCount(9), "r1"));
+    expect(unread(state)).toBe(2);
+    expect(state.foldersLoading).toBe(false);
+
+    state = reducer(state, loadFolders.pending("r3"));
+    state = reducer(state, adjustUnreadCount({ folderId: "custom-id", delta: -1 }));
+    state = reducer(state, loadFolders.fulfilled(withCount(2), "r3"));
+    expect(unread(state)).toBe(1);
+  });
+
   it("manages selection and pins", () => {
     let state = reducer(initial, setSelection(["a", "b"]));
     state = reducer(state, toggleSelection("a"));
@@ -81,8 +99,8 @@ describe("list paging, filters and sorts", () => {
   const arg = { folderId: "inbox-id" };
 
   it("combines the Focused Inbox tab with the user filter", () => {
-    expect(filterToOData("unread", undefined, "focused")).toBe("inferenceClassification eq 'focused' and isRead eq false");
-    expect(filterToOData("all", undefined, "other")).toBe("inferenceClassification eq 'other'");
+    expect(filterToOData("unread", "focused")).toBe("inferenceClassification eq 'focused' and isRead eq false");
+    expect(filterToOData("all", "other")).toBe("inferenceClassification eq 'other'");
   });
 
   it("falls back to the date sort Graph supports with a filter and stores it", () => {
@@ -100,6 +118,73 @@ describe("list paging, filters and sorts", () => {
     expect(state.lists["folder:inbox-id"]).toMatchObject({ filter: "unread", inference: "focused" });
     state = reducer(state, loadMessages.pending("r3", { ...arg, inference: null }));
     expect(state.lists["folder:inbox-id"].inference).toBeUndefined();
+  });
+
+  it("runs the To me filter as a recipient search, newest first", () => {
+    const asc = { field: "receivedDateTime" as const, direction: "asc" as const };
+    expect(buildListParams({ filter: "tome", inference: "focused", sort: asc }, "me@x.org"))
+      .toEqual({ search: "to:me@x.org", filter: undefined, orderby: undefined });
+    expect(effectiveSort({ filter: "tome", sort: asc })).toEqual({ field: "receivedDateTime", direction: "desc" });
+  });
+
+  it("drops the shown rows when the view changes, keeps them for a refresh", () => {
+    const loaded = () => {
+      let state = reducer(initial, loadMessages.pending("r", { ...arg, inference: "focused" }));
+      state = reducer(state, loadMessages.fulfilled({ key: "folder:inbox-id", messages: [{ id: "a" }, { id: "b" }], nextLink: "n", total: 9 }, "r", arg));
+      return reducer(state, setSelection(["a"]));
+    };
+    let state = reducer(loaded(), loadMessages.pending("r2", { ...arg, force: true }));
+    expect(state.lists["folder:inbox-id"]).toMatchObject({ ids: ["a", "b"], loading: true });
+    state = reducer(loaded(), loadMessages.pending("r2", { ...arg, inference: "other" }));
+    expect(state.lists["folder:inbox-id"]).toMatchObject({ ids: [], nextLink: undefined, total: undefined, loading: true });
+    expect(state.selection).toEqual([]);
+    state = reducer(loaded(), setListFilter({ key: "folder:inbox-id", filter: "unread" }));
+    expect(state.lists["folder:inbox-id"].ids).toEqual([]);
+    state = reducer(loaded(), setListSort({ key: "folder:inbox-id", sort: { field: "receivedDateTime", direction: "asc" } }));
+    expect(state.lists["folder:inbox-id"].ids).toEqual([]);
+  });
+
+  it("remembers a failed next page until the next attempt", () => {
+    let state = reducer(initial, loadMessages.pending("r", arg));
+    state = reducer(state, loadMessages.fulfilled({ key: "folder:inbox-id", messages: [{ id: "a" }], nextLink: "n" }, "r", arg));
+    state = reducer(state, loadMoreMessages.pending("m", "folder:inbox-id"));
+    state = reducer(state, loadMoreMessages.rejected(null, "m", "folder:inbox-id", "offline"));
+    expect(state.lists["folder:inbox-id"]).toMatchObject({ loadingMore: false, loadMoreError: "offline", nextLink: "n" });
+    state = reducer(state, loadMoreMessages.pending("m2", "folder:inbox-id"));
+    expect(state.lists["folder:inbox-id"].loadMoreError).toBeUndefined();
+  });
+
+  it("merges a fresh first page into the loaded rows", () => {
+    const next = "https://graph/messages?$top=3&$skip=6";
+    // b was deleted, n is new; rows of later pages stay
+    let list = { ids: ["a", "b", "c", "d", "e", "f"], nextLink: next };
+    expect(reconcileFirstPage(list, ["n", "a", "c"], "page2")).toEqual(["b"]);
+    expect(list).toEqual({ ids: ["n", "a", "c", "d", "e", "f"], nextLink: next });
+    list = { ids: ["a", "b", "c", "d"], nextLink: next };
+    expect(reconcileFirstPage(list, ["a", "d", "e"], "page2")).toEqual(["b", "c"]);
+    expect(list).toEqual({ ids: ["a", "d", "e"], nextLink: "https://graph/messages?$top=3&$skip=5" });
+    // The page is the whole folder
+    list = { ids: ["a", "b", "c", "d"], nextLink: next };
+    expect(reconcileFirstPage(list, ["a", "c"])).toEqual(["b", "d"]);
+    expect(list).toEqual({ ids: ["a", "c"], nextLink: undefined });
+    // Nothing in common: the old rows are on later pages, not gone
+    list = { ids: ["a", "b"], nextLink: next };
+    expect(reconcileFirstPage(list, ["x", "y"], "page2")).toEqual([]);
+    expect(list).toEqual({ ids: ["x", "y"], nextLink: "page2" });
+  });
+
+  it("groups category changes by the resulting set", () => {
+    const messages = [
+      { id: "a", categories: ["Red"] }, { id: "b", categories: ["Red"] }, { id: "c", categories: [] }, { id: "d", categories: ["Red", "Blue"] },
+    ];
+    expect(groupByCategories(messages, "Blue", false)).toEqual([
+      { ids: ["a", "b"], categories: ["Red", "Blue"] },
+      { ids: ["c"], categories: ["Blue"] },
+    ]);
+    expect(groupByCategories(messages, "Red", true)).toEqual([
+      { ids: ["a", "b"], categories: [] },
+      { ids: ["d"], categories: ["Blue"] },
+    ]);
   });
 
   it("shifts the $skip of the next page by removed and restored messages", () => {

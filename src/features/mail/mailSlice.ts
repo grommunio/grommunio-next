@@ -87,26 +87,31 @@ function removeFolder(folders: ExtendedMailFolder[], id: string): ExtendedMailFo
     .map(f => ({ ...f, childFolders: f.childFolders ? removeFolder(f.childFolders, id) : f.childFolders }));
 }
 
-function userFilterToOData(filter: MailFilter, ownAddress?: string): string | undefined {
+function userFilterToOData(filter: MailFilter): string | undefined {
   switch (filter) {
   case "unread": return "isRead eq false";
   case "flagged": return "flag/flagStatus eq 'flagged'";
   case "attachments": return "hasAttachments eq true";
-  case "tome": return ownAddress ? `toRecipients/any(r: r/emailAddress/address eq '${ownAddress.replace(/'/g, "''")}')` : undefined;
   default: return undefined;
   }
 }
 
-export function filterToOData(filter: MailFilter, ownAddress?: string, inference?: Inference): string | undefined {
-  const parts = [inference ? `inferenceClassification eq '${inference}'` : undefined, userFilterToOData(filter, ownAddress)].filter(Boolean);
+export function filterToOData(filter: MailFilter, inference?: Inference): string | undefined {
+  const parts = [inference ? `inferenceClassification eq '${inference}'` : undefined, userFilterToOData(filter)].filter(Boolean);
   return parts.length ? parts.join(" and ") : undefined;
 }
+
+// Graph has no recipient filter, "To me" runs as a search and comes back newest first
+export const isSearchFilter = (filter: MailFilter) => filter === "tome";
+
+export const selectOwnAddress = (state: RootState) => state.session.me.mail || state.session.me.userPrincipalName || undefined;
 
 // Graph only sorts filtered lists by date
 export const canSortBy = (list: Pick<MessageList, "filter" | "inference">, field: MailSortField) =>
   field === "receivedDateTime" || (list.filter === "all" && !list.inference);
 
 export function effectiveSort(list: Pick<MessageList, "filter" | "inference" | "sort">): MailSort {
+  if (isSearchFilter(list.filter)) return DEFAULT_SORT;
   return canSortBy(list, list.sort.field) ? list.sort : DEFAULT_SORT;
 }
 
@@ -126,12 +131,16 @@ export function buildListParams(list: Pick<MessageList, "filter" | "inference" |
   if (list.search) {
     return { search: list.search, filter: undefined, orderby: undefined };
   }
-  const filter = filterToOData(list.filter, ownAddress, list.inference);
+  // $search takes neither $filter nor $orderby, so the Focused tab does not apply here
+  if (isSearchFilter(list.filter) && ownAddress) {
+    return { search: `to:${ownAddress}`, filter: undefined, orderby: undefined };
+  }
+  const filter = filterToOData(list.filter, list.inference);
   const sort = effectiveSort(list);
   if (filter) {
-    return { filter: `receivedDateTime ge 1970-01-01T00:00:00Z and ${filter}`, orderby: `receivedDateTime ${sort.direction}` };
+    return { search: undefined, filter: `receivedDateTime ge 1970-01-01T00:00:00Z and ${filter}`, orderby: `receivedDateTime ${sort.direction}` };
   }
-  return { filter: undefined, orderby: sortToOData(sort) };
+  return { search: undefined, filter: undefined, orderby: sortToOData(sort) };
 }
 
 const errorMessage = (err: unknown) => err instanceof ApiError || err instanceof Error ? err.message : String(err);
@@ -151,11 +160,13 @@ const alertError = (err: unknown) => pushAlertStack(err instanceof MailError ?
 
 type ThunkApi = { state: RootState; rejectValue: string };
 
-// Refetch subtrees loaded on demand so counts stay current. Failed ones keep the old children.
-async function refreshLoadedSubtrees(fresh: ExtendedMailFolder[], old: ExtendedMailFolder[]): Promise<ExtendedMailFolder[]> {
+// Refetch subtrees loaded on demand so counts stay current, and load the ones below
+// expanded folders. Failed ones keep the old children.
+async function refreshLoadedSubtrees(fresh: ExtendedMailFolder[], old: ExtendedMailFolder[], expanded: ReadonlySet<string>): Promise<ExtendedMailFolder[]> {
   return Promise.all(fresh.map(async folder => {
     const before = old.find(f => f.id === folder.id);
-    if (!before?.childFolders?.length) return folder;
+    const open = expanded.has(folder.id!) && Boolean(folder.childFolderCount);
+    if (!before?.childFolders?.length && !open) return folder;
     let children = folder.childFolders;
     if (!children) {
       try {
@@ -164,7 +175,7 @@ async function refreshLoadedSubtrees(fresh: ExtendedMailFolder[], old: ExtendedM
         return folder;
       }
     }
-    return { ...folder, childFolders: await refreshLoadedSubtrees(children, before.childFolders) };
+    return { ...folder, childFolders: await refreshLoadedSubtrees(children, before?.childFolders || [], expanded) };
   }));
 }
 
@@ -177,12 +188,31 @@ function keepLoadedChildren(fresh: ExtendedMailFolder[], old: ExtendedMailFolder
   });
 }
 
+// null marks a folder that no longer exists
+export const loadDetachedFolders = createAsyncThunk<Record<string, ExtendedMailFolder | null>, string[], ThunkApi>(
+  "mail/loadDetachedFolders",
+  async (ids, { rejectWithValue }) => {
+    try {
+      return await foldersApi.getFoldersById(ids);
+    } catch (err) {
+      return rejectWithValue(errorMessage(err));
+    }
+  },
+);
+
 export const loadFolders = createAsyncThunk<ExtendedMailFolder[], void, ThunkApi>(
   "mail/loadFolders",
-  async (_arg, { getState, rejectWithValue }) => {
+  async (_arg, { dispatch, getState, rejectWithValue, requestId }) => {
     try {
       const { value } = await foldersApi.getMailFolders();
-      return await refreshLoadedSubtrees(value, getState().mail.folders);
+      const { folders: old, expandedFolders, favoriteFolders } = getState().mail;
+      const folders = await refreshLoadedSubtrees(value, old, new Set(expandedFolders));
+      const detached = favoriteFolders.filter(id => !findFolder(folders, id));
+      if (detached.length) dispatch(loadDetachedFolders(detached));
+      // A local change made this result outdated, fetch again
+      const { foldersOutdated, foldersRequestId } = getState().mail;
+      if (foldersOutdated && foldersRequestId === requestId) dispatch(loadFolders());
+      return folders;
     } catch (err) {
       return rejectWithValue(errorMessage(err));
     }
@@ -306,7 +336,7 @@ export const loadMessages = createAsyncThunk<{ key: string; messages: Message[];
     const inference = argInference(arg, existing);
     const sort = arg.sort ?? existing?.sort ?? DEFAULT_SORT;
     try {
-      const params = buildListParams({ filter, inference, sort, search: arg.search }, state.session.me.mail || undefined);
+      const params = buildListParams({ filter, inference, sort, search: arg.search }, selectOwnAddress(state));
       const page = arg.search && !arg.folderId ?
         await messagesApi.searchMessages(arg.search) :
         await messagesApi.getMessagesPage(arg.folderId || "inbox", { ...params, top: SCROLL_ITEMS });
@@ -343,7 +373,34 @@ export const loadMoreMessages = createAsyncThunk<{ key: string; messages: Messag
   {
     condition: (key, { getState }) => {
       const list = getState().mail.lists[key];
-      return Boolean(list && list.nextLink && !list.loadingMore && !list.loading);
+      return Boolean(list && list.nextLink && !list.loadingMore && !list.loading && !list.refreshing);
+    },
+  },
+);
+
+const REVALIDATE_MIN_AGE = 15000;
+
+type FirstPage = { key: string; messages: Message[]; nextLink?: string; total?: number; requestId?: string; known: string[] };
+
+// The delta sync only tracks recent mail. Comparing the first page with the server
+// catches older messages that were deleted, moved or changed elsewhere.
+export const revalidateList = createAsyncThunk<FirstPage, string, ThunkApi>(
+  "mail/revalidateList",
+  async (key, { getState, rejectWithValue }) => {
+    const state = getState();
+    const list = state.mail.lists[key];
+    try {
+      const page = await messagesApi.getMessagesPage(list.folderId!, { ...buildListParams(list, selectOwnAddress(state)), top: SCROLL_ITEMS });
+      return { key, messages: page.value, nextLink: page.nextLink, total: page.count, requestId: list.requestId, known: list.ids };
+    } catch (err) {
+      return rejectWithValue(errorMessage(err));
+    }
+  },
+  {
+    condition: (key, { getState }) => {
+      const list = getState().mail.lists[key];
+      if (!list?.folderId || list.search || !list.loaded || list.loading || list.loadingMore || list.refreshing || list.error) return false;
+      return Date.now() - (list.checkedAt || 0) >= REVALIDATE_MIN_AGE;
     },
   },
 );
@@ -404,10 +461,12 @@ export const syncFolder = createAsyncThunk<SyncResult, string, ThunkApi>(
 
 export const loadMessageDetails = createAsyncThunk<Message, string, ThunkApi>(
   "mail/loadMessageDetails",
-  async (id, { rejectWithValue }) => {
+  async (id, { dispatch, rejectWithValue }) => {
     try {
       return await messagesApi.getMessage(id);
     } catch (err) {
+      // Deleted or moved in another client, the row is stale
+      if (err instanceof ApiError && err.status === 404) dispatch(mailSlice.actions.messagesRemoved([id]));
       return rejectWithValue(errorMessage(err));
     }
   },
@@ -925,6 +984,7 @@ const initialState: MailState = {
   foldersLoaded: false,
   expandedFolders: loadExpanded(),
   favoriteFolders: loadFavorites(),
+  detachedFolders: {},
   messages: {},
   loadedDetails: {},
   loadingDetails: {},
@@ -974,6 +1034,41 @@ function forgetMessages(state: MailState, ids: string[]) {
     delete state.loadedDetails[id];
     delete state.detailsError[id];
   });
+}
+
+function clearRows(state: MailState, list: MessageList) {
+  state.selection = state.selection.filter(id => !list.ids.includes(id));
+  list.ids = [];
+  list.nextLink = undefined;
+  list.total = undefined;
+  list.loadMoreError = undefined;
+}
+
+const sameSort = (a: MailSort, b: MailSort) => a.field === b.field && a.direction === b.direction;
+
+// A folder load in flight was requested before this local change
+function folderLoadOutdated(state: MailState) {
+  if (state.foldersLoading) state.foldersOutdated = true;
+}
+
+// Merges a fresh first page into a loaded list, later pages stay. Returns the ids
+// that were inside the range the page covers and are missing now.
+export function reconcileFirstPage(list: Pick<MessageList, "ids" | "nextLink">, fresh: string[], nextLink?: string): string[] {
+  const freshSet = new Set(fresh);
+  let last = -1;
+  list.ids.forEach((id, i) => { if (freshSet.has(id)) last = i; });
+  // Nothing in common: the loaded rows are somewhere on later pages
+  if (last === -1 && nextLink) {
+    list.ids = fresh;
+    list.nextLink = nextLink;
+    return [];
+  }
+  const before = list.ids.length;
+  const covered = nextLink ? list.ids.slice(0, last + 1) : list.ids;
+  const tail = nextLink ? list.ids.slice(last + 1) : [];
+  list.ids = [...fresh, ...tail];
+  list.nextLink = nextLink ? shiftNextLink(list.nextLink, list.ids.length - before) : undefined;
+  return covered.filter(id => !freshSet.has(id));
 }
 
 const time = (m?: Message) => new Date(m?.receivedDateTime || 0).getTime();
@@ -1067,6 +1162,8 @@ const mailSlice = createSlice({
     setListFilter(state, action: PayloadAction<{ key: string; filter: MailFilter }>) {
       const list = state.lists[action.payload.key];
       if (list) {
+        // Rows of the old filter must not stay around while the new ones load
+        if (list.filter !== action.payload.filter) clearRows(state, list);
         list.filter = action.payload.filter;
         list.sort = effectiveSort(list);
         list.loaded = false;
@@ -1075,7 +1172,9 @@ const mailSlice = createSlice({
     setListSort(state, action: PayloadAction<{ key: string; sort: MailSort }>) {
       const list = state.lists[action.payload.key];
       if (list) {
-        list.sort = effectiveSort({ ...list, sort: action.payload.sort });
+        const sort = effectiveSort({ ...list, sort: action.payload.sort });
+        if (!sameSort(sort, list.sort)) clearRows(state, list);
+        list.sort = sort;
         list.loaded = false;
       }
     },
@@ -1098,6 +1197,7 @@ const mailSlice = createSlice({
       const idx = state.favoriteFolders.indexOf(action.payload);
       if (idx === -1) state.favoriteFolders.push(action.payload);
       else state.favoriteFolders.splice(idx, 1);
+      delete state.detachedFolders[action.payload];
       saveFavorites(state.favoriteFolders);
     },
     updatePrefs(state, action: PayloadAction<Partial<MailPrefs>>) {
@@ -1116,6 +1216,7 @@ const mailSlice = createSlice({
     },
     // Local update so the badge reacts immediately
     adjustUnreadCount(state, action: PayloadAction<{ folderId: string; delta: number }>) {
+      folderLoadOutdated(state);
       state.folders = mapFolders(state.folders, f => f.id === action.payload.folderId ?
         { ...f, unreadItemCount: Math.max(0, (f.unreadItemCount || 0) + action.payload.delta) } : f);
     },
@@ -1128,16 +1229,36 @@ const mailSlice = createSlice({
   },
   extraReducers: builder => {
     builder
-      .addCase(loadFolders.pending, state => { state.foldersLoading = true; state.foldersError = undefined; })
+      .addCase(loadFolders.pending, (state, action) => {
+        state.foldersLoading = true;
+        state.foldersError = undefined;
+        state.foldersRequestId = action.meta.requestId;
+        state.foldersOutdated = false;
+      })
       .addCase(loadFolders.fulfilled, (state, action) => {
+        // A newer load or a local change in between wins
+        if (state.foldersOutdated || (state.foldersRequestId && state.foldersRequestId !== action.meta.requestId)) return;
         // Deeper levels are refreshed by the thunk; keep them where that failed
         state.folders = sortFolders(keepLoadedChildren(action.payload, state.folders));
         state.foldersLoading = false;
         state.foldersLoaded = true;
       })
       .addCase(loadFolders.rejected, (state, action) => {
+        if (state.foldersRequestId && state.foldersRequestId !== action.meta.requestId) return;
         state.foldersLoading = false;
+        state.foldersOutdated = false;
         state.foldersError = action.payload || action.error.message;
+      })
+      .addCase(loadDetachedFolders.fulfilled, (state, action) => {
+        Object.entries(action.payload).forEach(([id, folder]) => {
+          if (folder) state.detachedFolders[id] = folder;
+          else delete state.detachedFolders[id];
+        });
+        const gone = Object.keys(action.payload).filter(id => !action.payload[id]);
+        if (gone.length) {
+          state.favoriteFolders = state.favoriteFolders.filter(id => !gone.includes(id));
+          saveFavorites(state.favoriteFolders);
+        }
       })
       .addCase(loadChildFolders.fulfilled, (state, action) => {
         state.folders = mapFolders(state.folders, f => f.id === action.payload.parentId ?
@@ -1145,6 +1266,7 @@ const mailSlice = createSlice({
       })
       .addCase(createFolder.fulfilled, (state, action) => {
         const { folder, parentId } = action.payload;
+        folderLoadOutdated(state);
         if (parentId) {
           state.folders = mapFolders(state.folders, f => f.id === parentId ?
             { ...f, childFolderCount: (f.childFolderCount || 0) + 1, childFolders: sortFolders([...(f.childFolders || []).filter(c => c.id !== folder.id), folder]) } : f);
@@ -1157,15 +1279,19 @@ const mailSlice = createSlice({
         }
       })
       .addCase(renameFolder.fulfilled, (state, action) => {
+        folderLoadOutdated(state);
         state.folders = sortFolders(mapFolders(state.folders, f => f.id === action.payload.id ? { ...f, displayName: action.payload.displayName } : f));
       })
       .addCase(deleteFolder.fulfilled, (state, action) => {
+        folderLoadOutdated(state);
         state.folders = removeFolder(state.folders, action.payload);
+        delete state.detachedFolders[action.payload];
         delete state.lists[listKey(action.payload)];
         delete state.sync[action.payload];
         state.favoriteFolders = state.favoriteFolders.filter(id => id !== action.payload);
       })
       .addCase(markFolderRead.fulfilled, (state, action) => {
+        folderLoadOutdated(state);
         state.folders = mapFolders(state.folders, f => f.id === action.payload ? { ...f, unreadItemCount: 0 } : f);
         const list = state.lists[listKey(action.payload)];
         list?.ids.forEach(id => { if (state.messages[id]) state.messages[id].isRead = true; });
@@ -1185,12 +1311,16 @@ const mailSlice = createSlice({
         const key = listKey(action.meta.arg.folderId, action.meta.arg.search);
         const existing = state.lists[key];
         const list = existing || emptyList(key, action.meta.arg.folderId, action.meta.arg.search, action.meta.arg.filter || "all", action.meta.arg.sort || DEFAULT_SORT);
+        const { filter, inference, sort } = list;
         if (action.meta.arg.filter) list.filter = action.meta.arg.filter;
         if (action.meta.arg.inference !== undefined) list.inference = action.meta.arg.inference ?? undefined;
         if (action.meta.arg.sort) list.sort = action.meta.arg.sort;
         list.sort = effectiveSort(list);
+        // A different view: its rows replace the shown ones, don't keep those meanwhile
+        if (filter !== list.filter || inference !== list.inference || !sameSort(sort, list.sort)) clearRows(state, list);
         list.loading = true;
         list.error = undefined;
+        list.loadMoreError = undefined;
         list.requestId = action.meta.requestId;
         state.lists[key] = list;
       })
@@ -1207,6 +1337,7 @@ const mailSlice = createSlice({
         list.loading = false;
         list.loadingMore = false;
         list.loaded = true;
+        list.checkedAt = Date.now();
         state.selection = [];
       })
       .addCase(loadMessages.rejected, (state, action) => {
@@ -1219,7 +1350,10 @@ const mailSlice = createSlice({
       })
       .addCase(loadMoreMessages.pending, (state, action) => {
         const list = state.lists[action.meta.arg];
-        if (list) list.loadingMore = true;
+        if (list) {
+          list.loadingMore = true;
+          list.loadMoreError = undefined;
+        }
       })
       .addCase(loadMoreMessages.fulfilled, (state, action) => {
         const list = state.lists[action.payload.key];
@@ -1237,7 +1371,47 @@ const mailSlice = createSlice({
       })
       .addCase(loadMoreMessages.rejected, (state, action) => {
         const list = state.lists[action.meta.arg];
-        if (list) list.loadingMore = false;
+        if (list) {
+          list.loadingMore = false;
+          // Stops the list from asking again until the user retries
+          list.loadMoreError = action.payload || action.error.message || "Error";
+        }
+      })
+      .addCase(revalidateList.pending, (state, action) => {
+        const list = state.lists[action.meta.arg];
+        if (list) list.refreshing = true;
+      })
+      .addCase(revalidateList.rejected, (state, action) => {
+        const list = state.lists[action.meta.arg];
+        if (list) list.refreshing = false;
+      })
+      .addCase(revalidateList.fulfilled, (state, action) => {
+        const list = state.lists[action.payload.key];
+        if (!list) return;
+        list.refreshing = false;
+        // Reloaded meanwhile, that result is newer
+        if (list.loading || list.requestId !== action.payload.requestId) return;
+        list.checkedAt = Date.now();
+        const removed = new Set(state.removedIds);
+        const messages = action.payload.messages.filter(m => m.id && !removed.has(m.id));
+        mergeMessages(state, messages);
+        const shown = [...list.ids];
+        const fresh = messages.map(m => m.id!);
+        // Rows a sync inserted while the page was loading are not on it yet
+        const expected = new Set([...action.payload.known, ...fresh]);
+        const late = list.ids.filter(id => !expected.has(id));
+        if (late.length) list.ids = list.ids.filter(id => expected.has(id));
+        const missing = reconcileFirstPage(list, fresh, action.payload.nextLink);
+        if (late.length) list.ids = list.sort.direction === "desc" ? [...late, ...list.ids] : [...list.ids, ...late];
+        if (action.payload.total !== undefined) list.total = action.payload.total;
+        const kept = new Set(list.ids);
+        const dropped = new Set(shown.filter(id => !kept.has(id)));
+        state.selection = state.selection.filter(id => !dropped.has(id));
+        // Ids change on move, so a message missing from its plain date-sorted folder is gone.
+        // In other views it may just no longer match or sort elsewhere.
+        if (missing.length && list.filter === "all" && !list.inference && list.sort.field === "receivedDateTime") {
+          forgetMessages(state, missing);
+        }
       })
       .addCase(syncFolder.pending, (state, action) => {
         state.sync[action.meta.arg] = { ...state.sync[action.meta.arg], syncing: true };

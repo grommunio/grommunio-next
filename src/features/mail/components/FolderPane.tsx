@@ -1,21 +1,21 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // SPDX-FileCopyrightText: 2024 grommunio GmbH
 
-import { Box, Button, Divider, IconButton, InputBase, ListItemIcon, ListItemText, Menu, MenuItem, Typography } from "@mui/material";
+import { Box, Button, Divider, IconButton, InputBase, ListItemIcon, ListItemText, Menu, MenuItem, Skeleton, Typography } from "@mui/material";
 import { alpha } from "@mui/material/styles";
 import {
   Add, ArchiveOutlined, ChevronRight, CreateNewFolderOutlined, DeleteOutline, DeleteSweepOutlined, DraftsOutlined,
   DriveFileRenameOutline, ExpandMore, FolderOutlined, InboxOutlined, MarkEmailReadOutlined, OutboxOutlined,
   ReportGmailerrorredOutlined, SendOutlined, StarBorder, Star,
 } from "@mui/icons-material";
-import { KeyboardEvent, MouseEvent, useState } from "react";
+import { KeyboardEvent, MouseEvent, useRef, useState } from "react";
 import { useStore } from "react-redux";
 import { useTranslation } from "react-i18next";
 import type { ExtendedMailFolder, WellKnownFolderName } from "../../../types/messages";
 import { RootState, useTypeDispatch, useTypeSelector } from "../../../store";
 import {
-  createFolder, deleteFolder, emptyFolder, loadChildFolders, markFolderRead, renameFolder, toggleFavoriteFolder,
-  toggleFolderExpanded, moveMessages, findWellKnownFolder, isInsideFolder,
+  createFolder, deleteFolder, emptyFolder, loadChildFolders, loadFolders, markFolderRead, renameFolder, toggleFavoriteFolder,
+  toggleFolderExpanded, moveMessages, findFolder, findWellKnownFolder, isInsideFolder,
 } from "../mailSlice";
 import ConfirmDialog from "../../../components/common/ConfirmDialog";
 
@@ -67,7 +67,9 @@ const FolderPane = ({ selectedId, onSelect }: FolderPaneProps) => {
   const folders = useTypeSelector(state => state.mail.folders);
   const expandedFolders = useTypeSelector(state => state.mail.expandedFolders);
   const favoriteFolders = useTypeSelector(state => state.mail.favoriteFolders);
+  const detachedFolders = useTypeSelector(state => state.mail.detachedFolders);
   const foldersLoaded = useTypeSelector(state => state.mail.foldersLoaded);
+  const foldersError = useTypeSelector(state => state.mail.foldersError);
   const [menu, setMenu] = useState<MenuState>(null);
   const [editing, setEditing] = useState<{ type: "rename" | "create"; folderId?: string; parentId?: string; value: string } | null>(null);
   const [confirm, setConfirm] = useState<{ type: "delete" | "empty"; folder: ExtendedMailFolder } | null>(null);
@@ -82,6 +84,17 @@ const FolderPane = ({ selectedId, onSelect }: FolderPaneProps) => {
   };
 
   const closeMenu = () => setMenu(null);
+
+  // Closing the menu moves focus back to the tree, which would blur an editor opened in the same tick
+  const afterMenu = useRef<(() => void) | null>(null);
+  const closeMenuThen = (fn: () => void) => {
+    afterMenu.current = fn;
+    closeMenu();
+  };
+  const handleMenuExited = () => {
+    afterMenu.current?.();
+    afterMenu.current = null;
+  };
 
   // Graph doesn't always expand children
   const ensureChildren = (folder: ExtendedMailFolder) => {
@@ -142,7 +155,8 @@ const FolderPane = ({ selectedId, onSelect }: FolderPaneProps) => {
     const value = editing.value.trim();
     if (value) {
       if (editing.type === "rename" && editing.folderId) {
-        dispatch(renameFolder({ id: editing.folderId, displayName: value }));
+        const current = findFolder(folders, editing.folderId) || detachedFolders[editing.folderId];
+        if (value !== current?.displayName) dispatch(renameFolder({ id: editing.folderId, displayName: value }));
       } else if (editing.type === "create") {
         dispatch(createFolder({ displayName: value, parentId: editing.parentId }));
       }
@@ -313,8 +327,9 @@ const FolderPane = ({ selectedId, onSelect }: FolderPaneProps) => {
     );
   };
 
+  // Favorites in a branch that is not loaded come from a separate lookup
   const favorites = favoriteFolders
-    .map(id => findInTree(folders, id))
+    .map(id => findFolder(folders, id) || (detachedFolders[id] && { ...detachedFolders[id], childFolderCount: 0 }))
     .filter((f): f is ExtendedMailFolder => Boolean(f));
 
   return (
@@ -346,6 +361,18 @@ const FolderPane = ({ selectedId, onSelect }: FolderPaneProps) => {
             />
           </Box>
         )}
+        {!foldersLoaded && !foldersError && Array.from({ length: 7 }).map((_, i) => (
+          <Box key={i} sx={{ display: "flex", alignItems: "center", height: 32, pl: 3.25, pr: 2, mx: 1 }}>
+            <Skeleton variant="circular" width={18} height={18} sx={{ mr: 1.25 }} />
+            <Skeleton width={`${45 + (i * 17) % 40}%`} />
+          </Box>
+        ))}
+        {!foldersLoaded && foldersError && (
+          <Box sx={{ px: 2, py: 1 }}>
+            <Typography variant="body2" sx={{ color: "text.secondary" }}>{t("Folders could not be loaded")}</Typography>
+            <Button size="small" onClick={() => dispatch(loadFolders())} sx={{ ml: -0.5 }}>{t("Try again")}</Button>
+          </Box>
+        )}
         {foldersLoaded && folders.length === 0 && (
           <Typography variant="body2" sx={{ px: 2, py: 1, color: "text.secondary" }}>{t("No folders")}</Typography>
         )}
@@ -359,16 +386,25 @@ const FolderPane = ({ selectedId, onSelect }: FolderPaneProps) => {
         {t("New folder")}
       </Button>
 
-      <Menu open={Boolean(menu)} onClose={closeMenu} anchorReference="anchorPosition" anchorPosition={menu?.anchor}>
+      <Menu
+        open={Boolean(menu)}
+        onClose={closeMenu}
+        anchorReference="anchorPosition"
+        anchorPosition={menu?.anchor}
+        onTransitionExited={handleMenuExited}
+      >
         <MenuItem onClick={() => {
-          closeMenu();
-          setEditing({ type: "create", parentId: menuFolder?.id, value: "" });
-          if (menuFolder && !expandedFolders.includes(menuFolder.id!)) toggle(menuFolder);
+          if (!menuFolder) return closeMenu();
+          closeMenuThen(() => setEditing({ type: "create", parentId: menuFolder.id, value: "" }));
+          if (!expandedFolders.includes(menuFolder.id!)) toggle(menuFolder);
         }}>
           <ListItemIcon><CreateNewFolderOutlined fontSize="small" /></ListItemIcon>
           <ListItemText>{t("Create new subfolder")}</ListItemText>
         </MenuItem>
-        <MenuItem disabled={isWellKnown} onClick={() => { closeMenu(); if (menuFolder) setEditing({ type: "rename", folderId: menuFolder.id!, value: menuFolder.displayName || "" }); }}>
+        <MenuItem disabled={isWellKnown} onClick={() => {
+          if (!menuFolder) return closeMenu();
+          closeMenuThen(() => setEditing({ type: "rename", folderId: menuFolder.id!, value: menuFolder.displayName || "" }));
+        }}>
           <ListItemIcon><DriveFileRenameOutline fontSize="small" /></ListItemIcon>
           <ListItemText>{t("Rename")}</ListItemText>
         </MenuItem>
@@ -408,14 +444,5 @@ const FolderPane = ({ selectedId, onSelect }: FolderPaneProps) => {
     </Box>
   );
 };
-
-function findInTree(folders: ExtendedMailFolder[], id: string): ExtendedMailFolder | undefined {
-  for (const folder of folders) {
-    if (folder.id === id) return folder;
-    const child = findInTree(folder.childFolders || [], id);
-    if (child) return child;
-  }
-  return undefined;
-}
 
 export default FolderPane;

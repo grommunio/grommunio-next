@@ -30,8 +30,12 @@ export type MessageList = {
   requestId?: string;
   loading: boolean;
   loadingMore: boolean;
+  loadMoreError?: string;
   loaded: boolean;
   error?: string;
+  // First page is being compared with the server in the background
+  refreshing?: boolean;
+  checkedAt?: number;
 };
 
 export type ReadingPanePosition = "right" | "bottom" | "off";
@@ -109,6 +113,12 @@ export type MailState = {
   foldersLoading: boolean;
   foldersLoaded: boolean;
   foldersError?: string;
+  // Latest folder load, results of older ones are dropped
+  foldersRequestId?: string;
+  // Changed locally while a load was running
+  foldersOutdated?: boolean;
+  // Favorites outside the loaded tree
+  detachedFolders: Record<string, ExtendedMailFolder>;
   expandedFolders: string[];
   favoriteFolders: string[];
   messages: Record<string, Message>;

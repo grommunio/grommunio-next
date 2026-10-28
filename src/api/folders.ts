@@ -16,23 +16,39 @@ export const WELL_KNOWN_FOLDERS: WellKnownFolderName[] = [
   "outbox",
 ];
 
+// Outlook hides these while they are empty
+const SYSTEM_FOLDERS = ["syncissues", "conflicts", "localfailures", "serverfailures"];
+
 const FOLDER_SELECT = ["id", "displayName", "parentFolderId", "childFolderCount", "unreadItemCount", "totalItemCount", "isHidden"];
 
+// Graph pages expanded childFolders at this size
+const EXPAND_PAGE_SIZE = 10;
+const CHILDREN_NEXT_LINK = "childFolders@odata.nextLink";
+
+type FolderIds = { wellKnown: Record<string, WellKnownFolderName>; system: Set<string> };
+
 // Folders missing in the mailbox, like archive, are left out
-export async function getWellKnownFolderIds(): Promise<Record<string, WellKnownFolderName>> {
-  const responses = await batch<MailFolder>(WELL_KNOWN_FOLDERS.map(name => ({
+async function resolveFolderIds(): Promise<FolderIds> {
+  const responses = await batch<MailFolder>([...WELL_KNOWN_FOLDERS, ...SYSTEM_FOLDERS].map(name => ({
     id: name,
     method: "GET",
     url: `/me/mailFolders/${name}?$select=id`,
   })));
-  const result: Record<string, WellKnownFolderName> = {};
+  const result: FolderIds = { wellKnown: {}, system: new Set() };
   responses.forEach(response => {
-    if (response.status === 200 && response.body?.id) {
-      result[response.body.id] = response.id as WellKnownFolderName;
-    }
+    if (response.status !== 200 || !response.body?.id) return;
+    if (SYSTEM_FOLDERS.includes(response.id)) result.system.add(response.body.id);
+    else result.wellKnown[response.body.id] = response.id as WellKnownFolderName;
   });
   return result;
 }
+
+export async function getWellKnownFolderIds(): Promise<Record<string, WellKnownFolderName>> {
+  return (await resolveFolderIds()).wellKnown;
+}
+
+// Remembered for child folder requests, they don't resolve the names again
+let known: FolderIds = { wellKnown: {}, system: new Set() };
 
 function decorate(folders: MailFolder[], wellKnown: Record<string, WellKnownFolderName>): ExtendedMailFolder[] {
   return folders.map(folder => ({
@@ -42,17 +58,50 @@ function decorate(folders: MailFolder[], wellKnown: Record<string, WellKnownFold
   }));
 }
 
+// Outbox and the sync issue folders only show up while they hold something
+export function hideEmptySystemFolders(folders: ExtendedMailFolder[], system: ReadonlySet<string>): ExtendedMailFolder[] {
+  const result: ExtendedMailFolder[] = [];
+  folders.forEach(folder => {
+    const children = folder.childFolders ? hideEmptySystemFolders(folder.childFolders, system) : folder.childFolders;
+    const hideable = folder.wellKnownName === "outbox" || system.has(folder.id!);
+    if (hideable && !folder.totalItemCount && !children?.length) return;
+    const hidden = (folder.childFolders?.length || 0) - (children?.length || 0);
+    result.push(hidden ? { ...folder, childFolders: children, childFolderCount: Math.max(0, (folder.childFolderCount || 0) - hidden) } : folder);
+  });
+  return result;
+}
+
+const isTruncated = (folder: MailFolder) => {
+  const loaded = folder.childFolders?.length || 0;
+  return Boolean((folder as Record<string, unknown>)[CHILDREN_NEXT_LINK]) ||
+    (loaded >= EXPAND_PAGE_SIZE && loaded < (folder.childFolderCount || 0));
+};
+
+// The next link of an expanded list is not followed by the SDK: fetch those lists in full
+async function completeChildFolders(folders: MailFolder[]): Promise<MailFolder[]> {
+  return Promise.all(folders.map(async folder => {
+    if (!isTruncated(folder)) return folder;
+    const complete: MailFolder & Record<string, unknown> = {
+      ...folder,
+      childFolders: await getAll<MailFolder>(`/me/mailFolders/${folder.id}/childFolders`, { select: FOLDER_SELECT, top: 100 }),
+    };
+    delete complete[CHILDREN_NEXT_LINK];
+    return complete;
+  }));
+}
+
 // Graph expands the first level, deeper ones load via getChildFolders()
 export async function getMailFolders(): Promise<{ value: ExtendedMailFolder[]; count: number }> {
-  const [folders, wellKnown] = await Promise.all([
+  const [folders, ids] = await Promise.all([
     getAll<MailFolder>("/me/mailFolders", {
       select: FOLDER_SELECT,
       expand: `childFolders($select=${FOLDER_SELECT.join(",")})`,
       top: 100,
-    }),
-    getWellKnownFolderIds(),
+    }).then(completeChildFolders),
+    resolveFolderIds(),
   ]);
-  const decorated = decorate(folders, wellKnown);
+  known = ids;
+  const decorated = hideEmptySystemFolders(decorate(folders, ids.wellKnown), ids.system);
   const count = decorated.reduce((sum, folder) => sum + (folder.totalItemCount || 0), 0);
   return { value: decorated, count };
 }
@@ -62,8 +111,23 @@ export async function getChildFolders(parentFolderId: string): Promise<ExtendedM
     select: FOLDER_SELECT,
     expand: `childFolders($select=${FOLDER_SELECT.join(",")})`,
     top: 100,
+  }).then(completeChildFolders);
+  return hideEmptySystemFolders(decorate(folders, {}), known.system);
+}
+
+// Folders outside the loaded tree, like favorites in a collapsed branch. null: the folder is gone
+export async function getFoldersById(ids: string[]): Promise<Record<string, ExtendedMailFolder | null>> {
+  const responses = await batch<MailFolder>(ids.map((id, i) => ({
+    id: String(i),
+    method: "GET",
+    url: `/me/mailFolders/${id}?$select=${FOLDER_SELECT.join(",")}`,
+  })));
+  const result: Record<string, ExtendedMailFolder | null> = {};
+  responses.forEach((response, i) => {
+    if (response.status === 200 && response.body?.id) result[ids[i]] = { ...response.body, wellKnownName: "custom", childFolders: undefined };
+    else if (response.status === 404) result[ids[i]] = null;
   });
-  return decorate(folders, {});
+  return result;
 }
 
 export async function getMailFolder(folderId: string): Promise<MailFolder> {

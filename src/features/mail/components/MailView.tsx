@@ -32,8 +32,8 @@ import { folderSlug } from "../utils";
 import { makeSelectConversationGroups, makeSelectListMessages } from "../selectors";
 import {
   clearSearchLists, clearSelection, deleteConfirmClosed, deleteMessages, findFolder, findWellKnownFolder, listKey, loadCategories,
-  loadChildFolders, loadFolders, loadMessageDetails, loadMessages, loadMoreMessages, moveMessages, requestDelete, setListFilter,
-  setListSort, setSelection, startCompose, syncFolder, toggleSelection, togglePinned, updateMessages, updatePrefs,
+  loadChildFolders, loadFolders, loadMessageDetails, loadMessages, loadMoreMessages, moveMessages, requestDelete, revalidateList,
+  setListFilter, setListSort, setSelection, startCompose, syncFolder, toggleSelection, togglePinned, updateMessages, updatePrefs,
 } from "../mailSlice";
 import { getMailFolder } from "../../../api/folders";
 import { pushAlertStack } from "../../../features/alerts/alertsSlice";
@@ -42,6 +42,7 @@ import type { ExtendedMailFolder, WellKnownFolderName } from "../../../types/mes
 
 const SYNC_INTERVAL = 30000;
 const HIDDEN_SYNC_INTERVAL = 120000;
+const REVALIDATE_INTERVAL = 180000;
 
 const WELL_KNOWN: WellKnownFolderName[] = ["inbox", "drafts", "sentitems", "deleteditems", "junkemail", "archive", "outbox"];
 
@@ -149,6 +150,20 @@ const MailView = () => {
     if (!folder?.id && !search) return;
     dispatch(loadMessages({ folderId: folder?.id, search: search || undefined, inference: search ? undefined : inference }));
   }, [folder?.id, search, inference]);
+
+  // Sync only reports recent mail. Check the first page when a loaded folder is opened
+  // again, when the tab comes back and every few minutes.
+  useEffect(() => {
+    if (!folder?.id || search) return;
+    const check = () => { if (document.visibilityState === "visible") dispatch(revalidateList(key)); };
+    check();
+    const timer = setInterval(check, REVALIDATE_INTERVAL);
+    document.addEventListener("visibilitychange", check);
+    return () => {
+      clearInterval(timer);
+      document.removeEventListener("visibilitychange", check);
+    };
+  }, [key, folder?.id, search]);
 
   // The inbox is synced app-wide by useBackgroundMailSync
   const syncIds = useMemo(() => (!search && folder?.id && folder.id !== inboxId ? [folder.id] : []), [folder?.id, inboxId, search]);
