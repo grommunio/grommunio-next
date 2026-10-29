@@ -8,6 +8,7 @@ import {
 } from "@mui/icons-material";
 import { useTranslation } from "react-i18next";
 import { useLocation, useNavigate } from "react-router-dom";
+import { useTheme } from "@mui/material/styles";
 import type { SvgIconComponent } from "@mui/icons-material";
 
 export const RAIL_WIDTH = 64;
@@ -27,7 +28,8 @@ type RailItem = {
 // t("People")
 // t("Tasks")
 // t("Notes")
-const items: RailItem[] = [
+// The order is also the one of the Ctrl+Shift+number shortcuts
+export const RAIL_ITEMS: RailItem[] = [
   { key: "mail", label: "Mail", route: "/mail", match: ["/mail", "/"], icon: MailOutlined, activeIcon: Mail },
   { key: "calendar", label: "Calendar", route: "/calendar", match: ["/calendar"], icon: CalendarMonthOutlined, activeIcon: CalendarMonth },
   { key: "contacts", label: "People", route: "/contacts", match: ["/contacts"], icon: PeopleAltOutlined, activeIcon: PeopleAlt },
@@ -43,6 +45,9 @@ const AppRail = () => {
   const { t } = useTranslation();
   const navigate = useNavigate();
   const { pathname } = useLocation();
+  // primary.main is too dark on the dark rail
+  const dark = useTheme().palette.mode === "dark";
+  const accent = dark ? "primary.light" : "primary.main";
 
   return (
     <Box
@@ -61,7 +66,7 @@ const AppRail = () => {
         bgcolor: "background.paper",
       }}
     >
-      {items.map(item => {
+      {RAIL_ITEMS.map(item => {
         const active = isActive(item, pathname);
         const Icon = active ? item.activeIcon : item.icon;
         return (
@@ -76,7 +81,7 @@ const AppRail = () => {
                 display: "flex",
                 flexDirection: "column",
                 gap: 0.25,
-                color: active ? "primary.main" : "text.secondary",
+                color: active ? accent : "text.secondary",
                 position: "relative",
                 "&:hover": { bgcolor: "action.hover" },
                 "&::before": active ? {
@@ -87,12 +92,12 @@ const AppRail = () => {
                   bottom: 10,
                   width: 3,
                   borderRadius: 2,
-                  bgcolor: "primary.main",
+                  bgcolor: accent,
                 } : undefined,
               }}
             >
               <Icon fontSize="medium" />
-              <Typography variant="caption" sx={{ fontSize: 10, lineHeight: 1.2, fontWeight: active ? 600 : 400 }}>
+              <Typography variant="caption" sx={{ fontSize: 10, lineHeight: 1.2, fontWeight: active ? 600 : 400, color: active && dark ? "text.primary" : undefined }}>
                 {t(item.label)}
               </Typography>
             </ButtonBase>

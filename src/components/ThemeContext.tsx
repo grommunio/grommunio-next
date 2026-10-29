@@ -74,8 +74,11 @@ export default function AppThemeProvider({ children }: { children: React.ReactNo
   const value = useMemo(() => ({ mode, preference, setPreference, colorTheme, setColorTheme }),
     [mode, preference, setPreference, colorTheme, setColorTheme]);
 
+  // Same as public/theme-init.js does before the bundle has loaded
   useEffect(() => {
     document.documentElement.style.colorScheme = mode;
+    document.documentElement.setAttribute("data-color-mode", mode);
+    document.querySelectorAll('meta[name="theme-color"]').forEach(meta => meta.setAttribute("content", theme.palette.background.paper));
   }, [mode]);
 
   return (
