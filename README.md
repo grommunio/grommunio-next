@@ -76,7 +76,16 @@ includes (`nginx-security-headers.conf`). The Content-Security-Policy in there
 lists the Microsoft sign-in and Graph hosts and the hosts large attachments are
 uploaded to: when `authority` or `graphBaseUrl` in `config.json` point
 elsewhere, change `connect-src` and `frame-src` to match and add the host your
-backend returns in attachment upload sessions. The `Dockerfile` builds an image that serves the bundle with nginx:
+backend returns in attachment upload sessions.
+
+For the grommunio backend the server block example proxies `/v1.0` and
+`/v1.0/uploadSessions/` to gromox, and `connect-src` needs the origin of
+`grommunio.authority` in addition to `'self'`; the headers file has the line
+for it. The Microsoft hosts can be dropped from the policy when that backend
+is not enabled.
+
+The `Dockerfile` builds an image that serves the bundle with nginx. It does
+not proxy `/v1.0`:
 
 ```sh
 docker build -t grommunio-next .

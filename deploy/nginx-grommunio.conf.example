@@ -4,6 +4,14 @@
 # /etc/nginx/snippets/grommunio-next-headers.conf and adjust the hosts in it
 # to your config.json. The bundle (output of `yarn build`) and a config.json go
 # into the document root.
+#
+# The two /v1.0 locations are for the grommunio backend only: they hand Graph
+# requests to gromox on the same host, so the app and its Graph endpoint share
+# one origin (grommunio.graphBaseUrl in config.json and graph_base_url in
+# /etc/gromox/graph.cfg are both https://next.example.com). Remove them for a
+# Microsoft-only deployment. The gromoxhttp upstream, $gromox_upstream_connection
+# and proxy_headers.conf come from grommunio-common; use the include path that
+# its ews.conf uses.
 
 server {
     server_name next.example.com;
@@ -29,6 +37,32 @@ server {
     # must include the file again.
     include /etc/nginx/snippets/grommunio-next-headers.conf;
     add_header Strict-Transport-Security "max-age=31536000" always;
+
+    # Attachment upload sessions. The path carries the secret of the session,
+    # so it stays out of the access log. gromox takes chunks of up to 8 MiB.
+    location ^~ /v1.0/uploadSessions/ {
+        access_log off;
+        client_max_body_size 16m;
+        proxy_pass https://gromoxhttp;
+        proxy_http_version 1.1;
+        proxy_request_buffering off;
+        proxy_buffering off;
+        proxy_set_header Connection $gromox_upstream_connection;
+        include proxy_headers.conf;
+    }
+
+    # Graph API of gromox. Only /v1.0 itself and what is below it, the app's
+    # own routes keep falling through to index.html.
+    location ~ ^/v1\.0(/|$) {
+        client_max_body_size 50m;
+        proxy_pass https://gromoxhttp;
+        proxy_http_version 1.1;
+        proxy_request_buffering off;
+        proxy_buffering off;
+        proxy_read_timeout 10m;
+        proxy_set_header Connection $gromox_upstream_connection;
+        include proxy_headers.conf;
+    }
 
     # Must be revalidated, otherwise a cached copy points at deleted chunks after an update
     location = /index.html {
