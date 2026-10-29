@@ -27,10 +27,14 @@ export async function createMsalInstance(config: AppConfig): Promise<PublicClien
   // msal-browser 3 requires explicit initialisation before any other call
   await app.initialize();
 
+  // Keep the persisted choice, it is shared with the other tabs
   const accounts = app.getAllAccounts();
-  if (accounts.length > 0) {
+  if (!app.getActiveAccount() && accounts.length > 0) {
     app.setActiveAccount(accounts[0]);
   }
+
+  // Raises ACCOUNT_ADDED / ACCOUNT_REMOVED when another tab signs in or out
+  app.enableAccountStorageEvents();
 
   app.addEventCallback((event: EventMessage) => {
     if (event.eventType === EventType.LOGIN_SUCCESS && event.payload) {

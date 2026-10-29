@@ -16,4 +16,5 @@ RUN yarn build
 FROM nginx:1.27-alpine
 COPY --from=build /app/build /usr/share/nginx/html
 COPY deploy/nginx-docker.conf /etc/nginx/conf.d/default.conf
+COPY deploy/nginx-security-headers.conf /etc/nginx/snippets/grommunio-next-headers.conf
 EXPOSE 80

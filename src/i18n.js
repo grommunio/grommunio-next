@@ -112,13 +112,31 @@ const resources = {
   },
 };
 
+// First visit: the best match for the browser languages, de-AT -> de-DE
+function browserLanguage() {
+  const keys = Object.keys(resources);
+  for (const code of navigator.languages || [navigator.language]) {
+    const lower = (code || '').toLowerCase();
+    const match = keys.find(k => k.toLowerCase() === lower) || keys.find(k => k.toLowerCase().split('-')[0] === lower.split('-')[0]);
+    if (match) return match;
+  }
+  return null;
+}
+
+function storedLanguage() {
+  try { return localStorage.getItem("lang"); } catch { return null; }
+}
+
+const initialLanguage = storedLanguage() || browserLanguage() || "en-US";
+document.documentElement.lang = initialLanguage;
+
 // Init i18n
 i18n
   .use(initReactI18next)
   .init({
     resources,
     // Avoids an English flash before App applies the stored language
-    lng: localStorage.getItem("lang") || "en-US",
+    lng: initialLanguage,
     // de-AT -> de-DE -> en-US
     fallbackLng: (code) => {
       const base = (code || '').split('-')[0];

@@ -1,6 +1,8 @@
 # Example nginx server block for serving grommunio Next on its own host name.
 # Copy to /etc/nginx/conf.d/ and adjust server_name, certificates and the
-# document root. The bundle (output of `yarn build`) and a config.json go
+# document root. Copy nginx-security-headers.conf to
+# /etc/nginx/snippets/grommunio-next-headers.conf and adjust the hosts in it
+# to your config.json. The bundle (output of `yarn build`) and a config.json go
 # into the document root.
 
 server {
@@ -15,34 +17,31 @@ server {
     index index.html;
     server_tokens off;
 
-    # No framing by other sites (clickjacking). 'self' keeps MSAL's hidden
-    # iframe token renewal working, which loads the app's redirect URI.
-    # A location with its own add_header must repeat these lines.
-    add_header Content-Security-Policy "frame-ancestors 'self'" always;
-    add_header X-Frame-Options "SAMEORIGIN" always;
-    add_header X-Content-Type-Options "nosniff" always;
-    add_header Referrer-Policy "strict-origin-when-cross-origin" always;
+    # Content-Security-Policy and friends. A location with its own add_header
+    # must include the file again.
+    include /etc/nginx/snippets/grommunio-next-headers.conf;
+    add_header Strict-Transport-Security "max-age=31536000" always;
 
     # Must be revalidated, otherwise a cached copy points at deleted chunks after an update
     location = /index.html {
         add_header Cache-Control "no-cache" always;
-        add_header Content-Security-Policy "frame-ancestors 'self'" always;
-        add_header X-Frame-Options "SAMEORIGIN" always;
-        add_header X-Content-Type-Options "nosniff" always;
-        add_header Referrer-Policy "strict-origin-when-cross-origin" always;
+        include /etc/nginx/snippets/grommunio-next-headers.conf;
+        add_header Strict-Transport-Security "max-age=31536000" always;
     }
 
     # Runtime configuration must never be cached by the browser
     location = /config.json {
         add_header Cache-Control "no-cache, no-store" always;
-        add_header X-Content-Type-Options "nosniff" always;
+        include /etc/nginx/snippets/grommunio-next-headers.conf;
+        add_header Strict-Transport-Security "max-age=31536000" always;
     }
 
     # Hashed assets can be cached forever
     location /assets/ {
         try_files $uri =404;
         add_header Cache-Control "public, max-age=31536000, immutable";
-        add_header X-Content-Type-Options "nosniff" always;
+        include /etc/nginx/snippets/grommunio-next-headers.conf;
+        add_header Strict-Transport-Security "max-age=31536000" always;
     }
 
     # Client side routing: unknown paths fall back to index.html (served by the block above)

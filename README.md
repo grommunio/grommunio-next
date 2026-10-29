@@ -70,8 +70,11 @@ read from `config.json` next to `index.html` when the application starts:
 
 `yarn build` writes the bundle to `build/`. Serve it with any web server, let
 unknown paths fall back to `index.html` and place a `config.json` next to it.
-`deploy/` contains an nginx server block example; the `Dockerfile` builds an
-image that serves the bundle with nginx:
+`deploy/` contains an nginx server block example and the security headers it
+includes (`nginx-security-headers.conf`). The Content-Security-Policy in there
+lists the Microsoft sign-in and Graph hosts: when `authority` or `graphBaseUrl`
+in `config.json` point elsewhere, change `connect-src` and `frame-src` to
+match. The `Dockerfile` builds an image that serves the bundle with nginx:
 
 ```sh
 docker build -t grommunio-next .

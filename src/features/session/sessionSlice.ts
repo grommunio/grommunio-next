@@ -6,11 +6,14 @@ import type { User } from "microsoft-graph";
 
 export type SessionState = {
   authenticated: boolean;
+  // Token renewal needs the user, requests wait until they signed in again
+  expired: boolean;
   me: User;
 };
 
 const initialState: SessionState = {
   authenticated: false,
+  expired: false,
   me: {},
 };
 
@@ -21,9 +24,13 @@ const sessionSlice = createSlice({
     setMe(state, action: PayloadAction<User | null>) {
       state.me = action.payload || {};
       state.authenticated = Boolean(action.payload);
+      state.expired = false;
+    },
+    setSessionExpired(state, action: PayloadAction<boolean>) {
+      state.expired = action.payload;
     },
   },
 });
 
-export const { setMe } = sessionSlice.actions;
+export const { setMe, setSessionExpired } = sessionSlice.actions;
 export default sessionSlice.reducer;

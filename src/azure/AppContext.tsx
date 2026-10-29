@@ -1,18 +1,23 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // SPDX-FileCopyrightText: 2020-2024 grommunio GmbH
 
-import React, { useContext, createContext, useState, useEffect, useMemo, useCallback } from 'react';
+import React, { useContext, createContext, useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import { useMsal } from '@azure/msal-react';
-import { InteractionStatus, PublicClientApplication } from '@azure/msal-browser';
+import { EventType, InteractionStatus, PublicClientApplication } from '@azure/msal-browser';
+import type { AccountInfo } from '@azure/msal-browser';
 import type { AuthenticationProvider } from '@microsoft/microsoft-graph-client';
 import { useDispatch } from 'react-redux';
+import store from '../store';
+import i18n from '../i18n';
 import { getUser } from '../api/user';
 import { initGraphClient, resetGraphClient } from '../api/utils';
+import { setDayjsLocale } from '../features/calendar/dates';
 import { clearUserStorage } from '../features/session/storage';
-import { clearExplicitLanguage } from '../features/settings/language';
-import { setMe } from '../features/session/sessionSlice';
+import { clearExplicitLanguage, getExplicitLanguage, resolveLanguage } from '../features/settings/language';
+import { setLanguage } from '../features/settings/settingsSlice';
+import { setMe, setSessionExpired } from '../features/session/sessionSlice';
 import getConfig from '../config';
-import { MsalAuthenticationProvider } from './authProvider';
+import { MsalAuthenticationProvider, SIGN_IN_REQUIRED } from './authProvider';
 
 export interface AppUser {
   displayName?: string,
@@ -31,7 +36,13 @@ export type AppContext = {
   user?: AppUser;
   error?: AppError;
   loading: boolean;
+  // The session could not be restored because the server was not reachable
+  unreachable: boolean;
+  retry: () => void;
+  // Give up restoring and show the sign-in page
+  cancelRestore: () => void;
   signIn: () => Promise<void>;
+  signInAgain: () => Promise<void>;
   signOut: () => Promise<void>;
   displayError: (message: string, debug?: string) => void;
   clearError: () => void;
@@ -42,7 +53,11 @@ const appContext = createContext<AppContext>({
   user: undefined,
   error: undefined,
   loading: true,
+  unreachable: false,
+  retry: () => undefined,
+  cancelRestore: () => undefined,
   signIn: async () => undefined,
+  signInAgain: async () => undefined,
   signOut: async () => undefined,
   displayError: () => undefined,
   clearError: () => undefined,
@@ -66,12 +81,21 @@ export default function ProvideAppContext({ children }: ProvideAppContextProps) 
   );
 }
 
+// Only these mean the cached session is of no use, anything else is worth a retry
+export function needsSignIn(err: { status?: number; code?: string }): boolean {
+  return err.status === 401 || err.status === 403 || err.code === SIGN_IN_REQUIRED;
+}
+
+const RETRY_DELAYS = [2000, 5000, 10000, 30000];
+
 function useProvideAppContext(): AppContext {
   const { instance, inProgress, accounts } = useMsal();
   const dispatch = useDispatch();
   const [user, setUser] = useState<AppUser | undefined>(undefined);
   const [error, setError] = useState<AppError | undefined>(undefined);
   const [loading, setLoading] = useState<boolean>(true);
+  const [unreachable, setUnreachable] = useState(false);
+  const attempts = useRef(0);
   const config = getConfig();
 
   const displayError = useCallback((message: string, debug?: string) => {
@@ -82,13 +106,29 @@ function useProvideAppContext(): AppContext {
 
   // Used by the Graph SDK to authenticate API calls
   const authProvider = useMemo(
-    () => new MsalAuthenticationProvider(instance as PublicClientApplication, config),
-    [instance, config]
+    () => new MsalAuthenticationProvider(instance as PublicClientApplication, config, {
+      // While signed in a dialog asks for it, requests wait for the answer
+      onInteractionRequired: () => {
+        if (!store.getState().session.authenticated) return false;
+        dispatch(setSessionExpired(true));
+        return true;
+      },
+      onAccountGone: () => window.location.assign(import.meta.env.BASE_URL),
+    }),
+    [instance, config, dispatch]
   );
 
   const loadUser = useCallback(async () => {
+    authProvider.pin((instance.getActiveAccount() || instance.getAllAccounts()[0])?.homeAccountId);
     initGraphClient(authProvider);
     const graphUser = await getUser(authProvider);
+    // Before the shell renders, so it does not switch language afterwards
+    const lang = resolveLanguage(getExplicitLanguage(), graphUser.mailboxSettings?.language?.locale, null);
+    if (lang && lang !== i18n.language) {
+      await setDayjsLocale(lang);
+      await i18n.changeLanguage(lang);
+      dispatch(setLanguage(lang));
+    }
     setUser({
       displayName: graphUser.displayName || '',
       email: graphUser.mail || graphUser.userPrincipalName || '',
@@ -96,7 +136,60 @@ function useProvideAppContext(): AppContext {
       timeZone: graphUser.mailboxSettings?.timeZone || 'UTC'
     });
     dispatch(setMe(graphUser));
-  }, [authProvider, dispatch]);
+  }, [authProvider, instance, dispatch]);
+
+  const restore = useCallback(() => {
+    setUnreachable(false);
+    loadUser()
+      .then(() => {
+        attempts.current = 0;
+        setLoading(false);
+      })
+      .catch((err: any) => {
+        if (needsSignIn(err)) {
+          authProvider.pin(undefined);
+          setLoading(false);
+        } else {
+          setUnreachable(true);
+        }
+      });
+  }, [loadUser, authProvider]);
+
+  const retry = useCallback(() => {
+    attempts.current = 0;
+    restore();
+  }, [restore]);
+
+  const cancelRestore = useCallback(() => {
+    authProvider.pin(undefined);
+    setUnreachable(false);
+    setLoading(false);
+  }, [authProvider]);
+
+  // Try again by itself, and right away when the network is back
+  useEffect(() => {
+    if (!unreachable) return;
+    const delay = RETRY_DELAYS[Math.min(attempts.current, RETRY_DELAYS.length - 1)];
+    attempts.current++;
+    const timer = setTimeout(restore, delay);
+    window.addEventListener('online', restore);
+    return () => {
+      clearTimeout(timer);
+      window.removeEventListener('online', restore);
+    };
+  }, [unreachable, restore]);
+
+  // Another tab signed this account out
+  useEffect(() => {
+    const id = instance.addEventCallback(event => {
+      if (event.eventType !== EventType.ACCOUNT_REMOVED) return;
+      const removed = event.payload as AccountInfo | null;
+      if (authProvider.pinnedAccountId && removed?.homeAccountId === authProvider.pinnedAccountId) {
+        window.location.assign(import.meta.env.BASE_URL);
+      }
+    });
+    return () => { if (id) instance.removeEventCallback(id); };
+  }, [instance, authProvider]);
 
   // Wait for MSAL to handle a pending redirect first
   useEffect(() => {
@@ -111,9 +204,7 @@ function useProvideAppContext(): AppContext {
       setLoading(false);
       return;
     }
-    loadUser()
-      .catch((err: any) => displayError(err.message))
-      .finally(() => setLoading(false));
+    restore();
   }, [inProgress, accounts.length]);
 
   const signIn = useCallback(async () => {
@@ -125,6 +216,11 @@ function useProvideAppContext(): AppContext {
       await instance.loginRedirect(request);
     }
   }, [instance, config, loadUser]);
+
+  const signInAgain = useCallback(async () => {
+    await authProvider.signInAgain();
+    dispatch(setSessionExpired(false));
+  }, [authProvider, dispatch]);
 
   const signOut = useCallback(async () => {
     dispatch(setMe(null));
@@ -147,7 +243,11 @@ function useProvideAppContext(): AppContext {
     user,
     error,
     loading,
+    unreachable,
+    retry,
+    cancelRestore,
     signIn,
+    signInAgain,
     signOut,
     displayError,
     clearError,
