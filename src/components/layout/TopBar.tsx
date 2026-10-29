@@ -5,11 +5,13 @@ import { AppBar, Box, IconButton, Toolbar, Tooltip } from "@mui/material";
 import { DarkModeOutlined, LightModeOutlined, SettingsOutlined } from "@mui/icons-material";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
-import { Link as RouterLink } from "react-router-dom";
+import { Link as RouterLink, useNavigate } from "react-router-dom";
 import GrommunioLogo from "../logos/GrommunioLogo";
 import GlobalSearch from "./GlobalSearch";
 import UserMenu from "./UserMenu";
-import SettingsDialog from "../../features/settings/components/SettingsDialog";
+import SettingsDialog, { SettingsPage } from "../../features/settings/components/SettingsDialog";
+import useKeyboardShortcuts from "../../hooks/useKeyboardShortcuts";
+import { RAIL_ITEMS } from "./AppRail";
 import { useThemeSettings } from "../ThemeContext";
 
 export const TOPBAR_HEIGHT = 48;
@@ -18,7 +20,13 @@ const TopBar = () => {
   const { t } = useTranslation();
 
   const { mode, setPreference } = useThemeSettings();
-  const [settingsOpen, setSettingsOpen] = useState(false);
+  const navigate = useNavigate();
+  const [settings, setSettings] = useState<{ open: boolean; page?: SettingsPage }>({ open: false });
+
+  useKeyboardShortcuts([
+    ...RAIL_ITEMS.map((item, i) => ({ key: String(i + 1), code: `Digit${i + 1}`, ctrl: true, shift: true, allowInInput: true, handler: () => navigate(item.route) })),
+    { key: "?", anyShift: true, handler: () => setSettings({ open: true, page: "shortcuts" }) },
+  ]);
 
   return (
     <AppBar position="static" sx={{ height: TOPBAR_HEIGHT, justifyContent: "center", zIndex: theme => theme.zIndex.drawer + 1 }}>
@@ -42,14 +50,14 @@ const TopBar = () => {
             </IconButton>
           </Tooltip>
           <Tooltip title={t("Settings")}>
-            <IconButton onClick={() => setSettingsOpen(true)} aria-label={t("Settings")}>
+            <IconButton onClick={() => setSettings({ open: true })} aria-label={t("Settings")}>
               <SettingsOutlined />
             </IconButton>
           </Tooltip>
           <UserMenu />
         </Box>
       </Toolbar>
-      <SettingsDialog open={settingsOpen} onClose={() => setSettingsOpen(false)} />
+      <SettingsDialog open={settings.open} initialPage={settings.page} onClose={() => setSettings(s => ({ ...s, open: false }))} />
     </AppBar>
   );
 };

@@ -24,6 +24,15 @@ All notable changes to grommunio Next are documented here. The format follows
   keyboard shortcuts, mail layout, signature, inbox rules, automatic replies,
   calendar view and working hours.
 - German translation of the new interface; `scripts/extractTranslations.py`.
+- Search box with recent searches and people suggestions; the search is kept
+  in the URL. Shortcuts to switch modules, focus the search and open the
+  shortcut overview.
+- Graph requests are limited to four at a time, identical reads are shared and
+  throttling (Retry-After) is honoured in one place.
+- An expired session asks to sign in again instead of leaving the page, tabs
+  follow a sign-out in another tab, and a server that cannot be reached at
+  startup is retried.
+- Content-Security-Policy and further security headers for the nginx examples.
 
 ### Changed
 - Build tooling moved from Create React App to Vite and TypeScript 5, tests

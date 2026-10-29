@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // SPDX-FileCopyrightText: 2024 grommunio GmbH
 
-const USER_PREFIXES = ["mail.", "calendar.", "tasks.", "notes."];
+const USER_PREFIXES = ["mail.", "calendar.", "tasks.", "notes.", "search."];
 const USER_KEYS = ["pinnedMsgs"];
 
 export const isUserStorageKey = (key: string) => USER_KEYS.includes(key) || USER_PREFIXES.some(p => key.startsWith(p));

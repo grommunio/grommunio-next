@@ -176,6 +176,8 @@ export const NotificationSettings = () => {
 // t("People and tasks")
 // t("Focus the search box")
 // t("Clear selection / search")
+// t("Mail, calendar, people, tasks, notes")
+// t("Show keyboard shortcuts")
 // t("New mail")
 // t("Reply")
 // t("Reply all")
@@ -194,7 +196,7 @@ export const NotificationSettings = () => {
 // t("New contact / focus task input")
 // t("Delete selection")
 const SHORTCUTS: Array<{ group: string; items: Array<[string, string]> }> = [
-  { group: "Everywhere", items: [["/", "Focus the search box"], ["Esc", "Clear selection / search"]] },
+  { group: "Everywhere", items: [["/, Alt + q", "Focus the search box"], ["Esc", "Clear selection / search"], ["Ctrl + Shift + 1 … 5", "Mail, calendar, people, tasks, notes"], ["?", "Show keyboard shortcuts"]] },
   { group: "Mail", items: [["n", "New mail"], ["r", "Reply"], ["Shift + a", "Reply all"], ["f", "Forward"], ["Delete", "Delete"], ["e", "Archive"], ["u", "Mark as read/unread"], ["i", "Flag"], ["j / k, ↑ / ↓", "Next / previous message"], ["Ctrl + a", "Select all"], ["Ctrl + Enter", "Send (in the editor)"]] },
   { group: "Calendar", items: [["n", "New event"], ["t", "Today"], ["← / →", "Previous / next period"], ["1 … 5", "Day, work week, week, month, agenda"]] },
   { group: "People and tasks", items: [["n", "New contact / focus task input"], ["Delete", "Delete selection"]] },
