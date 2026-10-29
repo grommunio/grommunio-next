@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import * as graph from "../../../api/graph";
-import { addEventFileAttachment, getCalendarView, getSharedCalendarView, MAX_ATTACHMENT_SIZE, patchEvent, postEvent } from "../../../api/calendar";
+import { addEventFileAttachment, createCalendarGroup, createUserCalendar, deleteCalendarGroup, getCalendarGroupCalendarIds, getCalendarView, patchCalendarGroup, getSharedCalendarView, MAX_ATTACHMENT_SIZE, patchEvent, postEvent } from "../../../api/calendar";
 
 vi.mock("../../../api/graph", async () => {
   const actual = await vi.importActual<typeof import("../../../api/graph")>("../../../api/graph");
@@ -10,6 +10,7 @@ vi.mock("../../../api/graph", async () => {
 const post = vi.mocked(graph.post);
 const patch = vi.mocked(graph.patch);
 const getAll = vi.mocked(graph.getAll);
+const del = vi.mocked(graph.del);
 const prefer = { headers: { Prefer: 'outlook.timezone="Europe/Vienna"' } };
 
 describe("calendar api time zone", () => {
@@ -33,5 +34,28 @@ describe("calendar api time zone", () => {
     const big = { name: "huge.iso", size: MAX_ATTACHMENT_SIZE + 1, type: "" } as File;
     await expect(addEventFileAttachment("e1", big)).rejects.toThrow("The file is too large");
     expect(post).not.toHaveBeenCalled();
+  });
+});
+
+describe("calendar groups api", () => {
+  beforeEach(() => vi.clearAllMocks());
+
+  it("creates calendars in a group or in the default one", async () => {
+    await createUserCalendar({ name: "Team" }, "g1");
+    expect(post).toHaveBeenLastCalledWith("/me/calendarGroups/g1/calendars", { name: "Team" });
+    await createUserCalendar("Private");
+    expect(post).toHaveBeenLastCalledWith("/me/calendars", { name: "Private" });
+  });
+
+  it("lists, creates, renames and deletes groups", async () => {
+    getAll.mockResolvedValue([{ id: "a" }, { id: "b" }]);
+    expect(await getCalendarGroupCalendarIds("g1")).toEqual(["a", "b"]);
+    expect(getAll.mock.calls[0][0]).toBe("/me/calendarGroups/g1/calendars");
+    await createCalendarGroup("Team");
+    expect(post).toHaveBeenLastCalledWith("/me/calendarGroups", { name: "Team" });
+    await patchCalendarGroup("g1", "Project");
+    expect(patch).toHaveBeenLastCalledWith("/me/calendarGroups/g1", { name: "Project" });
+    await deleteCalendarGroup("g1");
+    expect(del).toHaveBeenLastCalledWith("/me/calendarGroups/g1");
   });
 });

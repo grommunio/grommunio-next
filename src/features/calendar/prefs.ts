@@ -17,6 +17,8 @@ export const DEFAULT_CALENDAR_PREFS: CalendarPrefs = {
   sidebarVisible: true,
   defaultReminder: 15,
   defaultDuration: 30,
+  dayCount: 1,
+  splitView: false,
 };
 
 export function loadCalendarPrefs(): CalendarPrefs {

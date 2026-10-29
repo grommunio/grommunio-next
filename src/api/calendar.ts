@@ -178,7 +178,24 @@ export async function getUserCalendars(): Promise<Calendar[]> {
 }
 
 export async function getCalendarGroups(): Promise<CalendarGroup[]> {
-  return getAll<CalendarGroup>("/me/calendarGroups");
+  return getAll<CalendarGroup>("/me/calendarGroups", { select: ["id", "name"], top: 100 });
+}
+
+export async function getCalendarGroupCalendarIds(groupId: string): Promise<string[]> {
+  const calendars = await getAll<Calendar>(`/me/calendarGroups/${groupId}/calendars`, { select: ["id"], top: 100 });
+  return calendars.map(c => c.id!);
+}
+
+export async function createCalendarGroup(name: string): Promise<CalendarGroup> {
+  return post<CalendarGroup>("/me/calendarGroups", { name });
+}
+
+export async function patchCalendarGroup(groupId: string, name: string): Promise<CalendarGroup> {
+  return patch<CalendarGroup>(`/me/calendarGroups/${groupId}`, { name });
+}
+
+export async function deleteCalendarGroup(groupId: string): Promise<void> {
+  return del(`/me/calendarGroups/${groupId}`);
 }
 
 export async function patchUserCalendar(id?: string, calendar?: string | Partial<Calendar>): Promise<Calendar> {
@@ -186,9 +203,9 @@ export async function patchUserCalendar(id?: string, calendar?: string | Partial
   return patch<Calendar>(`/me/calendars/${id}`, body);
 }
 
-export async function createUserCalendar(calendarName: string | Partial<Calendar>): Promise<Calendar> {
+export async function createUserCalendar(calendarName: string | Partial<Calendar>, groupId?: string): Promise<Calendar> {
   const body = typeof calendarName === "string" ? { name: calendarName } : calendarName;
-  return post<Calendar>("/me/calendars", body);
+  return post<Calendar>(groupId ? `/me/calendarGroups/${groupId}/calendars` : "/me/calendars", body);
 }
 
 export async function deleteUserCalendar(id?: string): Promise<void> {

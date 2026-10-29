@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import reducer, { addSharedCalendar, loadCalendars, loadEvents, makeSelectCalendarEvents, removeSharedCalendar, selectCalendarLoadFailed, selectCalendarLoading, toggleCalendarVisible } from "../calendarSlice";
+import reducer, { addSharedCalendar, calendarColor, CALENDAR_COLORS, createCalendar, createCalendarGroup, deleteCalendar, deleteCalendarGroup, groupCalendars, loadCalendarGroups, loadCalendars, nextCalendarColor, renameCalendarGroup, loadEvents, makeSelectCalendarEvents, removeSharedCalendar, selectCalendarLoadFailed, selectCalendarLoading, toggleCalendarVisible } from "../calendarSlice";
 import type { RootState } from "../../../store";
 
 describe("calendar reducer", () => {
@@ -98,5 +98,42 @@ describe("calendar reducer", () => {
     const events = makeSelectCalendarEvents("#000")({ calendar: state } as RootState);
     expect(events.map(e => [e.id, e.readOnly])).toEqual([["e1", false], ["e2", false], ["e3", true]]);
     expect(events[1].isCancelled).toBe(true);
+  });
+
+  it("gives calendars without a color of their own different presets", () => {
+    const calendars = [{ id: "a", color: "auto" as const, hexColor: "" }, { id: "b", color: "auto" as const }, { id: "c", color: "lightPink" as const }, { id: "d", hexColor: "#123456" }];
+    expect(calendarColor(calendars[0], "#000", calendars)).toBe(CALENDAR_COLORS[0].hex);
+    expect(calendarColor(calendars[1], "#000", calendars)).toBe(CALENDAR_COLORS[1].hex);
+    expect(calendarColor(calendars[2], "#000", calendars)).toBe("#f4a9c7");
+    expect(calendarColor(calendars[3], "#000", calendars)).toBe("#123456");
+    expect(calendarColor(calendars[0], "#000")).toBe("#000");
+    expect(calendarColor(undefined, "#000", calendars)).toBe("#000");
+  });
+
+  it("picks the first preset no calendar shows for a new calendar", () => {
+    expect(nextCalendarColor([])).toBe("lightBlue");
+    expect(nextCalendarColor([{ id: "a", color: "auto" }, { id: "b", color: "lightOrange" }, { id: "c", hexColor: CALENDAR_COLORS[1].hex.toUpperCase() }])).toBe("lightGray");
+    const all = CALENDAR_COLORS.map((c, i) => ({ id: String(i), color: c.name as "lightBlue" }));
+    expect(nextCalendarColor(all)).toBe(CALENDAR_COLORS[0].name);
+  });
+
+  it("keeps calendar groups in step with their calendars", () => {
+    let state = reducer(initial, loadCalendars.fulfilled([{ id: "a", isDefaultCalendar: true }, { id: "b" }], "r"));
+    state = reducer(state, loadCalendarGroups.fulfilled([{ id: "g1", name: "My Calendars", calendarIds: ["a"] }, { id: "g2", name: "Other Calendars", calendarIds: ["b"] }], "r"));
+    state = reducer(state, createCalendarGroup.fulfilled({ id: "g3", name: "Team", calendarIds: [] }, "r", "Team"));
+    state = reducer(state, createCalendar.fulfilled({ id: "c", name: "Sprints" }, "r", { name: "Sprints", groupId: "g3" }));
+    state = reducer(state, renameCalendarGroup.fulfilled({ id: "g3", name: "Project" }, "r", { id: "g3", name: "Project" }));
+    expect(state.groups[2]).toEqual({ id: "g3", name: "Project", calendarIds: ["c"] });
+    state = reducer(state, deleteCalendar.fulfilled("c", "r", "c"));
+    expect(state.groups[2].calendarIds).toEqual([]);
+    state = reducer(state, deleteCalendarGroup.fulfilled("g3", "r", "g3"));
+    expect(state.groups.map(g => g.id)).toEqual(["g1", "g2"]);
+  });
+
+  it("sorts calendars into their groups", () => {
+    const calendars = [{ id: "a" }, { id: "b", isDefaultCalendar: true }, { id: "c" }, { id: "d" }];
+    expect(groupCalendars([], calendars)).toEqual([{ calendars, isDefault: true }]);
+    const sections = groupCalendars([{ id: "g1", name: "Other", calendarIds: ["a"] }, { id: "g2", name: "Mine", calendarIds: ["b", "c"] }], calendars);
+    expect(sections.map(s => [s.id, s.isDefault, s.calendars.map(c => c.id)])).toEqual([["g1", false, ["a"]], ["g2", true, ["b", "c", "d"]]]);
   });
 });

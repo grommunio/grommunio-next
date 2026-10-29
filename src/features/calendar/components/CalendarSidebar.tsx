@@ -2,17 +2,17 @@
 // SPDX-FileCopyrightText: 2024 grommunio GmbH
 
 import { Box, Button, Checkbox, Collapse, Divider, IconButton, InputBase, ListItemIcon, ListItemText, Menu, MenuItem, Tooltip, Typography } from "@mui/material";
-import { Add, DeleteOutline, DriveFileRenameOutline, ErrorOutline, ExpandMore, ChevronRight, MoreHoriz, Palette, PersonAddAlt1Outlined, Share } from "@mui/icons-material";
+import { Add, CreateNewFolderOutlined, DeleteOutline, DriveFileRenameOutline, ErrorOutline, ExpandMore, ChevronRight, MoreHoriz, Palette, PersonAddAlt1Outlined, Share } from "@mui/icons-material";
 import { DateCalendar } from "@mui/x-date-pickers/DateCalendar";
 import { LocalizationProvider } from "@mui/x-date-pickers/LocalizationProvider";
 import { AdapterDayjs } from "@mui/x-date-pickers/AdapterDayjs";
 import { PickersDay, PickersDayProps } from "@mui/x-date-pickers/PickersDay";
 import { alpha, useTheme } from "@mui/material/styles";
-import { KeyboardEvent, MouseEvent, useMemo, useState } from "react";
+import { KeyboardEvent, MouseEvent, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { Calendar } from "microsoft-graph";
 import { useTypeDispatch, useTypeSelector } from "../../../store";
-import { CALENDAR_COLORS, calendarColor, createCalendar, deleteCalendar, removeSharedCalendar, setSharedCalendarColor, toggleCalendarVisible, updateCalendar } from "../calendarSlice";
+import { CALENDAR_COLORS, calendarColor, CalendarSection, createCalendar, createCalendarGroup, deleteCalendar, deleteCalendarGroup, groupCalendars, removeSharedCalendar, renameCalendarGroup, setSharedCalendarColor, toggleCalendarVisible, updateCalendar } from "../calendarSlice";
 import { isSharedCalendarId } from "../prefs";
 import AddSharedCalendarDialog from "./AddSharedCalendarDialog";
 import { dayjs, Dayjs } from "../dates";
@@ -25,6 +25,9 @@ type CalendarSidebarProps = {
   // First and last day the main view shows
   shown: { start: Date; end: Date };
 };
+
+// Sections without a group id only exist while the groups are unknown
+const sectionKey = (section: CalendarSection) => section.id || "own";
 
 function DayInRange(props: PickersDayProps<Dayjs> & { shownStart?: Dayjs; shownEnd?: Dayjs }) {
   const { shownStart, shownEnd, day, ...other } = props;
@@ -48,15 +51,21 @@ const CalendarSidebar = ({ date, onDateChange, shown }: CalendarSidebarProps) =>
   const { t } = useTranslation();
   const theme = useTheme();
   const dispatch = useTypeDispatch();
-  const { calendars, visibleCalendarIds, prefs, calendarErrors } = useTypeSelector(state => state.calendar);
+  const { calendars, groups, visibleCalendarIds, prefs, calendarErrors } = useTypeSelector(state => state.calendar);
   const [sharedOpen, setSharedOpen] = useState(true);
   const [addingShared, setAddingShared] = useState(false);
-  const ownCalendars = calendars.filter(c => !isSharedCalendarId(c.id));
+  const sections = useMemo(() => groupCalendars(groups, calendars.filter(c => !isSharedCalendarId(c.id))), [groups, calendars]);
   const sharedCalendars = calendars.filter(c => isSharedCalendarId(c.id));
-  const [open, setOpen] = useState(true);
+  const [closed, setClosed] = useState<Record<string, boolean>>({});
+  const [groupMenu, setGroupMenu] = useState<{ anchor: HTMLElement; section: CalendarSection } | null>(null);
+  // Without an id a new group is being named
+  const [editingGroup, setEditingGroup] = useState<{ id?: string; value: string } | null>(null);
+  const [confirmDeleteGroup, setConfirmDeleteGroup] = useState<CalendarSection | null>(null);
+  const newRow = useRef<HTMLDivElement>(null);
   const [menu, setMenu] = useState<{ anchor: HTMLElement; calendar: Calendar } | null>(null);
   const [colorMenu, setColorMenu] = useState<{ anchor: HTMLElement; calendar: Calendar } | null>(null);
-  const [editing, setEditing] = useState<{ id?: string; value: string } | null>(null);
+  // Without an id a new calendar is being named, in the section it was started from
+  const [editing, setEditing] = useState<{ id?: string; section?: string; groupId?: string; value: string } | null>(null);
   const [confirmDelete, setConfirmDelete] = useState<Calendar | null>(null);
   const [sharing, setSharing] = useState<Calendar | null>(null);
 
@@ -68,10 +77,40 @@ const CalendarSidebar = ({ date, onDateChange, shown }: CalendarSidebarProps) =>
     const name = editing.value.trim();
     if (name) {
       if (editing.id) dispatch(updateCalendar({ id: editing.id, name }));
-      else dispatch(createCalendar({ name }));
+      else dispatch(createCalendar({ name, groupId: editing.groupId }));
     }
     setEditing(null);
   };
+
+  const commitGroup = () => {
+    if (!editingGroup) return;
+    const name = editingGroup.value.trim();
+    if (name) {
+      if (editingGroup.id) dispatch(renameCalendarGroup({ id: editingGroup.id, name }));
+      else dispatch(createCalendarGroup(name));
+    }
+    setEditingGroup(null);
+  };
+
+  const onGroupKey = (e: KeyboardEvent<HTMLInputElement>) => {
+    if (e.key === "Enter") commitGroup();
+    if (e.key === "Escape") setEditingGroup(null);
+  };
+
+  const showNewRow = () => newRow.current?.scrollIntoView?.({ block: "nearest" });
+
+  const addCalendar = (section: CalendarSection) => {
+    setClosed({ ...closed, [sectionKey(section)]: false });
+    setEditing({ section: sectionKey(section), groupId: section.id, value: "" });
+  };
+
+  const adding = editing && !editing.id ? editing.section : undefined;
+  const addingGroup = Boolean(editingGroup && !editingGroup.id);
+
+  // A section that has to expand first scrolls once it is open
+  useEffect(() => {
+    if (adding || addingGroup) showNewRow();
+  }, [adding, addingGroup]);
 
   const onEditKey = (e: KeyboardEvent<HTMLInputElement>) => {
     if (e.key === "Enter") commitEdit();
@@ -84,7 +123,7 @@ const CalendarSidebar = ({ date, onDateChange, shown }: CalendarSidebarProps) =>
   };
 
   const renderCalendar = (calendar: Calendar) => {
-    const color = calendarColor(calendar, theme.palette.primary.main);
+    const color = calendarColor(calendar, theme.palette.primary.main, calendars);
     const visible = visibleCalendarIds.includes(calendar.id!);
     const isEditing = editing?.id === calendar.id;
     return (
@@ -141,24 +180,47 @@ const CalendarSidebar = ({ date, onDateChange, shown }: CalendarSidebarProps) =>
         />
       </LocalizationProvider>
       <Divider />
-      <Box sx={{ display: "flex", alignItems: "center", px: 1, py: 0.5 }}>
-        <IconButton size="small" onClick={() => setOpen(!open)} aria-label={open ? t("Collapse") : t("Expand")}>
-          {open ? <ExpandMore fontSize="small" /> : <ChevronRight fontSize="small" />}
-        </IconButton>
-        <Typography variant="subtitle2" sx={{ flex: 1 }}>{t("My calendars")}</Typography>
-        <Tooltip title={t("Add calendar")}>
-          <IconButton size="small" onClick={() => setEditing({ value: "" })} aria-label={t("Add calendar")}><Add fontSize="small" /></IconButton>
-        </Tooltip>
-      </Box>
-      <Collapse in={open}>
-        {ownCalendars.map(renderCalendar)}
-        {editing && !editing.id && (
-          <Box sx={{ display: "flex", alignItems: "center", pl: 1, pr: 0.5, height: 34, mx: 1 }}>
-            <Box sx={{ width: 28 }} />
-            <InputBase autoFocus placeholder={t("Calendar name")} value={editing.value} onChange={e => setEditing({ ...editing, value: e.target.value })} onKeyDown={onEditKey} onBlur={commitEdit} sx={{ flex: 1, fontSize: 14, px: 0.5, border: 1, borderColor: "primary.main", borderRadius: 1 }} />
+      {sections.map((section, index) => {
+        const key = sectionKey(section);
+        const open = !closed[key];
+        return (
+          <Box key={key} sx={{ mt: index ? 1 : 0 }}>
+            <Box sx={{ display: "flex", alignItems: "center", px: 1, py: 0.5, "&:hover .group-more, &:focus-within .group-more": { opacity: 1 } }}>
+              <IconButton size="small" onClick={() => setClosed({ ...closed, [key]: open })} aria-label={open ? t("Collapse") : t("Expand")} aria-expanded={open}>
+                {open ? <ExpandMore fontSize="small" /> : <ChevronRight fontSize="small" />}
+              </IconButton>
+              {section.id && editingGroup?.id === section.id ? (
+                <InputBase autoFocus value={editingGroup.value} onChange={e => setEditingGroup({ id: section.id, value: e.target.value })} onKeyDown={onGroupKey} onBlur={commitGroup} inputProps={{ "aria-label": t("Group name") }} sx={{ flex: 1, fontSize: 14, px: 0.5, border: 1, borderColor: "primary.main", borderRadius: 1 }} />
+              ) : (
+                <Typography variant="subtitle2" noWrap sx={{ flex: 1 }}>{section.name || t("My calendars")}</Typography>
+              )}
+              {section.id && (
+                <IconButton className="group-more" size="small" onClick={e => setGroupMenu({ anchor: e.currentTarget, section })} sx={{ opacity: 0 }} aria-label={t("Group options")} aria-haspopup="menu">
+                  <MoreHoriz fontSize="small" />
+                </IconButton>
+              )}
+              <Tooltip title={t("Add calendar")}>
+                <IconButton size="small" onClick={() => addCalendar(section)} aria-label={t("Add calendar")}><Add fontSize="small" /></IconButton>
+              </Tooltip>
+            </Box>
+            <Collapse in={open} onEntered={showNewRow}>
+              {section.calendars.map(renderCalendar)}
+              {adding === key && editing && (
+                <Box ref={newRow} sx={{ display: "flex", alignItems: "center", pl: 1, pr: 0.5, height: 34, mx: 1 }}>
+                  <Box sx={{ width: 28 }} />
+                  <InputBase autoFocus placeholder={t("Calendar name")} value={editing.value} onChange={e => setEditing({ ...editing, value: e.target.value })} onKeyDown={onEditKey} onBlur={commitEdit} sx={{ flex: 1, fontSize: 14, px: 0.5, border: 1, borderColor: "primary.main", borderRadius: 1 }} />
+                </Box>
+              )}
+            </Collapse>
           </Box>
-        )}
-      </Collapse>
+        );
+      })}
+      {addingGroup && editingGroup && (
+        <Box ref={newRow} sx={{ display: "flex", alignItems: "center", px: 1, py: 0.5, mt: 1 }}>
+          <Box sx={{ width: 30 }} />
+          <InputBase autoFocus placeholder={t("Group name")} value={editingGroup.value} onChange={e => setEditingGroup({ value: e.target.value })} onKeyDown={onGroupKey} onBlur={commitGroup} sx={{ flex: 1, fontSize: 14, px: 0.5, border: 1, borderColor: "primary.main", borderRadius: 1 }} />
+        </Box>
+      )}
       <Box sx={{ display: "flex", alignItems: "center", px: 1, py: 0.5, mt: 1 }}>
         <IconButton size="small" onClick={() => setSharedOpen(!sharedOpen)} aria-label={sharedOpen ? t("Collapse") : t("Expand")}>
           {sharedOpen ? <ExpandMore fontSize="small" /> : <ChevronRight fontSize="small" />}
@@ -176,7 +238,20 @@ const CalendarSidebar = ({ date, onDateChange, shown }: CalendarSidebarProps) =>
       </Collapse>
       <Box sx={{ flex: 1 }} />
       <Divider />
-      <Button startIcon={<Add />} onClick={() => setEditing({ value: "" })} sx={{ m: 1, justifyContent: "flex-start", color: "text.secondary" }}>{t("Add calendar")}</Button>
+      <Button startIcon={<Add />} onClick={() => addCalendar(sections.find(section => section.isDefault) || sections[0])} sx={{ m: 1, justifyContent: "flex-start", color: "text.secondary" }}>{t("Add calendar")}</Button>
+
+      <Menu anchorEl={groupMenu?.anchor} open={Boolean(groupMenu)} onClose={() => setGroupMenu(null)}>
+        <MenuItem onClick={() => { setEditingGroup({ value: "" }); setGroupMenu(null); }}>
+          <ListItemIcon><CreateNewFolderOutlined fontSize="small" /></ListItemIcon><ListItemText>{t("New calendar group")}</ListItemText>
+        </MenuItem>
+        <MenuItem onClick={() => { setEditingGroup({ id: groupMenu!.section.id, value: groupMenu!.section.name || "" }); setGroupMenu(null); }} disabled={groupMenu?.section.isDefault}>
+          <ListItemIcon><DriveFileRenameOutline fontSize="small" /></ListItemIcon><ListItemText>{t("Rename group")}</ListItemText>
+        </MenuItem>
+        <MenuItem onClick={() => { setConfirmDeleteGroup(groupMenu!.section); setGroupMenu(null); }} disabled={groupMenu?.section.isDefault || Boolean(groupMenu?.section.calendars.length)}>
+          <ListItemIcon><DeleteOutline fontSize="small" /></ListItemIcon>
+          <ListItemText secondary={!groupMenu?.section.isDefault && groupMenu?.section.calendars.length ? t("Only empty groups can be deleted") : undefined}>{t("Delete group")}</ListItemText>
+        </MenuItem>
+      </Menu>
 
       <Menu anchorEl={menu?.anchor} open={Boolean(menu) && isSharedCalendarId(menu?.calendar.id)} onClose={() => setMenu(null)}>
         <MenuItem onClick={e => { setColorMenu({ anchor: e.currentTarget, calendar: menu!.calendar }); setMenu(null); }}>
@@ -219,6 +294,15 @@ const CalendarSidebar = ({ date, onDateChange, shown }: CalendarSidebarProps) =>
         destructive
         onConfirm={() => confirmDelete && dispatch(deleteCalendar(confirmDelete.id!))}
         onClose={() => setConfirmDelete(null)}
+      />
+      <ConfirmDialog
+        open={Boolean(confirmDeleteGroup)}
+        title={t("Delete group")}
+        description={t("The calendar group \"{{name}}\" will be deleted.", { name: confirmDeleteGroup?.name })}
+        confirmLabel={t("Delete")}
+        destructive
+        onConfirm={() => confirmDeleteGroup?.id && dispatch(deleteCalendarGroup(confirmDeleteGroup.id))}
+        onClose={() => setConfirmDeleteGroup(null)}
       />
       {sharing && <ShareCalendarDialog calendar={sharing} onClose={() => setSharing(null)} />}
       <AddSharedCalendarDialog open={addingShared} onClose={() => setAddingShared(false)} />

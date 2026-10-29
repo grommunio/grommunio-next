@@ -7,7 +7,7 @@ import type { RootState } from "../../store";
 import * as api from "../../api/calendar";
 import { ApiError } from "../../api/graph";
 import { pushAlertStack } from "../../features/alerts/alertsSlice";
-import { CalendarEvent, CalendarPrefs, CalendarState, CalendarViewName } from "./types";
+import { CalendarEvent, CalendarGroupInfo, CalendarPrefs, CalendarState, CalendarViewName } from "./types";
 import { isSharedCalendarId, loadSharedCalendars, saveSharedCalendars, sharedCalendarId, SharedCalendarRef, loadCalendarPrefs, loadView, loadVisibleCalendars, saveCalendarPrefs, saveView, saveVisibleCalendars } from "./prefs";
 import { browserTimeZone, graphEventRange } from "./dates";
 import { EventReponseType } from "../../types/calendar";
@@ -39,11 +39,38 @@ export const CALENDAR_COLORS: Array<{ name: string; hex: string; label: string }
   { name: "lightRed", hex: "#f09896", label: "Light red" },
 ];
 
-export function calendarColor(calendar: Calendar | undefined, fallback: string): string {
+// Calendars without a color of their own ("auto") get a preset by their position in the list
+export function calendarColor(calendar: Calendar | undefined, fallback: string, calendars: Calendar[] = []): string {
   if (!calendar) return fallback;
   if (calendar.hexColor && /^#[0-9a-f]{6}$/i.test(calendar.hexColor)) return calendar.hexColor;
   const preset = CALENDAR_COLORS.find(c => c.name === calendar.color);
-  return preset?.hex || fallback;
+  if (preset) return preset.hex;
+  const index = calendars.findIndex(c => c.id === calendar.id);
+  return index === -1 ? fallback : CALENDAR_COLORS[index % CALENDAR_COLORS.length].hex;
+}
+
+// First preset no calendar shows yet
+export function nextCalendarColor(calendars: Calendar[]): string {
+  const used = calendars.map(c => calendarColor(c, "", calendars).toLowerCase());
+  const free = CALENDAR_COLORS.find(c => !used.includes(c.hex));
+  return (free || CALENDAR_COLORS[calendars.length % CALENDAR_COLORS.length]).name;
+}
+
+// Sidebar sections: one per group, or a single unnamed one while the groups are unknown
+export type CalendarSection = { id?: string; name?: string; calendars: Calendar[]; isDefault: boolean };
+
+export function groupCalendars(groups: CalendarGroupInfo[], calendars: Calendar[]): CalendarSection[] {
+  if (groups.length === 0) return [{ calendars, isDefault: true }];
+  const defaultId = calendars.find(c => c.isDefaultCalendar)?.id;
+  const defaultGroup = groups.find(g => defaultId && g.calendarIds.includes(defaultId)) || groups[0];
+  const grouped = groups.flatMap(g => g.calendarIds);
+  return groups.map(g => ({
+    id: g.id,
+    name: g.name,
+    isDefault: g === defaultGroup,
+    // Calendars no group lists stay reachable in the default group
+    calendars: calendars.filter(c => g.calendarIds.includes(c.id!) || (g === defaultGroup && !grouped.includes(c.id!))),
+  }));
 }
 
 export const loadCalendars = createAsyncThunk<Calendar[], void, ThunkApi>(
@@ -57,11 +84,64 @@ export const loadCalendars = createAsyncThunk<Calendar[], void, ThunkApi>(
   },
 );
 
-export const createCalendar = createAsyncThunk<Calendar, { name: string; color?: string }, ThunkApi>(
+export const createCalendar = createAsyncThunk<Calendar, { name: string; color?: string; groupId?: string }, ThunkApi>(
   "calendar/createCalendar",
-  async (arg, { dispatch, rejectWithValue }) => {
+  async (arg, { dispatch, getState, rejectWithValue }) => {
     try {
-      return await api.createUserCalendar({ name: arg.name, color: (arg.color || "auto") as Calendar["color"] });
+      const color = arg.color || nextCalendarColor(getState().calendar.calendars);
+      return await api.createUserCalendar({ name: arg.name, color: color as Calendar["color"] }, arg.groupId);
+    } catch (err) {
+      dispatch(pushAlertStack({ message: errorMessage(err), severity: "error" }));
+      return rejectWithValue(errorMessage(err));
+    }
+  },
+);
+
+// Without groups the sidebar falls back to one flat list, so a failure stays silent
+export const loadCalendarGroups = createAsyncThunk<CalendarGroupInfo[], void, ThunkApi>(
+  "calendar/loadCalendarGroups",
+  async (_arg, { rejectWithValue }) => {
+    try {
+      const groups = await api.getCalendarGroups();
+      return await Promise.all(groups.map(async g => ({ id: g.id!, name: g.name || "", calendarIds: await api.getCalendarGroupCalendarIds(g.id!) })));
+    } catch (err) {
+      return rejectWithValue(errorMessage(err));
+    }
+  },
+);
+
+export const createCalendarGroup = createAsyncThunk<CalendarGroupInfo, string, ThunkApi>(
+  "calendar/createCalendarGroup",
+  async (name, { dispatch, rejectWithValue }) => {
+    try {
+      const group = await api.createCalendarGroup(name);
+      return { id: group.id!, name: group.name || name, calendarIds: [] };
+    } catch (err) {
+      dispatch(pushAlertStack({ message: errorMessage(err), severity: "error" }));
+      return rejectWithValue(errorMessage(err));
+    }
+  },
+);
+
+export const renameCalendarGroup = createAsyncThunk<{ id: string; name: string }, { id: string; name: string }, ThunkApi>(
+  "calendar/renameCalendarGroup",
+  async ({ id, name }, { dispatch, rejectWithValue }) => {
+    try {
+      const group = await api.patchCalendarGroup(id, name);
+      return { id, name: group.name || name };
+    } catch (err) {
+      dispatch(pushAlertStack({ message: errorMessage(err), severity: "error" }));
+      return rejectWithValue(errorMessage(err));
+    }
+  },
+);
+
+export const deleteCalendarGroup = createAsyncThunk<string, string, ThunkApi>(
+  "calendar/deleteCalendarGroup",
+  async (id, { dispatch, rejectWithValue }) => {
+    try {
+      await api.deleteCalendarGroup(id);
+      return id;
     } catch (err) {
       dispatch(pushAlertStack({ message: errorMessage(err), severity: "error" }));
       return rejectWithValue(errorMessage(err));
@@ -297,6 +377,7 @@ export const loadEventAttachments = createAsyncThunk<{ id: string; attachments: 
 
 const initialState: CalendarState = {
   calendars: [],
+  groups: [],
   calendarsLoaded: false,
   calendarsLoading: false,
   visibleCalendarIds: loadVisibleCalendars() || [],
@@ -418,9 +499,22 @@ const calendarSlice = createSlice({
       .addCase(createCalendar.fulfilled, (state, action) => {
         state.calendars.push(action.payload);
         if (action.payload.id) {
+          state.groups.find(g => g.id === action.meta.arg.groupId)?.calendarIds.push(action.payload.id);
           state.visibleCalendarIds.push(action.payload.id);
           saveVisibleCalendars(state.visibleCalendarIds);
         }
+      })
+      .addCase(loadCalendarGroups.fulfilled, (state, action) => {
+        state.groups = action.payload;
+      })
+      .addCase(createCalendarGroup.fulfilled, (state, action) => {
+        state.groups.push(action.payload);
+      })
+      .addCase(renameCalendarGroup.fulfilled, (state, action) => {
+        state.groups = state.groups.map(g => g.id === action.payload.id ? { ...g, name: action.payload.name } : g);
+      })
+      .addCase(deleteCalendarGroup.fulfilled, (state, action) => {
+        state.groups = state.groups.filter(g => g.id !== action.payload);
       })
       .addCase(updateCalendar.fulfilled, (state, action) => {
         state.calendars = state.calendars.map(c => c.id === action.payload.id ? { ...c, ...action.payload } : c);
@@ -435,6 +529,7 @@ const calendarSlice = createSlice({
       })
       .addCase(deleteCalendar.fulfilled, (state, action) => {
         state.calendars = state.calendars.filter(c => c.id !== action.payload);
+        state.groups = state.groups.map(g => ({ ...g, calendarIds: g.calendarIds.filter(id => id !== action.payload) }));
         state.visibleCalendarIds = state.visibleCalendarIds.filter(id => id !== action.payload);
         delete state.events[action.payload];
         delete state.calendarErrors[action.payload];
@@ -509,7 +604,7 @@ export function toCalendarEvents(calendars: Calendar[], events: Record<string, E
   const result: CalendarEvent[] = [];
   visible.forEach(calendarId => {
     const calendar = calendars.find(c => c.id === calendarId);
-    const color = calendarColor(calendar, fallbackColor);
+    const color = calendarColor(calendar, fallbackColor, calendars);
     const readOnly = isSharedCalendarId(calendarId) || calendar?.canEdit === false;
     (events[calendarId] || []).forEach(event => {
       const { start, end } = graphEventRange(event);

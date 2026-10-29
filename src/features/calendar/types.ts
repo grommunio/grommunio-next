@@ -14,8 +14,12 @@ export type CalendarEvent = Event & {
   readOnly?: boolean;
 };
 
+export type CalendarGroupInfo = { id: string; name: string; calendarIds: string[] };
+
 export type CalendarState = {
   calendars: Calendar[];
+  // Empty until loaded; the sidebar then shows one flat list
+  groups: CalendarGroupInfo[];
   calendarsLoaded: boolean;
   calendarsLoading: boolean;
   visibleCalendarIds: string[];
@@ -45,4 +49,8 @@ export type CalendarPrefs = {
   sidebarVisible: boolean;
   defaultReminder: number;
   defaultDuration: number;
+  // Days the day view shows side by side
+  dayCount: number;
+  // One column per calendar in the time grid
+  splitView: boolean;
 };
