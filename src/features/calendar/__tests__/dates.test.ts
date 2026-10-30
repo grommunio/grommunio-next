@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { dateToGraphDate, dayjs, formatDuration, formatEventRange, graphAllDayToDate, graphDateToDate, graphEventRange, ianaTimeZone, roundToStep, workWeekRange } from "../dates";
+import { AGENDA_DAYS, applyWeekStart, formatDayRange, viewRange, weekNumber, dateToGraphDate, dayjs, formatDuration, formatEventRange, graphAllDayToDate, graphDateToDate, graphEventRange, ianaTimeZone, roundToStep, workWeekRange } from "../dates";
 
 describe("graphDateToDate", () => {
   it("interprets wall clock times without zone as local time", () => {
@@ -115,5 +115,65 @@ describe("formatEventRange with a time format", () => {
     const start = new Date("2024-09-11T14:05:00");
     expect(formatEventRange(start, new Date("2024-09-11T15:00:00"), false, "HH:mm")).toContain("14:05 – 15:00");
     expect(formatEventRange(start, new Date("2024-09-12T15:00:00"), false, "h:mm A")).toContain("2:05 PM");
+  });
+});
+
+describe("weekNumber", () => {
+  it("counts from the week with 1 January unless weeks start on Monday", () => {
+    // 1 January 2027 is a Friday
+    expect(weekNumber(new Date(2027, 0, 4), 1)).toBe(1);
+    expect(weekNumber(new Date(2027, 0, 1), 1)).toBe(53);
+    expect(weekNumber(new Date(2027, 0, 1), 0)).toBe(1);
+    expect(weekNumber(new Date(2026, 11, 27), 0)).toBe(1);
+    expect(weekNumber(new Date(2026, 11, 26), 0)).toBe(52);
+    expect(weekNumber(new Date(2027, 0, 3), 0)).toBe(2);
+    expect(weekNumber(new Date(2027, 0, 1), 6)).toBe(1);
+    expect(weekNumber(new Date(2027, 0, 2), 6)).toBe(2);
+  });
+
+  it("matches the week numbers dayjs gives the mini calendar", () => {
+    [1, 0, 6].forEach(weekStart => {
+      applyWeekStart(weekStart);
+      for (let day = dayjs(new Date(2024, 11, 15)); day.year() < 2029; day = day.add(1, "day")) {
+        if (weekNumber(day, weekStart) !== day.week()) throw new Error(`${day.format("YYYY-MM-DD")} with week start ${weekStart}`);
+      }
+    });
+    applyWeekStart(0);
+  });
+});
+
+describe("formatDayRange", () => {
+  it("collapses and orders the parts per language", () => {
+    expect(formatDayRange(new Date(2026, 11, 7), new Date(2026, 11, 13), "de")).toMatch(/^7\.\s*–\s*13\. Dezember 2026$/);
+    expect(formatDayRange(new Date(2026, 10, 30), new Date(2026, 11, 6), "de")).toMatch(/^30\. November\s*–\s*6\. Dezember 2026$/);
+    expect(formatDayRange(new Date(2026, 10, 30), new Date(2026, 11, 6), "en-US")).toMatch(/^November 30\s*–\s*December 6, 2026$/);
+  });
+
+  it("falls back to the browser language for an unknown tag", () => {
+    expect(formatDayRange(new Date(2026, 11, 7), new Date(2026, 11, 13), "not_a_tag")).toContain("2026");
+  });
+});
+
+describe("viewRange", () => {
+  const days = (range: { start: Date; end: Date }) => Math.round(dayjs(range.end).diff(range.start, "day", true));
+
+  it("covers exactly the days the agenda steps by", () => {
+    const first = viewRange("agenda", new Date(2026, 1, 1), 1);
+    const next = viewRange("agenda", dayjs(first.start).add(AGENDA_DAYS, "day").toDate(), 1);
+    expect(days(first)).toBe(AGENDA_DAYS);
+    expect(dayjs(next.start).diff(first.end, "millisecond")).toBe(1);
+  });
+
+  it("spans the configured number of days in the day view", () => {
+    expect(days(viewRange("day", new Date(2026, 5, 10, 15), 1))).toBe(1);
+    const three = viewRange("day", new Date(2026, 5, 10, 15), 1, 3);
+    expect(dayjs(three.start).format("YYYY-MM-DD HH:mm")).toBe("2026-06-10 00:00");
+    expect(dayjs(three.end).format("YYYY-MM-DD")).toBe("2026-06-12");
+  });
+
+  it("starts weeks and the month grid on the configured day", () => {
+    expect(dayjs(viewRange("week", new Date(2026, 5, 10), 0).start).format("YYYY-MM-DD")).toBe("2026-06-07");
+    expect(dayjs(viewRange("month", new Date(2026, 5, 10), 1).start).format("YYYY-MM-DD")).toBe("2026-06-01");
+    expect(days(viewRange("month", new Date(2026, 5, 10), 1))).toBe(42);
   });
 });

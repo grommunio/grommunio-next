@@ -3,14 +3,14 @@
 
 import { Box, Button, ButtonGroup, Chip, Divider, IconButton, Link, ListItemIcon, ListItemText, Menu, MenuItem, Popover, TextField, Tooltip, Typography } from "@mui/material";
 import { ArrowDropDown, Check, CheckBox, CheckBoxOutlineBlank, Close, DeleteOutline, Edit, EventAvailable, EventBusy, HelpOutline, LocationOnOutlined, LockOutlined, MoreHoriz, PendingOutlined, PeopleAltOutlined, Repeat, Schedule, Videocam } from "@mui/icons-material";
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useTypeDispatch, useTypeSelector } from "../../../store";
 import { deleteEvent, DeleteMode, loadEventDetails, refreshEvents, respondToEvent } from "../calendarSlice";
 import { deleteModeFor, safeHttpUrl, timePattern } from "../eventUtils";
 import { isSharedCalendarId } from "../prefs";
 import { EventReponseType } from "../../../types/calendar";
-import { formatEventRange } from "../dates";
+import { formatEventRange, graphEventRange } from "../dates";
 import type { CalendarEvent } from "../types";
 import { presetColor } from "../../mail/categories";
 import ConfirmDialog from "../../../components/common/ConfirmDialog";
@@ -41,7 +41,11 @@ const EventPopover = ({ event: snapshot, anchorPosition, onClose, onEdit }: Even
   const dispatch = useTypeDispatch();
   // The prop is a snapshot from the click; the store has later changes
   const stored = useTypeSelector(state => state.calendar.events[snapshot.calendarId]?.find(e => e.id === snapshot.id));
-  const event: CalendarEvent = stored ? { ...snapshot, ...stored } : snapshot;
+  const event = useMemo<CalendarEvent>(() => {
+    if (!stored) return snapshot;
+    const { start, end } = graphEventRange(stored);
+    return { ...snapshot, ...stored, start_: start, end_: end };
+  }, [snapshot, stored]);
   const calendar = useTypeSelector(state => state.calendar.calendars.find(c => c.id === event.calendarId));
   const categories = useTypeSelector(state => state.mail.categories);
   const timeFormat = timePattern(useTypeSelector(state => state.settings.mailboxSettings.timeFormat));
@@ -102,10 +106,12 @@ const EventPopover = ({ event: snapshot, anchorPosition, onClose, onEdit }: Even
     const series = respondToSeries && Boolean(event.seriesMasterId);
     const result = await dispatch(respondToEvent({ id: series ? event.seriesMasterId! : event.id!, response: type, comment: comment.trim() || undefined, sendResponse }));
     if (!respondToEvent.fulfilled.match(result)) return;
+    // The server takes declined meetings off the calendar
+    if (type === EventReponseType.decline) return onClose();
     setComment("");
     setShowComment(false);
-    // Declines refresh on their own; series responses change every occurrence
-    if (series && type !== EventReponseType.decline) dispatch(refreshEvents());
+    // Series responses change every occurrence
+    if (series) dispatch(refreshEvents());
   };
 
   return (

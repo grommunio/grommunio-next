@@ -105,7 +105,12 @@
 .gn-calendar .rbc-overlay-header { border-bottom-color: var(--gn-divider); font-weight: 500; }
 .gn-calendar .rbc-slot-selection { background-color: var(--gn-selection); color: var(--gn-text); border-radius: 4px; font-size: 11px; padding: 2px 4px; }
 .gn-calendar .rbc-day-slot .rbc-events-container { margin-right: 6px; }
-.gn-calendar .rbc-allday-cell .rbc-row-content { min-height: 24px; }
+/* Room for two all-day events, so the grid stays put when they arrive */
+.gn-calendar .rbc-allday-cell .rbc-row-content { min-height: 46px; }
+/* rbc hides the header of a single day, which leaves the column without weekday and date */
+.gn-calendar .rbc-time-header-cell-single-day { display: flex; }
+.gn-calendar .rbc-time-header-cell-single-day .rbc-header { text-align: left; padding-left: 8px; }
+.gn-resource { display: inline-flex; align-items: center; gap: 6px; max-width: 100%; }
 .gn-calendar .rbc-agenda-view table.rbc-agenda-table { border-radius: 8px; overflow: hidden; }
 .gn-calendar .rbc-agenda-date-cell,
 .gn-calendar .rbc-agenda-time-cell { white-space: nowrap; color: var(--gn-text-secondary); }

@@ -2,14 +2,14 @@
 // SPDX-FileCopyrightText: 2024 grommunio GmbH
 
 import { Alert, Box, Button, ButtonGroup, CircularProgress, Drawer, IconButton, Menu, MenuItem, ToggleButton, ToggleButtonGroup, Tooltip, Typography, useMediaQuery } from "@mui/material";
-import { Add, ChevronLeft, ChevronRight, KeyboardArrowDown, MenuOpen, Print, Today } from "@mui/icons-material";
+import { Add, ChevronLeft, ChevronRight, KeyboardArrowDown, MenuOpen, Print, Today, ViewColumnOutlined } from "@mui/icons-material";
 import { useTheme } from "@mui/material/styles";
-import { Calendar as BigCalendar, EventProps, SlotInfo, View, Views } from "react-big-calendar";
+import { Calendar as BigCalendar, EventProps, ResourceHeaderProps, SlotInfo, View, Views } from "react-big-calendar";
 import withDragAndDrop, { EventInteractionArgs } from "react-big-calendar/lib/addons/dragAndDrop";
 import "react-big-calendar/lib/css/react-big-calendar.css";
 import "react-big-calendar/lib/addons/dragAndDrop/styles.css";
 import "./calendar.css";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useLocation, useNavigate, useParams } from "react-router-dom";
 import type { Recipient } from "microsoft-graph";
@@ -21,16 +21,20 @@ import EventPopover from "./EventPopover";
 import EventActionsMenu from "./EventActionsMenu";
 import SearchResults from "./SearchResults";
 import EventEditor, { EventEditorTarget } from "./EventEditor";
-import { makeWorkWeekView } from "./WorkWeekView";
-import { eventMoved, loadCalendars, loadEvents, makeSelectCalendarEvents, selectCalendarLoadFailed, selectCalendarLoading, setView, updateCalendarPrefs, updateEvent } from "../calendarSlice";
-import { applyWeekStart, dateToGraphDate, dayjs, roundToStep, setDayjsLocale, weekNumber, workWeekRange } from "../dates";
+import { makeDaysView, makeWorkWeekView } from "./WorkWeekView";
+import { calendarColor, eventMoved, loadCalendarGroups, loadCalendars, loadEvents, makeSelectCalendarEvents, selectCalendarLoadFailed, selectCalendarLoading, setView, updateCalendarPrefs, updateEvent } from "../calendarSlice";
+import { AGENDA_DAYS, applyWeekStart, dateToGraphDate, dayjs, formatDayRange, roundToStep, setDayjsLocale, viewRange, weekNumber, workWeekRange } from "../dates";
+import { isSharedCalendarId } from "../prefs";
 import { createLocalizer } from "../localizer";
 import { isAllDaySelection, isWorkingTime, timePattern, workingTime } from "../eventUtils";
 import { loadCategories } from "../../mail/mailSlice";
 import type { CalendarEvent, CalendarViewName } from "../types";
 import { pushAlertStack } from "../../../features/alerts/alertsSlice";
 
-const DnDCalendar = withDragAndDrop<CalendarEvent, object>(BigCalendar as any);
+// Split view: one column per visible calendar
+type CalendarResource = { id: string; title: string; color: string };
+
+const DnDCalendar = withDragAndDrop<CalendarEvent, CalendarResource>(BigCalendar as any);
 
 const VIEWS: Array<{ value: CalendarViewName; label: string; rbc: View }> = [
   { value: "day", label: "Day", rbc: Views.DAY },
@@ -56,37 +60,20 @@ const AgendaEvent = ({ event, title }: EventProps<CalendarEvent>) => (
   </span>
 );
 
-function rangeFor(view: CalendarViewName, date: Date, weekStartsOn: number): { start: Date; end: Date } {
-  const d = dayjs(date);
-  switch (view) {
-  case "day": return { start: d.startOf("day").toDate(), end: d.endOf("day").toDate() };
-  case "month": {
-    const start = d.startOf("month");
-    const offset = (start.day() - weekStartsOn + 7) % 7;
-    const gridStart = start.subtract(offset, "day");
-    return { start: gridStart.toDate(), end: gridStart.add(42, "day").toDate() };
-  }
-  case "agenda": return { start: d.startOf("day").toDate(), end: d.add(30, "day").endOf("day").toDate() };
-  default: {
-    const offset = (d.day() - weekStartsOn + 7) % 7;
-    const start = d.startOf("day").subtract(offset, "day");
-    return { start: start.toDate(), end: start.add(7, "day").toDate() };
-  }
-  }
-}
+const ResourceLabel = ({ label, resource }: ResourceHeaderProps<CalendarResource>) => (
+  <span className="gn-resource">
+    <span className="gn-agenda-dot" style={{ backgroundColor: resource.color }} />
+    <span>{label}</span>
+  </span>
+);
 
-function titleFor(view: CalendarViewName, date: Date, weekStartsOn: number, workDays: number[]): string {
-  const d = dayjs(date);
-  if (view === "day") return d.format("dddd, LL");
-  if (view === "month") return d.format("MMMM YYYY");
-  if (view === "agenda") return `${d.format("LL")} – ${d.add(30, "day").format("LL")}`;
-  const { start, end } = rangeFor(view, date, weekStartsOn);
-  const shown = view === "work_week" ? workWeekRange(date, weekStartsOn, workDays) : [start, dayjs(end).subtract(1, "day").toDate()];
+function titleFor(view: CalendarViewName, date: Date, weekStartsOn: number, workDays: number[], dayCount: number, language: string): string {
+  if (view === "month") return dayjs(date).format("MMMM YYYY");
+  const { start, end } = viewRange(view, date, weekStartsOn, dayCount);
+  const shown = view === "work_week" ? workWeekRange(date, weekStartsOn, workDays) : [start, dayjs(end).subtract(1, "minute").toDate()];
   const s = dayjs(shown[0]);
   const e = dayjs(shown[shown.length - 1]);
-  if (s.isSame(e, "day")) return s.format("dddd, LL");
-  if (s.isSame(e, "month")) return `${s.format("D")} – ${e.format("D MMMM YYYY")}`;
-  return `${s.format("D MMM")} – ${e.format("D MMM YYYY")}`;
+  return s.isSame(e, "day") ? s.format("dddd, LL") : formatDayRange(s, e, language);
 }
 
 const CalendarView = () => {
@@ -108,10 +95,14 @@ const CalendarView = () => {
   const events = useTypeSelector(selectEvents);
   // null until the dayjs locale is loaded, so the grid never renders with English formats first
   const [localeReady, setLocaleReady] = useState<string | null>(null);
-  const [popover, setPopover] = useState<{ event: CalendarEvent; position: { top: number; left: number } } | null>(null);
+  // inGrid: the event was on screen when it was opened, so it closes once it disappears
+  const [popover, setPopover] = useState<{ event: CalendarEvent; position: { top: number; left: number }; inGrid: boolean } | null>(null);
   const [editor, setEditor] = useState<EventEditorTarget | null>(null);
   const [contextMenu, setContextMenu] = useState<{ event: CalendarEvent; position: { top: number; left: number } } | null>(null);
   const [viewMenu, setViewMenu] = useState<HTMLElement | null>(null);
+  const [daysMenu, setDaysMenu] = useState<HTMLElement | null>(null);
+  const gridRef = useRef<HTMLDivElement>(null);
+  const gridScroll = useRef<number | null>(null);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [search, setSearch] = useState("");
 
@@ -122,6 +113,11 @@ const CalendarView = () => {
     const parsed = params.date ? dayjs(params.date) : null;
     return parsed && parsed.isValid() ? parsed.toDate() : new Date();
   }, [params.date]);
+  const maxDayCount = isMobile ? 3 : 7;
+  const dayCount = Math.min(Math.max(prefs.dayCount || 1, 1), maxDayCount);
+  const timeGrid = view === "day" || view === "week" || view === "work_week";
+  const canSplit = timeGrid && !isMobile && visibleCalendarIds.length > 1;
+  const split = canSplit && prefs.splitView;
 
   // Rebuild when App changes the dayjs locale
   useEffect(() => {
@@ -139,11 +135,16 @@ const CalendarView = () => {
   const workDays = working.days;
   const workDaysKey = workDays.join(",");
   const views = useMemo(() => ({
-    day: true, work_week: makeWorkWeekView(workDays, prefs.weekStartsOn), week: true, month: true, agenda: true,
-  }), [workDaysKey, prefs.weekStartsOn]);
+    day: dayCount > 1 ? makeDaysView(dayCount) : true, work_week: makeWorkWeekView(workDays, prefs.weekStartsOn), week: true, month: true, agenda: true,
+  }), [workDaysKey, prefs.weekStartsOn, dayCount]);
+
+  const resources = useMemo<CalendarResource[] | undefined>(() => split
+    ? calendars.filter(c => visibleCalendarIds.includes(c.id!)).map(c => ({ id: c.id!, title: c.name || "", color: calendarColor(c, theme.palette.primary.main, calendars) }))
+    : undefined, [split, calendars, visibleCalendarIds.join(","), theme.palette.primary.main]);
 
   useEffect(() => {
     dispatch(loadCalendars());
+    dispatch(loadCalendarGroups());
     dispatch(loadCategories());
   }, []);
 
@@ -165,7 +166,7 @@ const CalendarView = () => {
     }
   }, [params.view, params.date, view]);
 
-  const range = useMemo(() => rangeFor(view, date, prefs.weekStartsOn), [view, date, prefs.weekStartsOn]);
+  const range = useMemo(() => viewRange(view, date, prefs.weekStartsOn, dayCount), [view, date, prefs.weekStartsOn, dayCount]);
 
   useEffect(() => {
     if (!calendarsLoaded || visibleCalendarIds.length === 0) return;
@@ -183,7 +184,6 @@ const CalendarView = () => {
 
   // First and last day on screen, for the mini calendar
   const shown = useMemo(() => {
-    if (view === "day") return { start: date, end: date };
     if (view === "month") return { start: dayjs(date).startOf("month").toDate(), end: dayjs(date).endOf("month").toDate() };
     if (view === "work_week") {
       const days = workWeekRange(date, prefs.weekStartsOn, workDays);
@@ -201,9 +201,11 @@ const CalendarView = () => {
     else dispatch(loadEvents({ start: range.start.toISOString(), end: range.end.toISOString() }));
   };
 
+  // Steps by what is on screen, so nothing is skipped or shown twice
   const navigateBy = (delta: number) => {
-    const unit = view === "month" ? "month" : view === "day" ? "day" : view === "agenda" ? "month" : "week";
-    go(view, dayjs(date).add(delta, unit).toDate());
+    if (view === "month") return go(view, dayjs(date).add(delta, "month").toDate());
+    const days = view === "day" ? dayCount : view === "agenda" ? AGENDA_DAYS : 7;
+    go(view, dayjs(date).add(delta * days, "day").toDate());
   };
 
   const leaveSearch = (target: Date) => {
@@ -214,9 +216,12 @@ const CalendarView = () => {
 
   const handleSelectSlot = (slot: SlotInfo) => {
     setPopover(null);
+    // In the split view the column decides the calendar
+    const column = calendars.find(c => c.id === slot.resourceId);
+    const calendarId = column && !isSharedCalendarId(column.id) && column.canEdit !== false ? column.id : undefined;
     // All-day row or multi-day month selection, end is exclusive
     if (isAllDaySelection(view, slot)) {
-      setEditor({ mode: "create", start: slot.start, end: slot.end, allDay: true });
+      setEditor({ mode: "create", start: slot.start, end: slot.end, allDay: true, calendarId });
       return;
     }
     if (view === "month") {
@@ -225,13 +230,33 @@ const CalendarView = () => {
       setEditor({ mode: "create", start: start.toDate(), end: start.add(prefs.defaultDuration, "minute").toDate() });
       return;
     }
-    setEditor({ mode: "create", start: slot.start, end: slot.end });
+    // A click covers a single slot, only a dragged range sets the length
+    const end = slot.action === "select" ? slot.end : dayjs(slot.start).add(prefs.defaultDuration, "minute").toDate();
+    setEditor({ mode: "create", start: slot.start, end, calendarId });
   };
 
   const openPopover = (event: CalendarEvent, anchor: HTMLElement) => {
     const rect = anchor.getBoundingClientRect();
-    setPopover({ event, position: { top: rect.bottom + 4, left: Math.max(Math.min(rect.left, window.innerWidth - 380), 0) } });
+    setPopover({ event, position: { top: rect.bottom + 4, left: Math.max(Math.min(rect.left, window.innerWidth - 380), 0) }, inGrid: events.some(x => x.id === event.id) });
   };
+
+  // The store has later changes than the copy from the click
+  const popoverEvent = popover ? events.find(x => x.id === popover.event.id && x.calendarId === popover.event.calendarId) : undefined;
+
+  useEffect(() => {
+    if (popover?.inGrid && !popoverEvent) setPopover(null);
+  }, [popover, popoverEvent]);
+
+  // Each time grid view is its own component and would start at the working hours again
+  const rememberScroll = (e: React.UIEvent<HTMLElement>) => {
+    const target = e.target as HTMLElement;
+    if (target.classList?.contains("rbc-time-content")) gridScroll.current = target.scrollTop;
+  };
+
+  useLayoutEffect(() => {
+    const content = gridRef.current?.querySelector(".rbc-time-content");
+    if (content && gridScroll.current !== null) content.scrollTop = gridScroll.current;
+  }, [view, dayCount, split, localeReady, search]);
 
   const handleSelectEvent = (event: CalendarEvent, e: React.SyntheticEvent) => openPopover(event, e.currentTarget as HTMLElement);
 
@@ -245,9 +270,14 @@ const CalendarView = () => {
     setContextMenu({ event, position: { top: e.clientY, left: e.clientX } });
   };
 
-  const moveOrResize = useCallback(async ({ event, start, end, isAllDay }: EventInteractionArgs<CalendarEvent>) => {
+  const moveOrResize = useCallback(async ({ event, start, end, isAllDay, resourceId }: EventInteractionArgs<CalendarEvent>) => {
     if (event.isOrganizer === false) {
       dispatch(pushAlertStack({ message: t("Only the organizer can move this event"), severity: "warning" }));
+      return;
+    }
+    // Graph cannot move an event between calendars
+    if (split && resourceId && resourceId !== event.calendarId) {
+      dispatch(pushAlertStack({ message: t("Events cannot be moved to another calendar"), severity: "warning" }));
       return;
     }
     // isAllDay is only set for the all-day row, undefined means a timed drop
@@ -263,7 +293,7 @@ const CalendarView = () => {
     if (updateEvent.rejected.match(result)) {
       dispatch(loadEvents({ start: range.start.toISOString(), end: range.end.toISOString() }));
     }
-  }, [range, dispatch, view, prefs.defaultDuration, t]);
+  }, [range, dispatch, view, prefs.defaultDuration, t, split]);
 
   const eventPropGetter = useCallback((event: CalendarEvent) => {
     const classes: string[] = [];
@@ -312,15 +342,18 @@ const CalendarView = () => {
   const components = useMemo(() => ({
     event: EventLabel,
     agenda: { event: AgendaEvent },
+    resourceHeader: ResourceLabel,
     // Week number in the first cell of each month row
     ...(prefs.showWeekNumbers ? {
       month: {
-        dateHeader: ({ date: d, label }: { date: Date; label: string }) => (
+        dateHeader: ({ date: d, label, drilldownView, onDrillDown }: { date: Date; label: string; drilldownView?: string | null; onDrillDown: (e: React.MouseEvent) => void }) => (
           <Box component="span" sx={{ display: "flex", justifyContent: "space-between", gap: 0.5 }}>
             {dayjs(d).day() === prefs.weekStartsOn
               ? <Box component="span" sx={{ color: "text.secondary", fontSize: 10 }} aria-label={t("Week {{n}}", { n: weekNumber(d, prefs.weekStartsOn) })}>{weekNumber(d, prefs.weekStartsOn)}</Box>
               : <span />}
-            <span>{label}</span>
+            {drilldownView
+              ? <button type="button" className="rbc-button-link" onClick={onDrillDown}>{label}</button>
+              : <span>{label}</span>}
           </Box>
         ),
       },
@@ -333,20 +366,22 @@ const CalendarView = () => {
     eventTimeRangeStartFormat: ({ start }: { start: Date }) => `${dayjs(start).format(timeFormat)} –`,
     eventTimeRangeEndFormat: ({ end }: { end: Date }) => `– ${dayjs(end).format(timeFormat)}`,
     selectRangeFormat: ({ start, end }: { start: Date; end: Date }) => `${dayjs(start).format(timeFormat)} – ${dayjs(end).format(timeFormat)}`,
-    dayFormat: (d: Date) => dayjs(d).format("ddd D"),
+    // A single day has the room for the full weekday
+    dayFormat: (d: Date) => dayjs(d).format(view === "day" && dayCount === 1 ? "dddd D" : "ddd D"),
     dayHeaderFormat: (d: Date) => dayjs(d).format("dddd, LL"),
     agendaDateFormat: (d: Date) => dayjs(d).format("ddd, LL"),
     agendaTimeFormat: (d: Date) => dayjs(d).format(timeFormat),
     agendaTimeRangeFormat: ({ start, end }: { start: Date; end: Date }) => `${dayjs(start).format(timeFormat)} – ${dayjs(end).format(timeFormat)}`,
     dayRangeHeaderFormat: ({ start, end }: { start: Date; end: Date }) => `${dayjs(start).format("LL")} – ${dayjs(end).format("LL")}`,
-  }), [timeFormat]);
+  }), [timeFormat, view, dayCount]);
 
   const sidebar = (
     <CalendarSidebar date={date} onDateChange={d => { go(view, d); setDrawerOpen(false); }} shown={shown} />
   );
 
   const currentView = VIEWS.find(v => v.value === view)!;
-  const title = localeReady ? titleFor(view, date, prefs.weekStartsOn, workDays) : "";
+  const title = localeReady ? titleFor(view, date, prefs.weekStartsOn, workDays, dayCount, i18n.language) : "";
+  const dayCountLabel = (count: number) => count === 1 ? t("1 day") : t("{{count}} days", { count });
   const messages = useMemo(() => ({
     today: t("Today"), previous: t("Back"), next: t("Next"), month: t("Month"), week: t("Week"), work_week: t("Work week"), day: t("Day"), agenda: t("Agenda"),
     date: t("Date"), time: t("Time"), event: t("Event"), allDay: t("All day"), noEventsInRange: t("There are no events in this range."),
@@ -378,6 +413,21 @@ const CalendarView = () => {
         <Tooltip title={t("Print")}>
           <IconButton size="small" onClick={() => window.print()} aria-label={t("Print")}><Print fontSize="small" /></IconButton>
         </Tooltip>
+        {canSplit && (
+          <Tooltip title={t("Split view")}>
+            <IconButton size="small" color={split ? "primary" : "default"} onClick={() => dispatch(updateCalendarPrefs({ splitView: !prefs.splitView }))} aria-label={t("Split view")} aria-pressed={split}><ViewColumnOutlined fontSize="small" /></IconButton>
+          </Tooltip>
+        )}
+        {view === "day" && (
+          <>
+            <Button size="small" color="inherit" endIcon={<KeyboardArrowDown />} onClick={e => setDaysMenu(e.currentTarget)} aria-label={t("Number of days")} aria-haspopup="menu" sx={{ whiteSpace: "nowrap" }}>{dayCountLabel(dayCount)}</Button>
+            <Menu anchorEl={daysMenu} open={Boolean(daysMenu)} onClose={() => setDaysMenu(null)}>
+              {Array.from({ length: maxDayCount }, (_, i) => i + 1).map(count => (
+                <MenuItem key={count} selected={count === dayCount} onClick={() => { dispatch(updateCalendarPrefs({ dayCount: count })); setDaysMenu(null); }}>{dayCountLabel(count)}</MenuItem>
+              ))}
+            </Menu>
+          </>
+        )}
         {isMobile ? (
           <>
             <Button size="small" color="inherit" endIcon={<KeyboardArrowDown />} onClick={e => setViewMenu(e.currentTarget)}>{t(currentView.label)}</Button>
@@ -400,7 +450,7 @@ const CalendarView = () => {
         <Drawer className="gn-no-print" open={isMobile && drawerOpen} onClose={() => setDrawerOpen(false)} PaperProps={{ sx: { width: 280, maxWidth: "90vw" } }}>
           {sidebar}
         </Drawer>
-        <Box className="gn-calendar" sx={{ flex: 1, minWidth: 0, p: 1.5, bgcolor: "background.default" }} style={cssVars} onContextMenu={handleContextMenu}>
+        <Box ref={gridRef} className="gn-calendar" sx={{ flex: 1, minWidth: 0, p: 1.5, bgcolor: "background.default" }} style={cssVars} onContextMenu={handleContextMenu} onScrollCapture={rememberScroll}>
           <Typography className="gn-print-only" variant="h6" sx={{ mb: 1 }}>{title}</Typography>
           {loadFailed && (
             <Alert className="gn-no-print" severity="error" sx={{ mb: 1 }} action={<Button color="inherit" size="small" onClick={reload}>{t("Retry")}</Button>}>
@@ -432,7 +482,11 @@ const CalendarView = () => {
             timeslots={60 / prefs.timeStep}
             scrollToTime={scrollToTime}
             showMultiDayTimes
-            length={30}
+            length={AGENDA_DAYS - 1}
+            resources={resources}
+            resourceIdAccessor="id"
+            resourceTitleAccessor="title"
+            resourceAccessor="calendarId"
             onSelectSlot={handleSelectSlot}
             onSelectEvent={handleSelectEvent}
             onDoubleClickEvent={event => !event.readOnly && !event.isCancelled && setEditor({ mode: "edit", event, scope: "occurrence" })}
@@ -450,10 +504,10 @@ const CalendarView = () => {
       </Box>
       {popover && (
         <EventPopover
-          event={popover.event}
+          event={popoverEvent || popover.event}
           anchorPosition={popover.position}
           onClose={() => setPopover(null)}
-          onEdit={scope => { setEditor({ mode: "edit", event: popover.event, scope }); setPopover(null); }}
+          onEdit={scope => { setEditor({ mode: "edit", event: popoverEvent || popover.event, scope }); setPopover(null); }}
         />
       )}
       {contextMenu && (

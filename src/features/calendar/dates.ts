@@ -7,7 +7,6 @@ import timezone from "dayjs/plugin/timezone";
 import localizedFormat from "dayjs/plugin/localizedFormat";
 import isBetween from "dayjs/plugin/isBetween";
 import weekOfYear from "dayjs/plugin/weekOfYear";
-import isoWeek from "dayjs/plugin/isoWeek";
 import localeData from "dayjs/plugin/localeData";
 import minMax from "dayjs/plugin/minMax";
 import duration from "dayjs/plugin/duration";
@@ -19,7 +18,6 @@ dayjs.extend(timezone);
 dayjs.extend(localizedFormat);
 dayjs.extend(isBetween);
 dayjs.extend(weekOfYear);
-dayjs.extend(isoWeek);
 dayjs.extend(localeData);
 dayjs.extend(minMax);
 dayjs.extend(duration);
@@ -221,8 +219,12 @@ export async function setDayjsLocale(language: string): Promise<string> {
   return key;
 }
 
+// Week 1 holds 4 January when weeks start on Monday (ISO), 1 January otherwise
+const yearStartFor = (weekStart: number) => weekStart === 1 ? 4 : 1;
+
+// yearStart keeps dayjs().week(), which the mini calendar uses, in line with weekNumber()
 export function applyWeekStart(weekStart: number): void {
-  dayjs.updateLocale(dayjs.locale(), { weekStart });
+  dayjs.updateLocale(dayjs.locale(), { weekStart, yearStart: yearStartFor(weekStart) });
 }
 
 // Graph returns wall clock times without offset, in the zone from Prefer: outlook.timezone
@@ -289,10 +291,27 @@ export function formatDuration(start: Date, end: Date): string {
   return `${days} d`;
 }
 
-// ISO weeks when the week starts on Monday, locale weeks otherwise
+// ISO weeks when the week starts on Monday, otherwise the week with 1 January is week 1
 export function weekNumber(date: Date | Dayjs, weekStartsOn: number): number {
-  const d = dayjs(date);
-  return weekStartsOn === 1 ? d.isoWeek() : d.week();
+  const startOfWeek = (d: Dayjs) => d.startOf("day").subtract((d.day() - weekStartsOn + 7) % 7, "day");
+  const firstWeek = (year: number) => startOfWeek(dayjs(new Date(year, 0, yearStartFor(weekStartsOn))));
+  const week = startOfWeek(dayjs(date));
+  // The last days of December can already belong to week 1 of the next year
+  const next = firstWeek(week.year() + 1);
+  const first = week.isBefore(next) ? firstWeek(week.year()) : next;
+  return Math.round(week.diff(first, "day", true) / 7) + 1;
+}
+
+// "7 – 13 December 2026", collapsed and ordered the way the language expects it
+export function formatDayRange(start: Date | Dayjs, end: Date | Dayjs, language?: string): string {
+  const options = { day: "numeric", month: "long", year: "numeric" } as const;
+  let format: Intl.DateTimeFormat;
+  try {
+    format = new Intl.DateTimeFormat(language, options);
+  } catch {
+    format = new Intl.DateTimeFormat(undefined, options);
+  }
+  return format.formatRange(dayjs(start).toDate(), dayjs(end).toDate());
 }
 
 // The days of the week of `date` that are configured as work days
@@ -302,6 +321,28 @@ export function workWeekRange(date: Date | Dayjs, weekStartsOn: number, workDays
   const week = Array.from({ length: 7 }, (_, i) => first.add(i, "day"));
   const shown = week.filter(day => workDays.includes(day.day()));
   return (shown.length ? shown : week).map(day => day.toDate());
+}
+
+export const AGENDA_DAYS = 30;
+
+// What a view loads: the month grid includes the days of the neighbouring months
+export function viewRange(view: string, date: Date, weekStartsOn: number, dayCount = 1): { start: Date; end: Date } {
+  const d = dayjs(date);
+  switch (view) {
+  case "day": return { start: d.startOf("day").toDate(), end: d.add(dayCount - 1, "day").endOf("day").toDate() };
+  case "month": {
+    const start = d.startOf("month");
+    const offset = (start.day() - weekStartsOn + 7) % 7;
+    const gridStart = start.subtract(offset, "day");
+    return { start: gridStart.toDate(), end: gridStart.add(42, "day").toDate() };
+  }
+  case "agenda": return { start: d.startOf("day").toDate(), end: d.add(AGENDA_DAYS - 1, "day").endOf("day").toDate() };
+  default: {
+    const offset = (d.day() - weekStartsOn + 7) % 7;
+    const start = d.startOf("day").subtract(offset, "day");
+    return { start: start.toDate(), end: start.add(7, "day").toDate() };
+  }
+  }
 }
 
 export { dayjs };
