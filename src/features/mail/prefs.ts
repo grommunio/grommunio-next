@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // SPDX-FileCopyrightText: 2024 grommunio GmbH
 
-import type { MailPrefs } from "./types";
+import type { MailPrefs, PinnedMessage } from "./types";
 
 const PREFS_KEY = "mail.prefs";
 const PINNED_KEY = "pinnedMsgs";
@@ -13,7 +13,8 @@ export const DEFAULT_MAIL_PREFS: MailPrefs = {
   density: "comfortable",
   markAsRead: "afterDelay",
   markAsReadDelay: 2,
-  focusedInbox: false,
+  focusedInbox: true,
+  focusedTab: "focused",
   showPreview: true,
   showAvatars: true,
   signature: "",
@@ -28,6 +29,12 @@ export const DEFAULT_MAIL_PREFS: MailPrefs = {
   conversationView: true,
   conversationOrder: "newestFirst",
 };
+
+export const FOLDER_PANE_WIDTH = { min: 180, max: 480 };
+export const LIST_WIDTH = { min: 280, max: 900 };
+
+export const clampWidth = (width: number, limits: { min: number; max: number }) =>
+  Math.round(Math.min(limits.max, Math.max(limits.min, Number.isFinite(width) ? width : limits.min)));
 
 function readJson<T>(key: string, fallback: T): T {
   try {
@@ -50,8 +57,21 @@ function readArray(key: string): string[] {
 
 export const loadPrefs = (): MailPrefs => readJson(PREFS_KEY, DEFAULT_MAIL_PREFS);
 export const savePrefs = (prefs: MailPrefs) => window.localStorage.setItem(PREFS_KEY, JSON.stringify(prefs));
-export const loadPinned = () => readArray(PINNED_KEY);
-export const savePinned = (ids: string[]) => window.localStorage.setItem(PINNED_KEY, JSON.stringify(ids));
+
+// Older versions stored plain ids
+export function loadPinned(): PinnedMessage[] {
+  try {
+    const parsed = JSON.parse(window.localStorage.getItem(PINNED_KEY) || "[]");
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .map(entry => typeof entry === "string" ? { id: entry } : entry)
+      .filter((entry): entry is PinnedMessage => Boolean(entry) && typeof entry.id === "string")
+      .map(({ id, folderId }) => typeof folderId === "string" ? { id, folderId } : { id });
+  } catch {
+    return [];
+  }
+}
+export const savePinned = (pins: PinnedMessage[]) => window.localStorage.setItem(PINNED_KEY, JSON.stringify(pins));
 export const loadExpanded = () => readArray(EXPANDED_KEY);
 export const saveExpanded = (ids: string[]) => window.localStorage.setItem(EXPANDED_KEY, JSON.stringify(ids));
 export const loadFavorites = () => readArray(FAVORITES_KEY);

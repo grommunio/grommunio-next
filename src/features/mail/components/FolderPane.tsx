@@ -5,7 +5,7 @@ import { Box, Button, Divider, IconButton, InputBase, ListItemIcon, ListItemText
 import { alpha } from "@mui/material/styles";
 import {
   Add, ArchiveOutlined, ChevronRight, CreateNewFolderOutlined, DeleteOutline, DeleteSweepOutlined, DraftsOutlined,
-  DriveFileRenameOutline, ExpandMore, FolderOutlined, InboxOutlined, MarkEmailReadOutlined, OutboxOutlined,
+  DriveFileMoveOutlined, DriveFileRenameOutline, ExpandMore, FolderOutlined, InboxOutlined, MarkEmailReadOutlined, OutboxOutlined,
   ReportGmailerrorredOutlined, SendOutlined, StarBorder, Star,
 } from "@mui/icons-material";
 import { KeyboardEvent, MouseEvent, useRef, useState } from "react";
@@ -15,9 +15,10 @@ import type { ExtendedMailFolder, WellKnownFolderName } from "../../../types/mes
 import { RootState, useTypeDispatch, useTypeSelector } from "../../../store";
 import {
   createFolder, deleteFolder, emptyFolder, loadChildFolders, loadFolders, markFolderRead, renameFolder, toggleFavoriteFolder,
-  toggleFolderExpanded, moveMessages, findFolder, findWellKnownFolder, isInsideFolder,
+  toggleFolderExpanded, moveMessages, findFolder, findWellKnownFolder, isInsideFolder, moveFavoriteFolder, moveFolder, ROOT_FOLDER,
 } from "../mailSlice";
 import ConfirmDialog from "../../../components/common/ConfirmDialog";
+import MoveToMenu from "./MoveToMenu";
 
 const FOLDER_ICONS: Record<WellKnownFolderName, typeof InboxOutlined> = {
   inbox: InboxOutlined,
@@ -60,6 +61,10 @@ type FolderPaneProps = {
 
 type MenuState = { anchor: { top: number; left: number }; folder: ExtendedMailFolder } | null;
 
+const MESSAGE_DRAG = "application/x-message-ids";
+const FOLDER_DRAG = "application/x-folder-id";
+const FAVORITE_DRAG = "application/x-favorite-id";
+
 const FolderPane = ({ selectedId, onSelect }: FolderPaneProps) => {
   const { t } = useTranslation();
   const dispatch = useTypeDispatch();
@@ -73,7 +78,10 @@ const FolderPane = ({ selectedId, onSelect }: FolderPaneProps) => {
   const [menu, setMenu] = useState<MenuState>(null);
   const [editing, setEditing] = useState<{ type: "rename" | "create"; folderId?: string; parentId?: string; value: string } | null>(null);
   const [confirm, setConfirm] = useState<{ type: "delete" | "empty"; folder: ExtendedMailFolder } | null>(null);
+  const [moving, setMoving] = useState<MenuState>(null);
   const [dragOver, setDragOver] = useState<string | null>(null);
+  // dataTransfer can't be read while dragging over a row
+  const draggedFolder = useRef<string | null>(null);
   // roving tabindex
   const [focusKey, setFocusKey] = useState<string | null>(null);
 
@@ -173,12 +181,41 @@ const FolderPane = ({ selectedId, onSelect }: FolderPaneProps) => {
   const menuFolder = menu?.folder;
   const isWellKnown = menuFolder && menuFolder.wellKnownName !== "custom";
 
-  const isMessageDrag = (e: React.DragEvent) => Array.from(e.dataTransfer.types).includes("application/x-message-ids");
+  const hasDragType = (e: React.DragEvent, type: string) => Array.from(e.dataTransfer.types).includes(type);
 
-  const handleDrop = (folder: ExtendedMailFolder) => (e: React.DragEvent) => {
+  // Not into itself, its own subfolders or where it already is
+  const canMoveInto = (id: string | null | undefined, target: ExtendedMailFolder) => {
+    const source = findFolder(folders, id || undefined);
+    return Boolean(source) && target.id !== id && source!.parentFolderId !== target.id && !isInsideFolder(folders, target, id);
+  };
+
+  const acceptsDrag = (e: React.DragEvent, folder: ExtendedMailFolder, prefix: string) => {
+    if (hasDragType(e, MESSAGE_DRAG)) return true;
+    if (hasDragType(e, FAVORITE_DRAG)) return prefix === "fav:" && draggedFolder.current !== folder.id;
+    return hasDragType(e, FOLDER_DRAG) && canMoveInto(draggedFolder.current, folder);
+  };
+
+  const handleDragStart = (folder: ExtendedMailFolder, prefix: string) => (e: React.DragEvent) => {
+    draggedFolder.current = folder.id!;
+    // Favorites are reordered, folders in the tree are moved
+    e.dataTransfer.setData(prefix === "fav:" ? FAVORITE_DRAG : FOLDER_DRAG, folder.id!);
+    e.dataTransfer.effectAllowed = "move";
+  };
+
+  const handleDrop = (folder: ExtendedMailFolder, prefix: string) => (e: React.DragEvent) => {
     e.preventDefault();
     setDragOver(null);
-    const data = e.dataTransfer.getData("application/x-message-ids");
+    const favoriteId = e.dataTransfer.getData(FAVORITE_DRAG);
+    if (favoriteId) {
+      if (prefix === "fav:") dispatch(moveFavoriteFolder({ id: favoriteId, beforeId: folder.id! }));
+      return;
+    }
+    const folderId = e.dataTransfer.getData(FOLDER_DRAG);
+    if (folderId) {
+      if (canMoveInto(folderId, folder)) dispatch(moveFolder({ id: folderId, destinationId: folder.id! }));
+      return;
+    }
+    const data = e.dataTransfer.getData(MESSAGE_DRAG);
     if (!data) return;
     try {
       const messages = store.getState().mail.messages;
@@ -250,13 +287,16 @@ const FolderPane = ({ selectedId, onSelect }: FolderPaneProps) => {
           className="folder-row"
           onClick={() => onSelect(folder)}
           onContextMenu={handleContextMenu(folder)}
+          draggable={!isEditing && (prefix === "fav:" || folder.wellKnownName === "custom")}
+          onDragStart={handleDragStart(folder, prefix)}
+          onDragEnd={() => { draggedFolder.current = null; }}
           onDragOver={e => {
-            if (!isMessageDrag(e)) return;
+            if (!acceptsDrag(e, folder, prefix)) return;
             e.preventDefault();
             if (dragOver !== folder.id) setDragOver(folder.id!);
           }}
           onDragLeave={() => setDragOver(null)}
-          onDrop={handleDrop(folder)}
+          onDrop={handleDrop(folder, prefix)}
           sx={{
             display: "flex",
             alignItems: "center",
@@ -408,6 +448,10 @@ const FolderPane = ({ selectedId, onSelect }: FolderPaneProps) => {
           <ListItemIcon><DriveFileRenameOutline fontSize="small" /></ListItemIcon>
           <ListItemText>{t("Rename")}</ListItemText>
         </MenuItem>
+        <MenuItem disabled={isWellKnown} onClick={() => { closeMenu(); if (menu) setMoving(menu); }}>
+          <ListItemIcon><DriveFileMoveOutlined fontSize="small" /></ListItemIcon>
+          <ListItemText>{t("Move")}</ListItemText>
+        </MenuItem>
         <MenuItem disabled={isWellKnown} onClick={() => { closeMenu(); if (menuFolder) setConfirm({ type: "delete", folder: menuFolder }); }}>
           <ListItemIcon><DeleteOutline fontSize="small" /></ListItemIcon>
           <ListItemText>{t("Delete folder")}</ListItemText>
@@ -427,6 +471,18 @@ const FolderPane = ({ selectedId, onSelect }: FolderPaneProps) => {
           <ListItemText>{menuFolder && favoriteFolders.includes(menuFolder.id!) ? t("Remove from favorites") : t("Add to favorites")}</ListItemText>
         </MenuItem>
       </Menu>
+
+      <MoveToMenu
+        anchorEl={null}
+        anchorPosition={moving?.anchor}
+        open={Boolean(moving)}
+        onClose={() => setMoving(null)}
+        title={t("Move folder to")}
+        isExcluded={target => !canMoveInto(moving?.folder.id, target)}
+        onSelect={target => moving && dispatch(moveFolder({ id: moving.folder.id!, destinationId: target.id! }))}
+        onSelectRoot={moving && !folders.some(f => f.id === moving.folder.id) ?
+          () => dispatch(moveFolder({ id: moving.folder.id!, destinationId: ROOT_FOLDER })) : undefined}
+      />
 
       <ConfirmDialog
         open={Boolean(confirm)}

@@ -3,18 +3,23 @@
 
 import { useCallback, useMemo } from "react";
 import { shallowEqual } from "react-redux";
+import { useTranslation } from "react-i18next";
 import type { Message, OutlookCategory } from "microsoft-graph";
 import { useTypeDispatch, useTypeSelector } from "../../store";
 import {
-  copyMessages, createFolder, moveMessages, requestDelete, startCompose, togglePinned, updateMessages, findWellKnownFolder,
+  classifyMessages, copyMessages, createFolder, findFolder, moveMessages, requestDelete, startCompose, togglePinned, updateMessages,
+  findWellKnownFolder,
 } from "./mailSlice";
 import { pushAlertStack } from "../../features/alerts/alertsSlice";
-import { getMessageSource } from "../../api/messages";
-import { buildPrintDocument, printHtml } from "./utils";
+import { getMessageMime, getMessageSource } from "../../api/messages";
+import { createMessageRule } from "../../api/rules";
+import { buildPrintDocument, downloadBlob, emlFileName, printHtml } from "./utils";
+import type { Inference } from "./types";
 import { groupByCategories } from "./categories";
 
 // Shared by toolbar, context menu and shortcuts
 export default function useMailActions(ids: string[]) {
+  const { t } = useTranslation();
   const dispatch = useTypeDispatch();
   const folders = useTypeSelector(state => state.mail.folders);
   // Select only the targets, the whole map changes on every message update
@@ -120,10 +125,59 @@ export default function useMailActions(ids: string[]) {
     }
   }, [first, dispatch]);
 
+  const download = useCallback(async () => {
+    if (!first?.id) return;
+    try {
+      downloadBlob(await getMessageMime(first.id), emlFileName(first.subject));
+    } catch (err: any) {
+      dispatch(pushAlertStack({ message: err?.message || String(err), severity: "error" }));
+    }
+  }, [first, dispatch]);
+
+  const classify = useCallback((classifyAs: Inference, always = false) => {
+    if (ids.length) dispatch(classifyMessages({ ids, classifyAs, always }));
+  }, [dispatch, ids]);
+
+  const sender = first?.from?.emailAddress;
+
+  // An inbox rule for the sender, and the targets go there right away
+  const moveFromSender = useCallback(async (destinationId: string | undefined, displayName: string) => {
+    if (!sender?.address || !destinationId) return;
+    try {
+      await createMessageRule({
+        displayName,
+        sequence: 1,
+        isEnabled: true,
+        conditions: { senderContains: [sender.address] },
+        actions: { moveToFolder: destinationId, stopProcessingRules: true },
+      });
+      const moved = targets.filter(m => m.parentFolderId !== destinationId).map(m => m.id!);
+      if (moved.length) dispatch(moveMessages({ ids: moved, destinationId, silent: true }));
+      // t("Messages from {{sender}} will be moved to {{folder}}")
+      dispatch(pushAlertStack({
+        message: "Messages from {{sender}} will be moved to {{folder}}",
+        params: { sender: sender.address, folder: findFolder(folders, destinationId)?.displayName || "" },
+        severity: "success",
+      }));
+    } catch (err: any) {
+      dispatch(pushAlertStack({ message: err?.message || String(err), severity: "error" }));
+    }
+  }, [dispatch, sender, targets, folders]);
+
+  const blockSender = useCallback(
+    () => moveFromSender(wellKnown("junkemail"), t("Block {{sender}}", { sender: sender?.address })),
+    [moveFromSender, sender, folders, t]);
+
+  const alwaysMoveFromSender = useCallback(
+    (destinationId: string) => moveFromSender(destinationId, t("Move messages from {{sender}}", { sender: sender?.address })),
+    [moveFromSender, sender, t]);
+
   return {
     targets, first, allRead, allFlagged, appliedCategories,
     remove, archive, junk, move, copy, moveToNewFolder, setRead, toggleRead, setFlag, toggleFlag,
     toggleCategory, clearCategories, togglePin, setImportance, reply, replyAll, forward, print, viewSource,
+    download, classify, blockSender, alwaysMoveFromSender,
+    isInbox: Boolean(first?.parentFolderId && first.parentFolderId === wellKnown("inbox")),
     isJunkFolder: Boolean(first?.parentFolderId && first.parentFolderId === wellKnown("junkemail")),
     isDeletedFolder: Boolean(first?.parentFolderId && first.parentFolderId === wellKnown("deleteditems")),
   };

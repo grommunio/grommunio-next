@@ -1,10 +1,14 @@
 import { describe, expect, it } from "vitest";
 import reducer, {
-  adjustUnreadCount, buildListParams, canSortBy, effectiveSort, filterToOData, findFolder, isInsideFolder, listKey, loadFolders, loadMessages,
-  loadMoreMessages, messagesReceived, messagesRemoved, messagesRestored, reconcileFirstPage, setListFilter, setListSort, setSelection,
-  shiftNextLink, sortToOData, toggleSelection, togglePinned,
+  adjustUnreadCount, buildListParams, canSortBy, deleteFolder, effectiveSort, filterToOData, findFolder, isInsideFolder, listKey,
+  loadAllFolders, loadFolders, loadMessages, loadMoreMessages, messagesReceived, messagesRemoved, messagesRestored, moveFavoriteFolder,
+  moveFolder, reconcileFirstPage, ROOT_FOLDER, setListFilter, setListSort, setSelection, shiftNextLink, sortToOData, toggleFavoriteFolder,
+  toggleFolderExpanded, toggleSelection, togglePinned,
 } from "../mailSlice";
 import { groupByCategories } from "../categories";
+import { clampWidth, FOLDER_PANE_WIDTH, loadPinned } from "../prefs";
+import { makeSelectListMessages, selectFlatFolders } from "../selectors";
+import type { RootState } from "../../../store";
 import type { ExtendedMailFolder } from "../../../types/messages";
 
 const folders: ExtendedMailFolder[] = [
@@ -219,5 +223,126 @@ describe("list paging, filters and sorts", () => {
     ];
     expect(isInsideFolder(tree, findFolder(tree, "y"), "del")).toBe(true);
     expect(isInsideFolder(tree, findFolder(tree, "z"), "del")).toBe(false);
+  });
+});
+
+describe("folder tree changes", () => {
+  const tree: ExtendedMailFolder[] = [
+    { id: "inbox-id", displayName: "Inbox", wellKnownName: "inbox", childFolderCount: 0, childFolders: [] },
+    { id: "a", displayName: "A", wellKnownName: "custom", childFolderCount: 1, childFolders: [
+      { id: "a1", displayName: "A1", parentFolderId: "a", wellKnownName: "custom", childFolderCount: 1, childFolders: [
+        { id: "a2", displayName: "A2", parentFolderId: "a1", wellKnownName: "custom" },
+      ] },
+    ] },
+    { id: "b", displayName: "B", wellKnownName: "custom", childFolderCount: 2 },
+  ];
+  const loaded = reducer(reducer(undefined, { type: "init" }), loadFolders.fulfilled(tree, "req"));
+
+  it("forgets a deleted folder and its subfolders everywhere", () => {
+    let state = ["a1", "a2", "b"].reduce((st, id) => reducer(st, toggleFavoriteFolder(id)), loaded);
+    state = ["a", "a1"].reduce((st, id) => reducer(st, toggleFolderExpanded(id)), state);
+    state = reducer(state, deleteFolder.fulfilled("a1", "req", "a1"));
+    expect(findFolder(state.folders, "a1")).toBeUndefined();
+    expect(findFolder(state.folders, "a")?.childFolderCount).toBe(0);
+    expect(state.favoriteFolders).toEqual(["b"]);
+    expect(state.expandedFolders).toEqual(["a"]);
+    expect(JSON.parse(window.localStorage.getItem("mail.favoriteFolders")!)).toEqual(["b"]);
+    expect(JSON.parse(window.localStorage.getItem("mail.expandedFolders")!)).toEqual(["a"]);
+  });
+
+  it("moves a folder below another one and to the top level", () => {
+    let state = reducer(loaded, moveFolder.fulfilled({ id: "a1", parentFolderId: "inbox-id" }, "req", { id: "a1", destinationId: "inbox-id" }));
+    expect(findFolder(state.folders, "a")).toMatchObject({ childFolderCount: 0, childFolders: [] });
+    expect(findFolder(state.folders, "inbox-id")).toMatchObject({ childFolderCount: 1, childFolders: [{ id: "a1", parentFolderId: "inbox-id" }] });
+    expect(findFolder(state.folders, "a2")).toBeDefined();
+
+    // The target's subfolders were never loaded, the list stays unknown
+    state = reducer(state, moveFolder.fulfilled({}, "req", { id: "a1", destinationId: "b" }));
+    expect(findFolder(state.folders, "b")).toMatchObject({ childFolderCount: 3 });
+    expect(findFolder(state.folders, "b")?.childFolders).toBeUndefined();
+
+    state = reducer(loaded, moveFolder.fulfilled({ id: "a1", parentFolderId: "root" }, "req", { id: "a1", destinationId: ROOT_FOLDER }));
+    expect(state.folders.map(f => f.id)).toEqual(["inbox-id", "a", "a1", "b"]);
+  });
+
+  it("adds branches loaded for the folder picker and lists them with their path", () => {
+    const b1: ExtendedMailFolder = { id: "b1", displayName: "B1", parentFolderId: "b", wellKnownName: "custom", childFolderCount: 1 };
+    const b2: ExtendedMailFolder = { id: "b2", displayName: "B2", parentFolderId: "b1", wellKnownName: "custom" };
+    const state = reducer(loaded, loadAllFolders.fulfilled({ b: [b1], b1: [b2] }, "req"));
+    expect(findFolder(state.folders, "b2")?.parentFolderId).toBe("b1");
+    const flat = selectFlatFolders({ mail: state } as RootState);
+    expect(flat.find(f => f.id === "b2")).toMatchObject({ depth: 2, ancestors: [{ id: "b" }, { id: "b1" }] });
+  });
+
+  it("reorders favorites", () => {
+    let state = ["a", "b", "inbox-id"].reduce((st, id) => reducer(st, toggleFavoriteFolder(id)), loaded);
+    state = reducer(state, moveFavoriteFolder({ id: "inbox-id", beforeId: "a" }));
+    expect(state.favoriteFolders).toEqual(["inbox-id", "a", "b"]);
+    state = reducer(state, moveFavoriteFolder({ id: "inbox-id" }));
+    expect(state.favoriteFolders).toEqual(["a", "b", "inbox-id"]);
+    expect(JSON.parse(window.localStorage.getItem("mail.favoriteFolders")!)).toEqual(["a", "b", "inbox-id"]);
+  });
+});
+
+describe("pinned messages", () => {
+  const arg = { folderId: "inbox-id" };
+  const key = "folder:inbox-id";
+  const initial = reducer(undefined, { type: "init" });
+  const shown = (state: typeof initial) => makeSelectListMessages(key)({ mail: state } as RootState).map(m => m.id);
+
+  it("remembers the folder of a pin and reads the old id-only format", () => {
+    let state = reducer(initial, messagesReceived([{ id: "m1", parentFolderId: "inbox-id" }]));
+    state = reducer(state, togglePinned("m1"));
+    expect(loadPinned()).toEqual([{ id: "m1", folderId: "inbox-id" }]);
+    state = reducer(state, togglePinned("m1"));
+    expect(state.pinFolders).toEqual({});
+    window.localStorage.setItem("pinnedMsgs", JSON.stringify(["old", { id: "new", folderId: "f" }, 5]));
+    expect(loadPinned()).toEqual([{ id: "old" }, { id: "new", folderId: "f" }]);
+  });
+
+  it("shows pinned messages from later pages on top and forgets deleted ones", () => {
+    let state = ["far", "gone", "elsewhere"].reduce((st, id) => reducer(st, togglePinned(id)), initial);
+    state = reducer(state, loadMessages.pending("req", arg));
+    state = reducer(state, loadMessages.fulfilled({
+      key, messages: [{ id: "a" }, { id: "b" }], nextLink: "u?$skip=2", total: 9,
+      pins: { far: { id: "far", parentFolderId: "inbox-id" }, gone: null, elsewhere: { id: "elsewhere", parentFolderId: "archive" } },
+    }, "req", arg));
+    expect(state.lists[key].ids).toEqual(["a", "b"]);
+    expect(shown(state)).toEqual(["far", "a", "b"]);
+    expect(state.pinned).toEqual(["far", "elsewhere"]);
+    expect(state.pinFolders).toEqual({ far: "inbox-id", elsewhere: "archive" });
+
+    // The row may arrive with a later page as well
+    state = reducer(state, loadMoreMessages.pending("more", key));
+    state = reducer(state, loadMoreMessages.fulfilled({ key, messages: [{ id: "far" }], requested: "u?$skip=2", requestId: "req" }, "more", key));
+    expect(shown(state)).toEqual(["far", "a", "b"]);
+
+    state = reducer(state, togglePinned("far"));
+    expect(shown(state)).toEqual(["a", "b", "far"]);
+  });
+
+  it("removes a pinned row outside the loaded pages without moving the next page", () => {
+    let state = reducer(initial, togglePinned("far"));
+    state = reducer(state, loadMessages.pending("req", arg));
+    state = reducer(state, loadMessages.fulfilled({
+      key, messages: [{ id: "a" }], nextLink: "u?$skip=1", total: 5, pins: { far: { id: "far", parentFolderId: "inbox-id" } },
+    }, "req", arg));
+    const far = state.messages.far;
+    const snapshot = [{ key, ids: ["a"], pinnedIds: ["far"], requestId: "req" }];
+    state = reducer(state, messagesRemoved(["far"]));
+    expect(shown(state)).toEqual(["a"]);
+    expect(state.lists[key]).toMatchObject({ total: 4, nextLink: "u?$skip=1" });
+    state = reducer(state, messagesRestored({ messages: [far], lists: snapshot }));
+    expect(shown(state)).toEqual(["far", "a"]);
+    expect(state.lists[key].total).toBe(5);
+  });
+});
+
+describe("pane widths", () => {
+  it("keeps widths inside the limits", () => {
+    expect(clampWidth(10, FOLDER_PANE_WIDTH)).toBe(FOLDER_PANE_WIDTH.min);
+    expect(clampWidth(5000, FOLDER_PANE_WIDTH)).toBe(FOLDER_PANE_WIDTH.max);
+    expect(clampWidth(250.4, FOLDER_PANE_WIDTH)).toBe(250);
+    expect(clampWidth(NaN, FOLDER_PANE_WIDTH)).toBe(FOLDER_PANE_WIDTH.min);
   });
 });

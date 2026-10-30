@@ -78,6 +78,9 @@ const ConversationListItem = memo(function ConversationListItem({
         cursor: "pointer",
         borderBottom: 1,
         borderColor: "divider",
+        // Rows far outside the viewport are not laid out or painted
+        contentVisibility: "auto",
+        containIntrinsicSize: `auto ${compact ? 44 : 64}px`,
         bgcolor: selected ? (theme => theme.palette.mode === "dark" ? "rgba(255,255,255,0.08)" : alpha(theme.palette.primary.main, 0.08)) : checked ? "action.selected" : "transparent",
         "&:hover": { bgcolor: selected ? undefined : "action.hover" },
         "&:hover .hover-actions, &:focus-visible .hover-actions": { opacity: 1 },

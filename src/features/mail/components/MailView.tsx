@@ -22,6 +22,7 @@ import type { ConversationAction } from "./ConversationListItem";
 import Compose from "./Compose";
 import MailToolbar from "./MailToolbar";
 import MessageActionsMenu from "./MessageActionsMenu";
+import PaneSplitter from "./PaneSplitter";
 import useMailActions from "../useMailActions";
 import useMarkAsRead from "../useMarkAsRead";
 import {
@@ -29,6 +30,7 @@ import {
   selectedRowId as findSelectedRow,
 } from "../conversations";
 import { folderSlug } from "../utils";
+import { clampWidth, FOLDER_PANE_WIDTH, LIST_WIDTH } from "../prefs";
 import { makeSelectConversationGroups, makeSelectListMessages } from "../selectors";
 import {
   clearSearchLists, clearSelection, deleteConfirmClosed, deleteMessages, findFolder, findWellKnownFolder, listKey, loadCategories,
@@ -72,7 +74,9 @@ const MailView = () => {
   const compose = useTypeSelector(state => state.mail.compose);
   const deleteConfirm = useTypeSelector(state => state.mail.deleteConfirm);
   const [search, setSearch] = useState("");
-  const [focusedTab, setFocusedTab] = useState<"focused" | "other">("focused");
+  const focusedTab = prefs.focusedTab;
+  // Widths while a splitter is dragged, the prefs are written on release
+  const [resizing, setResizing] = useState<{ folderPaneWidth?: number; listWidth?: number }>({});
   const [contextMenu, setContextMenu] = useState<{ position: { top: number; left: number }; ids: string[] } | null>(null);
   const [more, setMore] = useState<{ anchor: HTMLElement; id: string; bodyHtml?: string } | null>(null);
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(new Set());
@@ -198,6 +202,7 @@ const MailView = () => {
   useEffect(() => {
     setExpanded(new Set());
     setChildSelected(false);
+    anchor.current = null;
   }, [key]);
 
   // Only on selection change so "mark as unread" sticks
@@ -215,12 +220,22 @@ const MailView = () => {
     setQuery("");
   };
 
-  useGlobalSearch(t("Search mail"), q => {
+  const runSearch = (q: string) => {
     dispatch(clearSearchLists());
     // The same query does not change the key, so the load effect would not run again
     if (q && q === search) dispatch(loadMessages({ folderId: folder?.id, search: q, force: true }));
     setSearch(q);
-  }, () => setSearch(""));
+  };
+
+  useGlobalSearch(t("Search mail"), runSearch, () => setSearch(""));
+
+  const handleFindFromSender = (address: string) => {
+    const q = `from:${address}`;
+    setQuery(q);
+    runSearch(q);
+    // Show the results where the message hides the list
+    if (folder && messageId && (isMobile || prefs.readingPane === "off")) navigate(`/mail/${folderSlug(folder)}`);
+  };
 
   const openMessage = useCallback((id: string, replace = false) => {
     if (folder) navigate(`/mail/${folderSlug(folder)}/${encodeURIComponent(id)}`, { replace });
@@ -239,29 +254,42 @@ const MailView = () => {
   const latest = useRef({ rows, selectedRowId, selection, folder, openMessage });
   latest.current = { rows, selectedRowId, selection, folder, openMessage };
 
-  // Shift+click range select
+  // Row a Shift range starts at: the one last clicked, toggled or opened
+  const anchor = useRef<string | null>(null);
+
   const selectRange = (rowId: string) => {
     const { rows, selectedRowId } = latest.current;
-    const a = rows.findIndex(r => r.id === selectedRowId);
     const b = rows.findIndex(r => r.id === rowId);
-    if (a === -1 || b === -1) return false;
+    if (b === -1) return false;
+    let a = rows.findIndex(r => r.id === anchor.current);
+    if (a === -1) a = rows.findIndex(r => r.id === selectedRowId);
+    // Nothing to start from: the range is this row and it becomes the anchor
+    if (a === -1) {
+      a = b;
+      anchor.current = rowId;
+    }
     dispatch(setSelection(Array.from(new Set(rows.slice(Math.min(a, b), Math.max(a, b) + 1).flatMap(rowIds)))));
     return true;
   };
 
-  const toggleIds = (ids: string[]) => {
-    const { selection } = latest.current;
-    const all = ids.every(id => selection.includes(id));
-    dispatch(setSelection(all ? selection.filter(id => !ids.includes(id)) : Array.from(new Set([...selection, ...ids]))));
+  // Ctrl+click. The open message counts as selected, so the first one adds to it
+  const toggleIds = (ids: string[], rowId: string) => {
+    const { rows, selection, selectedRowId } = latest.current;
+    anchor.current = rowId;
+    const open = rows.find(r => r.id === selectedRowId);
+    const current = selection.length === 0 && open && open.id !== rowId ? rowIds(open) : selection;
+    const all = ids.every(id => current.includes(id));
+    dispatch(setSelection(all ? current.filter(id => !ids.includes(id)) : Array.from(new Set([...current, ...ids]))));
   };
 
   const handleSelectMessage = useCallback((message: Message, e: MouseEvent | KeyboardEvent) => {
     const { selection, folder, openMessage } = latest.current;
     if (e.ctrlKey || e.metaKey) {
-      dispatch(toggleSelection(message.id!));
+      toggleIds([message.id!], message.id!);
       return;
     }
     if (e.shiftKey && selectRange(message.id!)) return;
+    anchor.current = message.id!;
     if (selection.length) dispatch(clearSelection());
     if (message.isDraft && folder?.wellKnownName === "drafts") {
       dispatch(startCompose({ mode: "draft", originalId: message.id! }));
@@ -274,10 +302,11 @@ const MailView = () => {
   const handleSelectConversation = useCallback((group: ConversationGroup, e: MouseEvent | KeyboardEvent) => {
     const { selection, openMessage } = latest.current;
     if (e.ctrlKey || e.metaKey) {
-      toggleIds(group.ids);
+      toggleIds(group.ids, conversationRowId(group.id));
       return;
     }
     if (e.shiftKey && selectRange(conversationRowId(group.id))) return;
+    anchor.current = conversationRowId(group.id);
     if (selection.length) dispatch(clearSelection());
     setChildSelected(false);
     openMessage(group.latest.id!);
@@ -285,8 +314,15 @@ const MailView = () => {
 
   // Keyboard navigation replaces the history entry
   const handleNavigate = useCallback((row: ListRow) => {
+    anchor.current = row.id;
+    if (latest.current.selection.length) dispatch(clearSelection());
     setChildSelected(row.kind === "message" && Boolean(row.nested));
     latest.current.openMessage(rowMessage(row).id!, true);
+  }, []);
+
+  const handleExtendSelection = useCallback((from: ListRow, to: ListRow) => {
+    if (!latest.current.rows.some(r => r.id === anchor.current)) anchor.current = from.id;
+    selectRange(to.id);
   }, []);
 
   const handleToggleExpand = useCallback((group: ConversationGroup) => setExpanded(prev => {
@@ -296,8 +332,16 @@ const MailView = () => {
     return next;
   }), []);
 
-  const handleCheck = useCallback((message: Message) => dispatch(toggleSelection(message.id!)), []);
-  const handleCheckConversation = useCallback((group: ConversationGroup) => toggleIds(group.ids), []);
+  const handleCheck = useCallback((message: Message) => {
+    anchor.current = message.id!;
+    dispatch(toggleSelection(message.id!));
+  }, []);
+  const handleCheckConversation = useCallback((group: ConversationGroup) => {
+    const { selection } = latest.current;
+    anchor.current = conversationRowId(group.id);
+    const all = group.ids.every(id => selection.includes(id));
+    dispatch(setSelection(all ? selection.filter(id => !group.ids.includes(id)) : Array.from(new Set([...selection, ...group.ids]))));
+  }, []);
   const handleCheckAll = (checked: boolean) => dispatch(checked ? setSelection(messages.map(m => m.id!)) : clearSelection());
 
   const handleContextMenu = useCallback((message: Message, position: { top: number; left: number }) => {
@@ -434,6 +478,15 @@ const MailView = () => {
   const showPane = prefs.readingPane !== "off" ? (!isMobile || paneOpen) : paneOpen;
   const paneVertical = prefs.readingPane === "bottom" && !isMobile;
 
+  const folderPaneWidth = clampWidth(resizing.folderPaneWidth ?? prefs.folderPaneWidth, FOLDER_PANE_WIDTH);
+  const listWidth = clampWidth(resizing.listWidth ?? prefs.listWidth, LIST_WIDTH);
+  // Next to the reading pane the list has a width of its own
+  const listResizable = !isMobile && prefs.readingPane === "right";
+  const commitWidths = (widths: { folderPaneWidth?: number; listWidth?: number }) => {
+    dispatch(updatePrefs(widths));
+    setResizing({});
+  };
+
   const folderPane = <FolderPane selectedId={folder?.id} onSelect={handleSelectFolder} />;
 
   const readingPane = (
@@ -478,12 +531,22 @@ const MailView = () => {
         onNewMessage={() => dispatch(startCompose({ mode: "new" }))}
         onToggleFolders={() => isMobile ? setFolderDrawer(true) : dispatch(updatePrefs({ folderPaneVisible: !prefs.folderPaneVisible }))}
         bodyHtml={bodyFor(targetIds)}
+        onFindFromSender={handleFindFromSender}
       />
       <Box sx={{ display: "flex", flex: 1, minHeight: 0 }}>
         {showFolderPane && (
-          <Box component="nav" aria-label={t("Folders")} sx={{ width: prefs.folderPaneWidth, flexShrink: 0, borderRight: 1, borderColor: "divider", bgcolor: "background.paper" }}>
+          <Box component="nav" aria-label={t("Folders")} sx={{ width: folderPaneWidth, flexShrink: 0, borderRight: 1, borderColor: "divider", bgcolor: "background.paper" }}>
             {folderPane}
           </Box>
+        )}
+        {showFolderPane && (
+          <PaneSplitter
+            label={t("Resize folder pane")}
+            value={folderPaneWidth}
+            limits={FOLDER_PANE_WIDTH}
+            onChange={width => setResizing({ folderPaneWidth: width })}
+            onCommit={width => commitWidths({ folderPaneWidth: width })}
+          />
         )}
         {isMobile && (
           <Drawer open={folderDrawer} onClose={() => setFolderDrawer(false)} PaperProps={{ sx: { width: 280 } }}>
@@ -494,7 +557,9 @@ const MailView = () => {
           <Box sx={{ display: "flex", flex: 1, minWidth: 0, flexDirection: paneVertical ? "column" : "row" }}>
             {showList && (
               <Box sx={{
-                width: paneVertical || isMobile || prefs.readingPane === "off" && !paneOpen ? "100%" : prefs.listWidth,
+                width: listResizable ? listWidth : "100%",
+                // The reading pane keeps some room in narrow windows
+                maxWidth: listResizable ? "calc(100% - 240px)" : undefined,
                 height: paneVertical ? "45%" : "100%",
                 flexShrink: 0,
                 borderRight: paneVertical ? 0 : 1,
@@ -515,9 +580,10 @@ const MailView = () => {
                   pinned={pinned}
                   isSearch={Boolean(search)}
                   focusedTab={focusedTab}
-                  onFocusedTab={setFocusedTab}
+                  onFocusedTab={tab => dispatch(updatePrefs({ focusedTab: tab }))}
                   onSelect={handleSelectMessage}
                   onNavigate={handleNavigate}
+                  onExtendSelection={handleExtendSelection}
                   onCheck={handleCheck}
                   onCheckAll={handleCheckAll}
                   onContextMenu={handleContextMenu}
@@ -540,6 +606,15 @@ const MailView = () => {
                 />
               </Box>
             )}
+            {showList && listResizable && (
+              <PaneSplitter
+                label={t("Resize message list")}
+                value={listWidth}
+                limits={LIST_WIDTH}
+                onChange={width => setResizing({ listWidth: width })}
+                onCommit={width => commitWidths({ listWidth: width })}
+              />
+            )}
             {showPane && readingPane}
           </Box>
         )}
@@ -550,6 +625,7 @@ const MailView = () => {
         open={Boolean(contextMenu)}
         onClose={() => setContextMenu(null)}
         bodyHtml={bodyFor(contextMenu?.ids || [])}
+        onFindFromSender={handleFindFromSender}
       />
       <MessageActionsMenu
         ids={more ? [more.id] : []}
@@ -557,6 +633,7 @@ const MailView = () => {
         open={Boolean(more)}
         onClose={() => setMore(null)}
         bodyHtml={more?.bodyHtml ?? bodyFor(more ? [more.id] : [])}
+        onFindFromSender={handleFindFromSender}
         compact
       />
       <ConfirmDialog

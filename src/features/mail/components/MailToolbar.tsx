@@ -21,9 +21,10 @@ type MailToolbarProps = {
   onNewMessage: () => void;
   onToggleFolders: () => void;
   bodyHtml?: string;
+  onFindFromSender?: (address: string) => void;
 };
 
-const MailToolbar = ({ ids, replyIds = ids, onNewMessage, onToggleFolders, bodyHtml }: MailToolbarProps) => {
+const MailToolbar = ({ ids, replyIds = ids, onNewMessage, onToggleFolders, bodyHtml, onFindFromSender }: MailToolbarProps) => {
   const { t } = useTranslation();
   const actions = useMailActions(ids);
   const replyActions = useMailActions(replyIds);
@@ -39,7 +40,7 @@ const MailToolbar = ({ ids, replyIds = ids, onNewMessage, onToggleFolders, bodyH
 
   const action = (title: string, icon: JSX.Element, onClick: (e: MouseEvent<HTMLElement>) => void, disabled = !enabled, hideBelow?: "sm" | "md" | "lg") => (
     <Tooltip title={title}>
-      <span style={{ display: "inline-flex" }}>
+      <span style={{ display: "inline-flex", flexShrink: 0 }}>
         <IconButton size="small" onClick={onClick} disabled={disabled} aria-label={title} sx={hideBelow ? { display: { xs: "none", [hideBelow]: "inline-flex" } } : undefined}>
           {icon}
         </IconButton>
@@ -48,28 +49,33 @@ const MailToolbar = ({ ids, replyIds = ids, onNewMessage, onToggleFolders, bodyH
   );
 
   return (
-    <Box role="toolbar" aria-label={t("Mail actions")} sx={{ display: "flex", alignItems: "center", gap: 0.25, px: 1, minHeight: 48, borderBottom: 1, borderColor: "divider", bgcolor: "background.paper", flexShrink: 0 }}>
+    <Box role="toolbar" aria-label={t("Mail actions")} sx={{ display: "flex", alignItems: "center", gap: 0.25, px: 1, minHeight: 48, minWidth: 0, overflowX: "auto", borderBottom: 1, borderColor: "divider", bgcolor: "background.paper", flexShrink: 0 }}>
       <Tooltip title={t("Toggle folder pane")}>
         <IconButton size="small" onClick={onToggleFolders} aria-label={t("Toggle folder pane")}><MenuOpen /></IconButton>
       </Tooltip>
-      <Button variant="contained" startIcon={<Edit />} onClick={onNewMessage} sx={{ mx: 1, whiteSpace: "nowrap" }}>
+      <Button variant="contained" startIcon={<Edit />} onClick={onNewMessage} sx={{ mx: 1, whiteSpace: "nowrap", flexShrink: 0, display: { xs: "none", sm: "inline-flex" } }}>
         {t("New mail")}
       </Button>
+      {/* Phones have no room for the label */}
+      <Tooltip title={t("New mail")}>
+        <IconButton size="small" color="primary" onClick={onNewMessage} aria-label={t("New mail")} sx={{ display: { xs: "inline-flex", sm: "none" } }}><Edit /></IconButton>
+      </Tooltip>
       <Divider orientation="vertical" flexItem sx={{ my: 1 }} />
       {action(actions.isDeletedFolder ? t("Delete permanently") : t("Delete"), <DeleteOutline />, () => actions.remove())}
       {action(t("Archive"), <ArchiveOutlined />, actions.archive)}
       {action(actions.isJunkFolder ? t("Not junk") : t("Mark as junk"), actions.isJunkFolder ? <Inbox /> : <ReportGmailerrorredOutlined />, actions.junk, !enabled, "md")}
       {action(t("Move to"), <DriveFileMoveOutlined />, e => setMoveAnchor(e.currentTarget))}
-      <Divider orientation="vertical" flexItem sx={{ my: 1 }} />
-      {action(t("Reply"), <Reply />, replyActions.reply, !singleReply)}
-      {action(t("Reply all"), <ReplyAll />, replyActions.replyAll, !singleReply)}
-      {action(t("Forward"), <Forward />, replyActions.forward, !singleReply)}
+      {/* The reading pane has these too */}
+      <Divider orientation="vertical" flexItem sx={{ my: 1, display: { xs: "none", sm: "block" } }} />
+      {action(t("Reply"), <Reply />, replyActions.reply, !singleReply, "sm")}
+      {action(t("Reply all"), <ReplyAll />, replyActions.replyAll, !singleReply, "sm")}
+      {action(t("Forward"), <Forward />, replyActions.forward, !singleReply, "sm")}
       <Divider orientation="vertical" flexItem sx={{ my: 1, display: { xs: "none", sm: "block" } }} />
       {action(actions.allRead ? t("Mark as unread") : t("Mark as read"), actions.allRead ? <MailOutline /> : <DraftsOutlined />, actions.toggleRead, !enabled, "sm")}
       {action(actions.allFlagged ? t("Clear flag") : t("Flag"), actions.allFlagged ? <Flag color="error" /> : <FlagOutlined />, actions.toggleFlag, !enabled, "sm")}
       {action(t("Categorize"), <LabelOutlined />, e => setCatAnchor(e.currentTarget), !enabled, "md")}
       {action(isPinned ? t("Unpin") : t("Pin"), isPinned ? <PushPin color="primary" /> : <PushPinOutlined />, actions.togglePin, !single, "lg")}
-      <Box sx={{ flex: 1 }} />
+      <Box sx={{ flex: 1, minWidth: 0 }} />
       {action(t("More actions"), <MoreHoriz />, e => setMoreAnchor(e.currentTarget))}
 
       <MoveToMenu
@@ -89,7 +95,7 @@ const MailToolbar = ({ ids, replyIds = ids, onNewMessage, onToggleFolders, bodyH
         onToggle={actions.toggleCategory}
         onClear={actions.clearCategories}
       />
-      <MessageActionsMenu ids={ids} anchorEl={moreAnchor} open={Boolean(moreAnchor)} onClose={() => setMoreAnchor(null)} bodyHtml={bodyHtml} compact />
+      <MessageActionsMenu ids={ids} anchorEl={moreAnchor} open={Boolean(moreAnchor)} onClose={() => setMoreAnchor(null)} bodyHtml={bodyHtml} onFindFromSender={onFindFromSender} compact />
     </Box>
   );
 };

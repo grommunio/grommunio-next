@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import * as graph from "../../../api/graph";
-import { messageBatch, moveMessages } from "../../../api/messages";
+import { getMessagesById, messageBatch, moveMessages } from "../../../api/messages";
 
 vi.mock("../../../api/graph", async importOriginal => ({
   ...await importOriginal<typeof import("../../../api/graph")>(),
@@ -38,5 +38,17 @@ describe("messageBatch", () => {
     batch.mockImplementationOnce(async chunk => [...chunk].reverse().map(r => ({ id: r.id, status: 201, body: { id: "new" + r.id } })));
     const responses = await moveMessages(["a", "b"], "archive");
     expect(responses.map(r => r.body?.id)).toEqual(["new0", "new1"]);
+  });
+});
+
+describe("getMessagesById", () => {
+  it("tells missing messages from failed lookups", async () => {
+    batch.mockImplementationOnce(async chunk => [
+      { id: chunk[0].id, status: 200, body: { id: "a", subject: "A" } },
+      { id: chunk[1].id, status: 404 },
+      { id: chunk[2].id, status: 500 },
+    ]);
+    expect(await getMessagesById(["a", "b", "c"])).toEqual({ a: { id: "a", subject: "A" }, b: null });
+    expect(batch.mock.calls[0][0][0].url).toMatch(/^\/me\/messages\/a\?\$select=id,/);
   });
 });

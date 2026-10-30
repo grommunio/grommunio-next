@@ -9,7 +9,7 @@ import * as foldersApi from "../../api/folders";
 import * as messagesApi from "../../api/messages";
 import { ApiError } from "../../api/graph";
 import { pushAlertStack } from "../../features/alerts/alertsSlice";
-import { COMMON_FOLDER_ORDER, SCROLL_ITEMS } from "../../constants";
+import { COMMON_FOLDER_ORDER } from "../../constants";
 import {
   ComposeDraft, ComposeMode, ComposeState, DeleteRequest, Inference, MailFilter, MailPrefs, MailSort, MailSortField, MailState,
   MessageList,
@@ -81,11 +81,28 @@ function mapFolders(folders: ExtendedMailFolder[], fn: (f: ExtendedMailFolder) =
   return folders.map(f => fn({ ...f, childFolders: f.childFolders ? mapFolders(f.childFolders, fn) : f.childFolders }));
 }
 
+// The parent's count drives its expand arrow
 function removeFolder(folders: ExtendedMailFolder[], id: string): ExtendedMailFolder[] {
   return folders
     .filter(f => f.id !== id)
-    .map(f => ({ ...f, childFolders: f.childFolders ? removeFolder(f.childFolders, id) : f.childFolders }));
+    .map(f => {
+      if (!f.childFolders) return f;
+      const isParent = f.childFolders.some(c => c.id === id);
+      return {
+        ...f,
+        childFolders: removeFolder(f.childFolders, id),
+        childFolderCount: isParent ? Math.max(0, (f.childFolderCount || 0) - 1) : f.childFolderCount,
+      };
+    });
 }
+
+function subtreeIds(folder: ExtendedMailFolder | undefined): string[] {
+  if (!folder?.id) return [];
+  return [folder.id, ...(folder.childFolders || []).flatMap(subtreeIds)];
+}
+
+// Destination for moving a folder to the top level
+export const ROOT_FOLDER = "msgfolderroot";
 
 function userFilterToOData(filter: MailFilter): string | undefined {
   switch (filter) {
@@ -261,6 +278,8 @@ export const deleteFolder = createAsyncThunk<string, string, ThunkApi>(
   async (id, { dispatch, rejectWithValue }) => {
     try {
       await foldersApi.deleteMailFolder(id);
+      // It shows up below Deleted Items now
+      dispatch(loadFolders());
       return id;
     } catch (err) {
       dispatch(pushAlertStack({ message: errorMessage(err), severity: "error" }));
@@ -269,17 +288,47 @@ export const deleteFolder = createAsyncThunk<string, string, ThunkApi>(
   },
 );
 
-export const moveFolder = createAsyncThunk<void, { id: string; destinationId: string }, ThunkApi>(
+export const moveFolder = createAsyncThunk<{ id?: string; parentFolderId?: string | null }, { id: string; destinationId: string }, ThunkApi>(
   "mail/moveFolder",
   async ({ id, destinationId }, { dispatch, rejectWithValue }) => {
     try {
-      await foldersApi.moveMailFolder(id, destinationId);
-      await dispatch(loadFolders());
+      const moved = await foldersApi.moveMailFolder(id, destinationId);
+      dispatch(loadFolders());
+      return { id: moved?.id, parentFolderId: moved?.parentFolderId };
     } catch (err) {
       dispatch(pushAlertStack({ message: errorMessage(err), severity: "error" }));
       return rejectWithValue(errorMessage(err));
     }
   },
+);
+
+let loadingAllFolders = false;
+
+// The tree loads branches on demand. Pickers need every folder, so fetch the missing ones.
+export const loadAllFolders = createAsyncThunk<Record<string, ExtendedMailFolder[]>, void, ThunkApi>(
+  "mail/loadAllFolders",
+  async (_arg, { getState }) => {
+    loadingAllFolders = true;
+    const loaded: Record<string, ExtendedMailFolder[]> = {};
+    const walk = (list: ExtendedMailFolder[], depth: number): Promise<unknown> => Promise.all(list.map(async folder => {
+      let children = folder.childFolders;
+      if (folder.childFolderCount && !children?.length) {
+        try {
+          children = loaded[folder.id!] = await foldersApi.getChildFolders(folder.id!);
+        } catch {
+          return;
+        }
+      }
+      if (children?.length && depth < 20) await walk(children, depth + 1);
+    }));
+    try {
+      await walk(getState().mail.folders, 0);
+    } finally {
+      loadingAllFolders = false;
+    }
+    return loaded;
+  },
+  { condition: (_arg, { getState }) => !loadingAllFolders && getState().mail.foldersLoaded },
 );
 
 export const markFolderRead = createAsyncThunk<string, string, ThunkApi>(
@@ -326,7 +375,13 @@ type LoadMessagesArg = {
 const argInference = (arg: LoadMessagesArg, list?: MessageList) =>
   arg.inference === undefined ? list?.inference : arg.inference ?? undefined;
 
-export const loadMessages = createAsyncThunk<{ key: string; messages: Message[]; nextLink?: string; total?: number }, LoadMessagesArg, ThunkApi>(
+// Pinned messages of a folder, and ones whose folder is not known yet
+const pinsToCheck = (mail: MailState, folderId: string) =>
+  mail.pinned.filter(id => !mail.pinFolders[id] || mail.pinFolders[id] === folderId);
+
+type PinLookup = Record<string, Message | null>;
+
+export const loadMessages = createAsyncThunk<{ key: string; messages: Message[]; nextLink?: string; total?: number; pins?: PinLookup }, LoadMessagesArg, ThunkApi>(
   "mail/loadMessages",
   async (arg, { getState, rejectWithValue }) => {
     const key = listKey(arg.folderId, arg.search);
@@ -339,8 +394,13 @@ export const loadMessages = createAsyncThunk<{ key: string; messages: Message[];
       const params = buildListParams({ filter, inference, sort, search: arg.search }, selectOwnAddress(state));
       const page = arg.search && !arg.folderId ?
         await messagesApi.searchMessages(arg.search) :
-        await messagesApi.getMessagesPage(arg.folderId || "inbox", { ...params, top: SCROLL_ITEMS });
-      return { key, messages: page.value, nextLink: page.nextLink, total: page.count };
+        await messagesApi.getMessagesPage(arg.folderId || "inbox", params);
+      // Pinned messages stay on top even when they are far down the folder
+      const onPage = new Set(page.value.map(m => m.id));
+      const missing = arg.folderId && !arg.search && filter === "all" ?
+        pinsToCheck(getState().mail, arg.folderId).filter(id => !onPage.has(id)) : [];
+      const pins = missing.length ? await messagesApi.getMessagesById(missing).catch(() => undefined) : undefined;
+      return { key, messages: page.value, nextLink: page.nextLink, total: page.count, pins };
     } catch (err) {
       return rejectWithValue(errorMessage(err));
     }
@@ -390,7 +450,7 @@ export const revalidateList = createAsyncThunk<FirstPage, string, ThunkApi>(
     const state = getState();
     const list = state.mail.lists[key];
     try {
-      const page = await messagesApi.getMessagesPage(list.folderId!, { ...buildListParams(list, selectOwnAddress(state)), top: SCROLL_ITEMS });
+      const page = await messagesApi.getMessagesPage(list.folderId!, buildListParams(list, selectOwnAddress(state)));
       return { key, messages: page.value, nextLink: page.nextLink, total: page.count, requestId: list.requestId, known: list.ids };
     } catch (err) {
       return rejectWithValue(errorMessage(err));
@@ -532,13 +592,25 @@ export const updateMessages = createAsyncThunk<void, { ids: string[]; props: Par
   },
 );
 
-type ListSnapshot = { key: string; ids: string[]; requestId?: string };
+type ListSnapshot = { key: string; ids: string[]; pinnedIds?: string[]; requestId?: string };
 
 function snapshotLists(state: RootState, ids: string[]): ListSnapshot[] {
   const set = new Set(ids);
   return Object.values(state.mail.lists)
-    .filter(list => list.ids.some(id => set.has(id)))
-    .map(list => ({ key: list.key, ids: [...list.ids], requestId: list.requestId }));
+    .filter(list => list.ids.some(id => set.has(id)) || list.pinnedIds?.some(id => set.has(id)))
+    .map(list => ({ key: list.key, ids: [...list.ids], pinnedIds: list.pinnedIds, requestId: list.requestId }));
+}
+
+type MovedPin = { from: string; to: string; folderId?: string };
+
+// Moving gives a message a new id, its pin follows
+function movedPins(state: RootState, ids: string[], responses: Array<{ status: number; body?: Message } | undefined>, folderId?: string): MovedPin[] {
+  const pinned = new Set(state.mail.pinned);
+  return ids.flatMap((id, i) => {
+    const moved = responses[i]?.body;
+    if (!pinned.has(id) || isFailed(responses[i]) || !moved?.id) return [];
+    return [{ from: id, to: moved.id, folderId: moved.parentFolderId || folderId }];
+  });
 }
 
 const sourceFolders = (messages: Message[]) => Array.from(new Set(messages.map(m => m.parentFolderId).filter(Boolean) as string[]));
@@ -567,6 +639,8 @@ export const moveMessages = createAsyncThunk<{ ids: string[]; destinationId: str
       const failedIds = ids.filter((_id, i) => isFailed(responses[i]));
       const newIds = responses.filter(r => !isFailed(r)).map(r => r.body?.id).filter(Boolean) as string[];
       dispatch(mailSlice.actions.messagesMoved(newIds));
+      const pins = movedPins(getState(), ids, responses, destinationId);
+      if (pins.length) dispatch(mailSlice.actions.pinsMoved(pins));
       refreshDestination(dispatch, getState(), destinationId, originals.length < ids.length);
       if (failedIds.length) {
         dispatch(mailSlice.actions.messagesRestored({ messages: originals.filter(m => failedIds.includes(m.id!)), lists }));
@@ -642,6 +716,11 @@ export const deleteMessages = createAsyncThunk<string[], { ids: string[]; perman
         softIds.length ? messagesApi.deleteMessages(softIds, false) : Promise.resolve([]),
       ]);
       const [hardResponses, softResponses] = settled.map(r => r.status === "fulfilled" ? r.value : []);
+      // Undo moves them back, so pins of soft deleted messages are kept
+      const pins = movedPins(getState(), softIds, softResponses);
+      if (pins.length) dispatch(mailSlice.actions.pinsMoved(pins));
+      const purged = hardIds.filter((_id, i) => !isFailed(hardResponses[i]));
+      if (purged.length) dispatch(mailSlice.actions.pinsDropped(purged));
       const failedIds = [
         ...hardIds.filter((_id, i) => isFailed(hardResponses[i])),
         ...softIds.filter((_id, i) => isFailed(softResponses[i])),
@@ -685,6 +764,35 @@ export const requestDelete = (ids: string[], permanent = false): ThunkAction<voi
     dispatch(deleteMessages({ ids, permanent }));
   }
 };
+
+// The sync only reports recent mail, so the rows leave the other tab right here
+export const classifyMessages = createAsyncThunk<void, { ids: string[]; classifyAs: Inference; always?: boolean }, ThunkApi>(
+  "mail/classifyMessages",
+  async ({ ids, classifyAs, always }, { dispatch, getState, rejectWithValue }) => {
+    const senders = new Map<string, NonNullable<Recipient["emailAddress"]>>();
+    ids.forEach(id => {
+      const from = getState().mail.messages[id]?.from?.emailAddress;
+      if (from?.address) senders.set(from.address.toLowerCase(), from);
+    });
+    await dispatch(updateMessages({ ids, props: { inferenceClassification: classifyAs } }));
+    const changed = ids.filter(id => getState().mail.messages[id]?.inferenceClassification === classifyAs);
+    if (changed.length) dispatch(mailSlice.actions.messagesReclassified({ ids: changed, classifyAs }));
+    if (!always || !changed.length || !senders.size) return;
+    try {
+      for (const sender of senders.values()) await messagesApi.createInferenceOverride(sender, classifyAs);
+      // t("Messages from {{sender}} will always go to Focused")
+      // t("Messages from {{sender}} will always go to Other")
+      dispatch(pushAlertStack({
+        message: classifyAs === "focused" ? "Messages from {{sender}} will always go to Focused" : "Messages from {{sender}} will always go to Other",
+        params: { sender: Array.from(senders.values(), s => s.name || s.address!).join(", ") },
+        severity: "success",
+      }));
+    } catch (err) {
+      dispatch(alertError(err));
+      return rejectWithValue(errorMessage(err));
+    }
+  },
+);
 
 export const loadCategories = createAsyncThunk<OutlookCategory[], void, ThunkApi>(
   "mail/loadCategories",
@@ -978,6 +1086,8 @@ export const discardCompose = createAsyncThunk<number, void, ThunkApi>(
   },
 );
 
+const storedPins = loadPinned();
+
 const initialState: MailState = {
   folders: [],
   foldersLoading: false,
@@ -992,7 +1102,8 @@ const initialState: MailState = {
   lists: {},
   categories: [],
   categoriesLoaded: false,
-  pinned: loadPinned(),
+  pinned: storedPins.map(pin => pin.id),
+  pinFolders: Object.fromEntries(storedPins.filter(pin => pin.folderId).map(pin => [pin.id, pin.folderId!])),
   selection: [],
   compose: null,
   prefs: loadPrefs(),
@@ -1014,16 +1125,41 @@ function mergeMessages(state: MailState, messages: Message[]) {
   });
 }
 
-function removeFromLists(state: MailState, ids: string[]) {
+function removeFromLists(state: MailState, ids: string[], affected: (list: MessageList) => boolean = () => true) {
   const set = new Set(ids);
-  Object.values(state.lists).forEach(list => {
+  Object.values(state.lists).filter(affected).forEach(list => {
     const before = list.ids.length;
     list.ids = list.ids.filter(id => !set.has(id));
     const removed = before - list.ids.length;
-    if (list.total !== undefined) list.total = Math.max(0, list.total - removed);
+    // Pinned rows from later pages don't move the offset of the next one
+    const extra = list.pinnedIds?.filter(id => set.has(id)).length || 0;
+    if (extra) list.pinnedIds = list.pinnedIds!.filter(id => !set.has(id));
+    if (list.total !== undefined) list.total = Math.max(0, list.total - removed - extra);
     list.nextLink = shiftNextLink(list.nextLink, -removed);
   });
   state.selection = state.selection.filter(id => !set.has(id));
+}
+
+const storePins = (state: MailState) => savePinned(state.pinned.map(id => ({ id, folderId: state.pinFolders[id] })));
+
+function dropPins(state: MailState, ids: string[]) {
+  const set = new Set(ids);
+  state.pinned = state.pinned.filter(id => !set.has(id));
+  ids.forEach(id => { delete state.pinFolders[id]; });
+}
+
+// Result of looking up pinned messages a list load did not bring. Returns the ones to show on top.
+function applyPinLookup(state: MailState, list: MessageList, pins: PinLookup = {}): string[] {
+  const removed = new Set(state.removedIds);
+  const found = Object.values(pins).filter((m): m is Message => Boolean(m?.id) && !removed.has(m!.id!));
+  const gone = Object.keys(pins).filter(id => !pins[id]);
+  mergeMessages(state, found);
+  found.forEach(m => { if (m.parentFolderId) state.pinFolders[m.id!] = m.parentFolderId; });
+  dropPins(state, gone);
+  if (found.length || gone.length) storePins(state);
+  return found
+    .filter(m => m.parentFolderId === list.folderId && (!list.inference || m.inferenceClassification === list.inference) && !list.ids.includes(m.id!))
+    .map(m => m.id!);
 }
 
 function forgetMessages(state: MailState, ids: string[]) {
@@ -1037,8 +1173,9 @@ function forgetMessages(state: MailState, ids: string[]) {
 }
 
 function clearRows(state: MailState, list: MessageList) {
-  state.selection = state.selection.filter(id => !list.ids.includes(id));
+  state.selection = state.selection.filter(id => !list.ids.includes(id) && !list.pinnedIds?.includes(id));
   list.ids = [];
+  list.pinnedIds = undefined;
   list.nextLink = undefined;
   list.total = undefined;
   list.loadMoreError = undefined;
@@ -1144,7 +1281,9 @@ const mailSlice = createSlice({
         const kept = snapshot.ids.filter(id => current.has(id) || restore.has(id));
         const restored = kept.filter(id => !current.has(id)).length;
         list.ids = [...list.ids.filter(id => !before.has(id)), ...kept];
-        if (list.total !== undefined) list.total += restored;
+        const extra = (snapshot.pinnedIds || []).filter(id => restore.has(id) && !list.pinnedIds?.includes(id));
+        if (extra.length) list.pinnedIds = [...(list.pinnedIds || []), ...extra];
+        if (list.total !== undefined) list.total += restored + extra.length;
         list.nextLink = shiftNextLink(list.nextLink, restored);
       });
     },
@@ -1182,10 +1321,41 @@ const mailSlice = createSlice({
       Object.keys(state.lists).filter(k => k.startsWith("search:")).forEach(k => delete state.lists[k]);
     },
     togglePinned(state, action: PayloadAction<string>) {
-      const idx = state.pinned.indexOf(action.payload);
-      if (idx === -1) state.pinned.push(action.payload);
-      else state.pinned.splice(idx, 1);
-      savePinned(state.pinned);
+      const id = action.payload;
+      if (state.pinned.includes(id)) {
+        dropPins(state, [id]);
+      } else {
+        state.pinned.push(id);
+        const folderId = state.messages[id]?.parentFolderId;
+        if (folderId) state.pinFolders[id] = folderId;
+      }
+      storePins(state);
+    },
+    pinsMoved(state, action: PayloadAction<MovedPin[]>) {
+      action.payload.forEach(({ from, to, folderId }) => {
+        state.pinned = state.pinned.map(id => id === from ? to : id);
+        delete state.pinFolders[from];
+        if (folderId) state.pinFolders[to] = folderId;
+      });
+      storePins(state);
+    },
+    pinsDropped(state, action: PayloadAction<string[]>) {
+      dropPins(state, action.payload);
+      storePins(state);
+    },
+    messagesReclassified(state, action: PayloadAction<{ ids: string[]; classifyAs: Inference }>) {
+      const { ids, classifyAs } = action.payload;
+      removeFromLists(state, ids, list => Boolean(list.inference) && list.inference !== classifyAs);
+    },
+    // Puts a favorite in front of another one, or last
+    moveFavoriteFolder(state, action: PayloadAction<{ id: string; beforeId?: string }>) {
+      const { id, beforeId } = action.payload;
+      if (id === beforeId || !state.favoriteFolders.includes(id)) return;
+      const rest = state.favoriteFolders.filter(f => f !== id);
+      const idx = beforeId ? rest.indexOf(beforeId) : -1;
+      rest.splice(idx === -1 ? rest.length : idx, 0, id);
+      state.favoriteFolders = rest;
+      saveFavorites(state.favoriteFolders);
     },
     toggleFolderExpanded(state, action: PayloadAction<string>) {
       const idx = state.expandedFolders.indexOf(action.payload);
@@ -1284,11 +1454,45 @@ const mailSlice = createSlice({
       })
       .addCase(deleteFolder.fulfilled, (state, action) => {
         folderLoadOutdated(state);
+        // Subfolders go with it and keep their ids below Deleted Items
+        const gone = new Set([action.payload, ...subtreeIds(findFolder(state.folders, action.payload))]);
         state.folders = removeFolder(state.folders, action.payload);
-        delete state.detachedFolders[action.payload];
-        delete state.lists[listKey(action.payload)];
-        delete state.sync[action.payload];
-        state.favoriteFolders = state.favoriteFolders.filter(id => id !== action.payload);
+        gone.forEach(id => {
+          delete state.detachedFolders[id];
+          delete state.lists[listKey(id)];
+          delete state.sync[id];
+        });
+        state.favoriteFolders = state.favoriteFolders.filter(id => !gone.has(id));
+        state.expandedFolders = state.expandedFolders.filter(id => !gone.has(id));
+        saveFavorites(state.favoriteFolders);
+        saveExpanded(state.expandedFolders);
+      })
+      .addCase(moveFolder.fulfilled, (state, action) => {
+        const { id, destinationId } = action.meta.arg;
+        const folder = findFolder(state.folders, id);
+        if (!folder) return;
+        folderLoadOutdated(state);
+        const moved = { ...folder, id: action.payload.id || id, parentFolderId: action.payload.parentFolderId || destinationId };
+        state.folders = removeFolder(state.folders, id);
+        if (destinationId === ROOT_FOLDER) {
+          state.folders = sortFolders([...state.folders, moved]);
+          return;
+        }
+        // Children that were never loaded arrive when the target is expanded
+        state.folders = mapFolders(state.folders, f => f.id !== destinationId ? f : {
+          ...f,
+          childFolderCount: (f.childFolderCount || 0) + 1,
+          childFolders: f.childFolders?.length || !f.childFolderCount ? sortFolders([...(f.childFolders || []), moved]) : f.childFolders,
+        });
+      })
+      .addCase(loadAllFolders.fulfilled, (state, action) => {
+        const loaded = action.payload;
+        if (Object.keys(loaded).length === 0) return;
+        const attach = (list: ExtendedMailFolder[]): ExtendedMailFolder[] => list.map(f => {
+          const children = (!f.childFolders?.length && loaded[f.id!]) || f.childFolders;
+          return children ? { ...f, childFolders: sortFolders(attach(children)) } : f;
+        });
+        state.folders = attach(state.folders);
       })
       .addCase(markFolderRead.fulfilled, (state, action) => {
         folderLoadOutdated(state);
@@ -1332,6 +1536,7 @@ const mailSlice = createSlice({
         const messages = action.payload.messages.filter(m => m.id && !removed.has(m.id));
         mergeMessages(state, messages);
         list.ids = messages.map(m => m.id!);
+        list.pinnedIds = applyPinLookup(state, list, action.payload.pins);
         list.nextLink = action.payload.nextLink;
         list.total = action.payload.total;
         list.loading = false;
@@ -1528,7 +1733,7 @@ const mailSlice = createSlice({
 
 export const {
   messagesReceived, messagesPatched, messagesRemoved, messagesMoved, listsInvalidated, messagesRestored, setSelection, toggleSelection, clearSelection,
-  setListFilter, setListSort, clearSearchLists, togglePinned, toggleFolderExpanded, toggleFavoriteFolder,
+  setListFilter, setListSort, clearSearchLists, togglePinned, toggleFolderExpanded, toggleFavoriteFolder, moveFavoriteFolder,
   updatePrefs, composeMinimized, composeClosed, clearNewArrivals, adjustUnreadCount, deleteConfirmRequested, deleteConfirmClosed,
 } = mailSlice.actions;
 

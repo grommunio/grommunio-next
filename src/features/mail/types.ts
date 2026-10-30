@@ -24,6 +24,8 @@ export type MessageList = {
   // Graph can't combine other sorts with a filter
   sort: MailSort;
   ids: string[];
+  // Pinned messages of the folder that lie outside the loaded pages
+  pinnedIds?: string[];
   nextLink?: string;
   total?: number;
   // Results of older loads are dropped
@@ -46,6 +48,7 @@ export type MailPrefs = {
   markAsRead: "onSelect" | "afterDelay" | "never";
   markAsReadDelay: number;
   focusedInbox: boolean;
+  focusedTab: Inference;
   showPreview: boolean;
   showAvatars: boolean;
   signature: string;
@@ -96,6 +99,12 @@ export type ComposeState = {
   minimized: boolean;
 };
 
+// Pins are local, the folder tells which list has to fetch the message
+export type PinnedMessage = {
+  id: string;
+  folderId?: string;
+};
+
 export type DeleteRequest = {
   ids: string[];
   permanent: boolean;
@@ -129,6 +138,7 @@ export type MailState = {
   categories: OutlookCategory[];
   categoriesLoaded: boolean;
   pinned: string[];
+  pinFolders: Record<string, string>;
   selection: string[];
   compose: ComposeState | null;
   prefs: MailPrefs;

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import DOMPurify from "dompurify";
-import { dateGroup, formatListDate, formatRecipient, isValidEmail, normalizeCid, prepareMailHtml, previewText, recipientsSummary, splitAddresses, toRecipient } from "../utils";
+import { dateGroup, emlFileName, formatListDate, formatRecipient, isValidEmail, normalizeCid, prepareMailHtml, previewText, recipientsSummary, splitAddresses, toRecipient } from "../utils";
 import { purify, replaceInlineImageSources, tinymceLanguage } from "../utils-compose";
 
 const now = new Date("2024-09-11T15:00:00"); // Wednesday
@@ -145,5 +145,14 @@ describe("compose helpers", () => {
     const html = '<p><img src="blob:http://app/123" alt=""><img src="https://x/y.png"></p>';
     expect(replaceInlineImageSources(html, new Map([["blob:http://app/123", "cid:abc@grommunio"]])))
       .toBe('<p><img src="cid:abc@grommunio" alt=""><img src="https://x/y.png"></p>');
+  });
+});
+
+describe("emlFileName", () => {
+  it("builds a file name the file system accepts", () => {
+    expect(emlFileName("Re: Q3/Q4 \"plan\"?")).toBe("Re Q3 Q4 plan.eml");
+    expect(emlFileName("  ...  ")).toBe("message.eml");
+    expect(emlFileName(null)).toBe("message.eml");
+    expect(emlFileName("x".repeat(300))).toHaveLength(104);
   });
 });

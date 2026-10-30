@@ -30,6 +30,8 @@ type MessageListProps = {
   onFocusedTab?: (tab: "focused" | "other") => void;
   onSelect: (message: Message, e: MouseEvent | KeyboardEvent) => void;
   onNavigate: (row: ListRow) => void;
+  // Shift+Arrow: select from the row the range started at up to the target
+  onExtendSelection: (from: ListRow, to: ListRow) => void;
   onCheck: (message: Message) => void;
   onCheckAll: (checked: boolean) => void;
   onContextMenu: (message: Message, position: { top: number; left: number }) => void;
@@ -80,7 +82,7 @@ const SORTS: Array<{ value: MailSortField; label: string }> = [
 
 const MessageList = ({
   folder, list, messages, rows, selectedRowId, expanded, selection, pinned, isSearch, focusedTab, onFocusedTab,
-  onSelect, onNavigate, onCheck, onCheckAll, onContextMenu, onLoadMore, onRefresh, onFilter, onSort,
+  onSelect, onNavigate, onExtendSelection, onCheck, onCheckAll, onContextMenu, onLoadMore, onRefresh, onFilter, onSort,
   onDelete, onArchive, onToggleFlag, onToggleRead, onTogglePin, onDragStart,
   onToggleExpand, onSelectConversation, onCheckConversation, onConversationContextMenu, onConversationAction, onConversationDragStart,
 }: MessageListProps) => {
@@ -105,6 +107,10 @@ const MessageList = ({
   const pinnedSet = useMemo(() => new Set(pinned), [pinned]);
   const selectionSet = useMemo(() => new Set(selection), [selection]);
   const canGroup = conversationViewApplies(true, folder?.wellKnownName, isSearch);
+  // "Select all" only reaches the loaded pages, say so
+  const selectedLabel = list?.nextLink && list.total !== undefined ?
+    t("{{count}} of {{total}} selected", { count: selection.length, total: list.total }) :
+    t("{{count}} selected", { count: selection.length });
 
   // Infinite scroll. Re-observe after each load, the sentinel may never leave the viewport
   useEffect(() => {
@@ -201,7 +207,8 @@ const MessageList = ({
     }
     e.preventDefault();
     if (next && next !== current) {
-      onNavigate(next);
+      if (e.shiftKey) onExtendSelection(current, next);
+      else onNavigate(next);
       root().querySelector<HTMLElement>(`[data-row-id="${CSS.escape(next.id)}"]`)?.focus();
     }
   };
@@ -232,14 +239,14 @@ const MessageList = ({
           sx={{ p: 0.5 }}
           inputProps={{ "aria-label": t("Select all") }}
         />
-        {folder?.wellKnownName === "inbox" && prefs.focusedInbox && onFocusedTab && !isSearch ? (
+        {folder?.wellKnownName === "inbox" && prefs.focusedInbox && onFocusedTab && !isSearch && !selectionMode ? (
           <Tabs value={focusedTab || "focused"} onChange={(_e, v) => onFocusedTab(v)} sx={{ minHeight: 36, flex: 1 }} TabIndicatorProps={{ sx: { height: 2 } }}>
             <Tab value="focused" label={t("Focused")} sx={{ minHeight: 36, py: 0 }} />
             <Tab value="other" label={t("Other")} sx={{ minHeight: 36, py: 0 }} />
           </Tabs>
         ) : (
           <Typography variant="subtitle2" noWrap sx={{ flex: 1, px: 0.5 }}>
-            {isSearch ? t("Search results") : selectionMode ? t("{{count}} selected", { count: selection.length }) : ""}
+            {isSearch ? t("Search results") : selectionMode ? selectedLabel : ""}
             {!isSearch && !selectionMode && list?.total !== undefined && filter === "all" && (
               <Typography component="span" variant="caption" color="text.secondary">{list.total}</Typography>
             )}

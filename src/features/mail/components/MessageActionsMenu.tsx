@@ -3,16 +3,18 @@
 
 import { Divider, ListItemIcon, ListItemText, Menu, MenuItem } from "@mui/material";
 import {
-  ArchiveOutlined, ContentCopy, DeleteForeverOutlined, DeleteOutline, DraftsOutlined, DriveFileMoveOutlined,
-  Flag, FlagOutlined, Forward, LabelOutlined, MailOutline, PriorityHigh, Print, PushPin, PushPinOutlined,
-  ReportGmailerrorredOutlined, Reply, ReplyAll, Code, Inbox,
+  ArchiveOutlined, Block, ContentCopy, DeleteForeverOutlined, DeleteOutline, DraftsOutlined, DriveFileMoveOutlined,
+  FileDownloadOutlined, Flag, FlagOutlined, Forward, LabelOutlined, MailOutline, PersonSearchOutlined, PriorityHigh, Print, PushPin,
+  PushPinOutlined, ReportGmailerrorredOutlined, Reply, ReplyAll, Code, Inbox, RuleFolderOutlined, SwapHoriz,
 } from "@mui/icons-material";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import useMailActions from "../useMailActions";
 import MoveToMenu from "./MoveToMenu";
 import CategoryMenu from "./CategoryMenu";
+import ConfirmDialog from "../../../components/common/ConfirmDialog";
 import { useTypeSelector } from "../../../store";
+import { selectOwnAddress } from "../mailSlice";
 
 type MessageActionsMenuProps = {
   ids: string[];
@@ -23,24 +25,36 @@ type MessageActionsMenuProps = {
   // for printing
   bodyHtml?: string;
   compact?: boolean;
+  // Runs a search for the sender's mail
+  onFindFromSender?: (address: string) => void;
 };
 
-const MessageActionsMenu = ({ ids, anchorEl, anchorPosition, open, onClose, bodyHtml, compact }: MessageActionsMenuProps) => {
+type SubMenu = "move" | "copy" | "categories" | "rule";
+
+const MessageActionsMenu = ({ ids, anchorEl, anchorPosition, open, onClose, bodyHtml, compact, onFindFromSender }: MessageActionsMenuProps) => {
   const { t } = useTranslation();
   const actions = useMailActions(ids);
   // The main menu closes (and its ids may be cleared) before a sub menu opens
   const [subIds, setSubIds] = useState<string[]>([]);
   const subActions = useMailActions(subIds);
   const pinned = useTypeSelector(state => state.mail.pinned);
-  const [sub, setSub] = useState<"move" | "copy" | "categories" | null>(null);
+  const focusedInbox = useTypeSelector(state => state.mail.prefs.focusedInbox);
+  const ownAddress = useTypeSelector(selectOwnAddress);
+  const [sub, setSub] = useState<SubMenu | null>(null);
   const [subAnchor, setSubAnchor] = useState<{ top: number; left: number } | undefined>(undefined);
+  const [blocking, setBlocking] = useState(false);
 
   const single = ids.length === 1;
   const isPinned = single && pinned.includes(ids[0]);
+  // Rules and overrides are per sender
+  const sender = single ? actions.first?.from?.emailAddress?.address || undefined : undefined;
+  const foreignSender = sender && sender.toLowerCase() !== ownAddress?.toLowerCase() ? sender : undefined;
+  const otherTab = actions.first?.inferenceClassification === "other" ? "focused" : "other";
+  const canClassify = focusedInbox && actions.isInbox;
 
   const run = (fn: () => void) => () => { fn(); onClose(); };
 
-  const openSub = (type: "move" | "copy" | "categories") => (e: React.MouseEvent<HTMLElement>) => {
+  const openSub = (type: SubMenu) => (e: React.MouseEvent<HTMLElement>) => {
     const rect = e.currentTarget.getBoundingClientRect();
     setSubAnchor({ top: rect.top, left: rect.right });
     setSubIds(ids);
@@ -81,6 +95,18 @@ const MessageActionsMenu = ({ ids, anchorEl, anchorPosition, open, onClose, body
       </MenuItem>
       <MenuItem onClick={openSub("move")}><ListItemIcon><DriveFileMoveOutlined fontSize="small" /></ListItemIcon><ListItemText>{t("Move to…")}</ListItemText></MenuItem>
       <MenuItem onClick={openSub("copy")}><ListItemIcon><ContentCopy fontSize="small" /></ListItemIcon><ListItemText>{t("Copy to…")}</ListItemText></MenuItem>
+      {canClassify ? [
+        <MenuItem key="classify" onClick={run(() => actions.classify(otherTab))}>
+          <ListItemIcon><SwapHoriz fontSize="small" /></ListItemIcon>
+          <ListItemText>{otherTab === "focused" ? t("Move to Focused") : t("Move to Other")}</ListItemText>
+        </MenuItem>,
+        foreignSender ? (
+          <MenuItem key="classifyAlways" onClick={run(() => actions.classify(otherTab, true))}>
+            <ListItemIcon />
+            <ListItemText>{otherTab === "focused" ? t("Always move to Focused") : t("Always move to Other")}</ListItemText>
+          </MenuItem>
+        ) : null,
+      ] : null}
       <Divider />
       <MenuItem onClick={run(actions.toggleRead)}>
         <ListItemIcon>{actions.allRead ? <MailOutline fontSize="small" /> : <DraftsOutlined fontSize="small" />}</ListItemIcon>
@@ -101,8 +127,26 @@ const MessageActionsMenu = ({ ids, anchorEl, anchorPosition, open, onClose, body
         <ListItemIcon><PriorityHigh fontSize="small" /></ListItemIcon>
         <ListItemText>{actions.first?.importance === "high" ? t("Normal importance") : t("High importance")}</ListItemText>
       </MenuItem>
+      {foreignSender ? [
+        <Divider key="d1" />,
+        onFindFromSender ? (
+          <MenuItem key="find" onClick={run(() => onFindFromSender(foreignSender))}>
+            <ListItemIcon><PersonSearchOutlined fontSize="small" /></ListItemIcon>
+            <ListItemText>{t("Find messages from sender")}</ListItemText>
+          </MenuItem>
+        ) : null,
+        <MenuItem key="rule" onClick={openSub("rule")}>
+          <ListItemIcon><RuleFolderOutlined fontSize="small" /></ListItemIcon>
+          <ListItemText>{t("Always move messages from sender…")}</ListItemText>
+        </MenuItem>,
+        <MenuItem key="block" onClick={() => { setSubIds(ids); setBlocking(true); onClose(); }}>
+          <ListItemIcon><Block fontSize="small" /></ListItemIcon>
+          <ListItemText>{t("Block sender")}</ListItemText>
+        </MenuItem>,
+      ] : null}
       {single ? [
         <Divider key="d2" />,
+        <MenuItem key="download" onClick={run(actions.download)}><ListItemIcon><FileDownloadOutlined fontSize="small" /></ListItemIcon><ListItemText>{t("Download")}</ListItemText></MenuItem>,
         bodyHtml !== undefined ? <MenuItem key="print" onClick={run(() => actions.print(bodyHtml))}><ListItemIcon><Print fontSize="small" /></ListItemIcon><ListItemText>{t("Print")}</ListItemText></MenuItem> : null,
         <MenuItem key="source" onClick={run(actions.viewSource)}><ListItemIcon><Code fontSize="small" /></ListItemIcon><ListItemText>{t("View message source")}</ListItemText></MenuItem>,
       ] : null}
@@ -110,11 +154,11 @@ const MessageActionsMenu = ({ ids, anchorEl, anchorPosition, open, onClose, body
     <MoveToMenu
       anchorEl={null}
       anchorPosition={subAnchor}
-      open={sub === "move" || sub === "copy"}
+      open={sub === "move" || sub === "copy" || sub === "rule"}
       onClose={() => setSub(null)}
-      title={sub === "copy" ? t("Copy to") : t("Move to")}
-      excludeId={subActions.first?.parentFolderId || undefined}
-      onSelect={folder => sub === "copy" ? subActions.copy(folder.id!) : subActions.move(folder.id!)}
+      title={sub === "copy" ? t("Copy to") : sub === "rule" ? t("Always move to") : t("Move to")}
+      excludeId={sub === "rule" ? undefined : subActions.first?.parentFolderId || undefined}
+      onSelect={folder => sub === "copy" ? subActions.copy(folder.id!) : sub === "rule" ? subActions.alwaysMoveFromSender(folder.id!) : subActions.move(folder.id!)}
       onNewFolder={sub === "move" ? subActions.moveToNewFolder : undefined}
     />
     <CategoryMenu
@@ -125,6 +169,15 @@ const MessageActionsMenu = ({ ids, anchorEl, anchorPosition, open, onClose, body
       applied={subActions.appliedCategories}
       onToggle={subActions.toggleCategory}
       onClear={subActions.clearCategories}
+    />
+    <ConfirmDialog
+      open={blocking}
+      title={t("Block sender")}
+      description={t("Messages from {{sender}} will be moved to Junk Email from now on.", { sender: subActions.first?.from?.emailAddress?.address })}
+      confirmLabel={t("Block")}
+      destructive
+      onConfirm={subActions.blockSender}
+      onClose={() => setBlocking(false)}
     />
   </>;
 };

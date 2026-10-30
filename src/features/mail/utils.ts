@@ -367,6 +367,13 @@ export function downloadBlob(blob: Blob, name: string) {
   setTimeout(() => URL.revokeObjectURL(url), 10000);
 }
 
+// File name for a saved message, without characters file systems reject
+export function emlFileName(subject?: string | null): string {
+  // eslint-disable-next-line no-control-regex
+  const name = (subject || "").replace(/[\\/:*?"<>|\u0000-\u001f]+/g, " ").replace(/\s+/g, " ").replace(/^[\s.]+|[\s.]+$/g, "").slice(0, 100).trim();
+  return (name || "message") + ".eml";
+}
+
 // Well-known name where possible, otherwise the id
 export function folderSlug(folder: ExtendedMailFolder): string {
   return folder.wellKnownName !== "custom" ? folder.wellKnownName : encodeURIComponent(folder.id || "");

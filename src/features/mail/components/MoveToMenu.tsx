@@ -2,11 +2,12 @@
 // SPDX-FileCopyrightText: 2024 grommunio GmbH
 
 import { Box, Divider, InputBase, ListItemIcon, ListItemText, Menu, MenuItem, Typography } from "@mui/material";
-import { CreateNewFolderOutlined, FolderOutlined, Search } from "@mui/icons-material";
-import { useMemo, useState } from "react";
+import { CreateNewFolderOutlined, FolderOutlined, Search, VerticalAlignTop } from "@mui/icons-material";
+import { useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { useTypeSelector } from "../../../store";
+import { useTypeDispatch, useTypeSelector } from "../../../store";
 import { selectFlatFolders } from "../selectors";
+import { loadAllFolders } from "../mailSlice";
 import { folderLabel } from "./FolderPane";
 import type { ExtendedMailFolder } from "../../../types/messages";
 
@@ -18,6 +19,10 @@ type MoveToMenuProps = {
   onSelect: (folder: ExtendedMailFolder) => void;
   onNewFolder?: (displayName: string) => void;
   excludeId?: string;
+  // Further folders that are no valid target
+  isExcluded?: (folder: ExtendedMailFolder) => boolean;
+  // Offers the top level as a target, for moving folders
+  onSelectRoot?: () => void;
   title?: string;
 };
 
@@ -25,15 +30,22 @@ export function focusFirstItem(from: HTMLElement) {
   from.closest<HTMLElement>("[role='menu']")?.querySelector<HTMLElement>("[role^='menuitem']:not([aria-disabled='true'])")?.focus();
 }
 
-const MoveToMenu = ({ anchorEl, anchorPosition, open, onClose, onSelect, onNewFolder, excludeId, title }: MoveToMenuProps) => {
+const MoveToMenu = ({ anchorEl, anchorPosition, open, onClose, onSelect, onNewFolder, excludeId, isExcluded, onSelectRoot, title }: MoveToMenuProps) => {
   const { t } = useTranslation();
+  const dispatch = useTypeDispatch();
   const folders = useTypeSelector(selectFlatFolders);
   const [query, setQuery] = useState("");
+  const searching = Boolean(query.trim());
+
+  // Branches never opened in the folder pane are not in the tree yet
+  useEffect(() => {
+    if (open) dispatch(loadAllFolders());
+  }, [open]);
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
-    return folders.filter(f => f.id !== excludeId && (!q || folderLabel(f, t).toLowerCase().includes(q)));
-  }, [folders, query, excludeId, t]);
+    return folders.filter(f => f.id !== excludeId && !isExcluded?.(f) && (!q || folderLabel(f, t).toLowerCase().includes(q)));
+  }, [folders, query, excludeId, isExcluded, t]);
 
   const handleClose = () => {
     setQuery("");
@@ -69,10 +81,22 @@ const MoveToMenu = ({ anchorEl, anchorPosition, open, onClose, onSelect, onNewFo
         />
       </Box>
       {/* Items must be direct children of the menu list for arrow-key navigation */}
+      {onSelectRoot && !searching && (
+        <MenuItem onClick={() => { onSelectRoot(); handleClose(); }}>
+          <ListItemIcon><VerticalAlignTop fontSize="small" /></ListItemIcon>
+          <ListItemText>{t("Top level")}</ListItemText>
+        </MenuItem>
+      )}
       {filtered.map(folder => (
-        <MenuItem key={folder.id} onClick={() => { onSelect(folder); handleClose(); }} sx={{ pl: 2 + folder.depth * 1.5 }}>
+        <MenuItem key={folder.id} onClick={() => { onSelect(folder); handleClose(); }} sx={{ pl: searching ? 2 : 2 + folder.depth * 1.5 }}>
           <ListItemIcon><FolderOutlined fontSize="small" /></ListItemIcon>
-          <ListItemText primaryTypographyProps={{ noWrap: true }}>{folderLabel(folder, t)}</ListItemText>
+          {/* Search hits lose the indentation, the path tells where they are */}
+          <ListItemText
+            primary={folderLabel(folder, t)}
+            secondary={searching && folder.ancestors.length ? folder.ancestors.map(a => folderLabel(a, t)).join(" / ") : undefined}
+            primaryTypographyProps={{ noWrap: true }}
+            secondaryTypographyProps={{ noWrap: true, variant: "caption" }}
+          />
         </MenuItem>
       ))}
       {filtered.length === 0 && <Typography variant="body2" sx={{ px: 2, py: 1, color: "text.secondary" }}>{t("No folders found")}</Typography>}

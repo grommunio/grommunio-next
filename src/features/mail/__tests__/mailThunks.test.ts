@@ -2,9 +2,9 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { combineReducers, configureStore } from "@reduxjs/toolkit";
 import type { Message } from "microsoft-graph";
 import mailReducer, {
-  adjustUnreadCount, composeClosed, createComposeState, deleteMessages, emptyFolder, loadFolders, loadMessageDetails, loadMessages,
-  messagesRemoved, moveMessages, requestDelete, revalidateList, saveDraft, sendCompose, setSelection, syncFolder, toggleFavoriteFolder,
-  toggleFolderExpanded, updateMessages, updatePrefs,
+  adjustUnreadCount, classifyMessages, composeClosed, createComposeState, deleteFolder, deleteMessages, emptyFolder, loadAllFolders,
+  loadFolders, loadMessageDetails, loadMessages, messagesReceived, messagesRemoved, moveMessages, requestDelete, revalidateList, saveDraft,
+  sendCompose, setSelection, syncFolder, toggleFavoriteFolder, toggleFolderExpanded, togglePinned, updateMessages, updatePrefs,
 } from "../mailSlice";
 import { ApiError } from "../../../api/graph";
 import alertsReducer from "../../alerts/alertsSlice";
@@ -29,12 +29,15 @@ vi.mock("../../../api/messages", () => ({
   getAttachments: vi.fn(),
   getMessage: vi.fn(),
   getMessagesPage: vi.fn(),
+  getMessagesById: vi.fn(),
+  createInferenceOverride: vi.fn(),
 }));
 vi.mock("../../../api/folders", () => ({
   getMailFolders: vi.fn(),
   getChildFolders: vi.fn(),
   getFoldersById: vi.fn(),
   emptyFolder: vi.fn(),
+  deleteMailFolder: vi.fn(),
 }));
 
 const api = vi.mocked(messagesApi);
@@ -501,5 +504,93 @@ describe("compose", () => {
     await pending;
     expect(store.getState().mail.compose).toBeNull();
     expect(api.deleteMessage).toHaveBeenCalledWith("reply-draft", true);
+  });
+});
+
+describe("folder changes", () => {
+  it("reloads the tree after deleting a folder", async () => {
+    const store = makeStore();
+    folderApi.deleteMailFolder.mockResolvedValue(undefined);
+    folderApi.getMailFolders.mockResolvedValue({ value: FOLDERS.filter(f => f.id !== "other"), count: 3 });
+    await run(store, deleteFolder("other"));
+    await vi.waitFor(() => expect(folderApi.getMailFolders).toHaveBeenCalledTimes(2));
+    expect(folderApi.deleteMailFolder).toHaveBeenCalledWith("other");
+    expect(store.getState().mail.folders.map(f => f.id)).not.toContain("other");
+  });
+
+  it("loads every branch that is not in the tree yet", async () => {
+    const store = makeStore();
+    const child = (id: string, parentFolderId: string, childFolderCount = 0): ExtendedMailFolder =>
+      ({ id, displayName: id, parentFolderId, wellKnownName: "custom", childFolderCount });
+    store.dispatch(loadFolders.fulfilled(FOLDERS.map(f => f.id === "other" ? { ...f, childFolders: undefined, childFolderCount: 1 } : f), "tree"));
+    folderApi.getChildFolders.mockImplementation(async id => id === "other" ? [child("o1", "other", 1)] : id === "o1" ? [child("o2", "o1")] : []);
+    await run(store, loadAllFolders());
+    expect(folderApi.getChildFolders.mock.calls.map(c => c[0])).toEqual(["other", "o1"]);
+    const other = store.getState().mail.folders.find(f => f.id === "other");
+    expect(other?.childFolders?.[0].childFolders?.[0].id).toBe("o2");
+    // Nothing is missing any more
+    await run(store, loadAllFolders());
+    expect(folderApi.getChildFolders).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe("pins", () => {
+  it("fetches pinned messages of the folder that the first page lacks", async () => {
+    const store = makeStore();
+    store.dispatch(messagesReceived([msg("old", "inbox"), msg("x", "other")]));
+    ["old", "x", "a"].forEach(id => store.dispatch(togglePinned(id)));
+    api.getMessagesPage.mockResolvedValue({ value: [msg("a", "inbox"), msg("b", "inbox")], nextLink: "u?$skip=2", count: 40 });
+    api.getMessagesById.mockResolvedValue({ old: msg("old", "inbox") });
+    await run(store, loadMessages({ folderId: "inbox" }));
+    // "a" is on the page, "x" is pinned in another folder
+    expect(api.getMessagesById).toHaveBeenCalledWith(["old"]);
+    expect(store.getState().mail.lists["folder:inbox"]).toMatchObject({ ids: ["a", "b"], pinnedIds: ["old"], total: 40 });
+  });
+
+  it("keeps a pin on a message that is moved or deleted and undone", async () => {
+    const store = makeStore();
+    loadList(store, "inbox", [msg("a", "inbox"), msg("b", "inbox")]);
+    store.dispatch(togglePinned("a"));
+    api.moveMessages.mockResolvedValue([{ id: "0", status: 201, body: msg("a2", "other") }]);
+    await run(store, moveMessages({ ids: ["a"], destinationId: "other" }));
+    expect(store.getState().mail.pinned).toEqual(["a2"]);
+    expect(store.getState().mail.pinFolders).toEqual({ a2: "other" });
+
+    api.deleteMessages.mockImplementation(async (ids, permanent) => ids.map((_id, i) => ({ id: String(i), status: permanent ? 204 : 201, body: permanent ? undefined : msg("a3", "deleted") })));
+    await run(store, deleteMessages({ ids: ["a2"] }));
+    expect(store.getState().mail.pinFolders).toEqual({ a3: "deleted" });
+    await run(store, deleteMessages({ ids: ["a3"], permanent: true }));
+    expect(store.getState().mail.pinned).toEqual([]);
+  });
+});
+
+describe("classifyMessages", () => {
+  const sender = { name: "News", address: "news@example.com" };
+
+  it("takes reclassified rows out of the other tab and can remember the sender", async () => {
+    const store = makeStore();
+    const arg = { folderId: "inbox", inference: "focused" as const };
+    store.dispatch(loadMessages.pending("r", arg));
+    store.dispatch(loadMessages.fulfilled({
+      key: "folder:inbox", total: 30, nextLink: "u?$skip=2",
+      messages: [msg("a", "inbox", { inferenceClassification: "focused", from: { emailAddress: sender } }), msg("b", "inbox", { inferenceClassification: "focused" })],
+    }, "r", arg));
+    api.patchMessage.mockResolvedValue({ id: "a", inferenceClassification: "other" });
+    await run(store, classifyMessages({ ids: ["a"], classifyAs: "other", always: true }));
+    expect(api.patchMessage).toHaveBeenCalledWith({ id: "a" }, { inferenceClassification: "other" });
+    expect(api.createInferenceOverride).toHaveBeenCalledWith(sender, "other");
+    expect(store.getState().mail.lists["folder:inbox"]).toMatchObject({ ids: ["b"], total: 29, nextLink: "u?$skip=1" });
+    expect(store.getState().mail.messages.a.inferenceClassification).toBe("other");
+  });
+
+  it("leaves the row where it is when the change fails", async () => {
+    const store = makeStore();
+    const arg = { folderId: "inbox", inference: "focused" as const };
+    store.dispatch(loadMessages.pending("r", arg));
+    store.dispatch(loadMessages.fulfilled({ key: "folder:inbox", messages: [msg("a", "inbox", { inferenceClassification: "focused" })] }, "r", arg));
+    api.patchMessage.mockRejectedValue(new ApiError("offline", 0));
+    await run(store, classifyMessages({ ids: ["a"], classifyAs: "other", always: true }));
+    expect(store.getState().mail.lists["folder:inbox"].ids).toEqual(["a"]);
+    expect(api.createInferenceOverride).not.toHaveBeenCalled();
   });
 });

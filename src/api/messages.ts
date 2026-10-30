@@ -2,11 +2,13 @@
 // SPDX-FileCopyrightText: 2020-2024 grommunio GmbH
 
 import { PageCollection } from "@microsoft/microsoft-graph-client";
-import { Attachment, FileAttachment, Message, OutlookCategory } from "microsoft-graph";
+import { Attachment, EmailAddress, FileAttachment, Message, OutlookCategory } from "microsoft-graph";
 import { fileToBase64 } from "../utils";
 import { MessageCategory, MessageListParams } from "../types/messages";
-import { SCROLL_ITEMS } from "../constants";
-import { ApiError, batch, BatchRequest, BatchResponse, client, del, get, getAll, getNextPage, getPage, normalizeError, odataString, Page, patch, post, quoteSearch, request } from "./graph";
+import { ApiError, batch, BatchRequest, BatchResponse, client, del, get, getAll, getBlob, getNextPage, getPage, normalizeError, odataString, Page, patch, post, quoteSearch, request } from "./graph";
+
+// A tall window in compact density shows more than 25 rows
+export const MESSAGE_PAGE_SIZE = 50;
 
 // List view only, the body is loaded on demand
 export const MESSAGE_LIST_SELECT = [
@@ -31,7 +33,7 @@ export async function getMessagesPage(folderId = "inbox", params: MessageListPar
     return getPage<Message>(`/me/mailFolders/${folderId}/messages`, {
       select: MESSAGE_LIST_SELECT,
       search: quoteSearch(search),
-      top: top ?? SCROLL_ITEMS,
+      top: top ?? MESSAGE_PAGE_SIZE,
     });
   }
   return getPage<Message>(`/me/mailFolders/${folderId}/messages`, {
@@ -39,12 +41,12 @@ export async function getMessagesPage(folderId = "inbox", params: MessageListPar
     filter,
     orderby: orderby || "receivedDateTime desc",
     skip,
-    top: top ?? SCROLL_ITEMS,
+    top: top ?? MESSAGE_PAGE_SIZE,
     count: true,
   });
 }
 
-export async function searchMessages(search: string, top = SCROLL_ITEMS): Promise<Page<Message>> {
+export async function searchMessages(search: string, top = MESSAGE_PAGE_SIZE): Promise<Page<Message>> {
   return getPage<Message>("/me/messages", {
     select: MESSAGE_LIST_SELECT,
     search: quoteSearch(search),
@@ -82,6 +84,11 @@ export async function getMessageSource(id: string): Promise<string> {
   } catch (err) {
     throw normalizeError(err);
   }
+}
+
+// Binary, reading the MIME as text would damage 8-bit parts
+export async function getMessageMime(id: string): Promise<Blob> {
+  return getBlob(`/me/messages/${id}/$value`);
 }
 
 export type DeltaResult = {
@@ -239,6 +246,26 @@ export async function messageBatch<T = any>(requests: BatchRequest[]): Promise<B
 
 export async function patchMessages(ids: string[], props: Partial<Message>): Promise<BatchResponse<Message>[]> {
   return messageBatch<Message>(ids.map((id, i) => ({ id: String(i), method: "PATCH", url: `/me/messages/${id}`, body: props })));
+}
+
+// List properties of single messages. null: the message is gone
+export async function getMessagesById(ids: string[]): Promise<Record<string, Message | null>> {
+  const responses = await messageBatch<Message>(ids.map((id, i) => ({
+    id: String(i),
+    method: "GET",
+    url: `/me/messages/${id}?$select=${MESSAGE_LIST_SELECT.join(",")}`,
+  })));
+  const result: Record<string, Message | null> = {};
+  responses.forEach((response, i) => {
+    if (response.status === 200 && response.body?.id) result[ids[i]] = response.body;
+    else if (response.status === 404) result[ids[i]] = null;
+  });
+  return result;
+}
+
+// Future mail of this sender goes to Focused or Other. An existing override is updated.
+export async function createInferenceOverride(sender: EmailAddress, classifyAs: "focused" | "other"): Promise<void> {
+  await post("/me/inferenceClassification/overrides", { classifyAs, senderEmailAddress: { name: sender.name, address: sender.address } });
 }
 
 export async function deleteMessage(id: string, force = false): Promise<void> {

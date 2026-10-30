@@ -38,7 +38,10 @@ export const makeSelectListMessages = (key: string) => createSelector(
     const items = list.ids.map(id => messages[id]).filter(Boolean);
     if (pinned.length === 0) return items;
     const pinnedSet = new Set(pinned);
-    const top = items.filter(m => pinnedSet.has(m.id!));
+    const loaded = new Set(list.ids);
+    // Pinned messages beyond the loaded pages were fetched separately
+    const extra = (list.pinnedIds || []).filter(id => pinnedSet.has(id) && !loaded.has(id)).map(id => messages[id]).filter(Boolean);
+    const top = [...items.filter(m => pinnedSet.has(m.id!)), ...extra];
     if (top.length === 0) return items;
     return [...top, ...items.filter(m => !pinnedSet.has(m.id!))];
   },
@@ -61,12 +64,14 @@ export const makeSelectConversationMessages = (conversationId: string | undefine
   },
 );
 
+export type FlatFolder = ExtendedMailFolder & { depth: number; ancestors: ExtendedMailFolder[] };
+
 export const selectFlatFolders = createSelector([selectFolders], folders => {
-  const result: Array<ExtendedMailFolder & { depth: number }> = [];
-  const walk = (list: ExtendedMailFolder[], depth: number) => list.forEach(f => {
-    result.push({ ...f, depth });
-    if (f.childFolders?.length) walk(f.childFolders, depth + 1);
+  const result: FlatFolder[] = [];
+  const walk = (list: ExtendedMailFolder[], ancestors: ExtendedMailFolder[]) => list.forEach(f => {
+    result.push({ ...f, depth: ancestors.length, ancestors });
+    if (f.childFolders?.length) walk(f.childFolders, [...ancestors, f]);
   });
-  walk(folders, 0);
+  walk(folders, []);
   return result;
 });
