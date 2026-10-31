@@ -11,28 +11,215 @@ function adr(address?: PhysicalAddress | null): string {
   return [";;", esc(address.street), ";", esc(address.city), ";", esc(address.state), ";", esc(address.postalCode), ";", esc(address.countryOrRegion)].join("");
 }
 
-export function contactsToVCard(contacts: Contact[]): string {
+export type VCardPhoto = { type: string; base64: string };
+
+// Lines are limited to 75 characters, continuation lines start with a space
+function fold(line: string): string {
+  const parts: string[] = [];
+  let rest = line;
+  let size = 75;
+  while (rest.length > size) {
+    // never between the halves of a surrogate pair
+    const cut = (rest.charCodeAt(size - 1) & 0xfc00) === 0xd800 ? size - 1 : size;
+    parts.push(rest.slice(0, cut));
+    rest = rest.slice(cut);
+    size = 74;
+  }
+  parts.push(rest);
+  return parts.join("\r\n ");
+}
+
+const hasAddress = (a?: PhysicalAddress | null): a is PhysicalAddress => Boolean(a && Object.values(a).some(Boolean));
+
+// photos by contact id
+export function contactsToVCard(contacts: Contact[], photos: Record<string, VCardPhoto> = {}): string {
   return contacts.map(c => {
     const lines = ["BEGIN:VCARD", "VERSION:3.0"];
+    if (c.id) lines.push(`UID:${esc(c.id)}`);
     lines.push(`FN:${esc(c.displayName)}`);
     lines.push(`N:${esc(c.surname)};${esc(c.givenName)};${esc(c.middleName)};${esc(c.title)};`);
     if (c.nickName) lines.push(`NICKNAME:${esc(c.nickName)}`);
     if (c.companyName || c.department) lines.push(`ORG:${esc(c.companyName)};${esc(c.department)}`);
     if (c.jobTitle) lines.push(`TITLE:${esc(c.jobTitle)}`);
-    (c.emailAddresses || []).forEach((e, i) => e.address && lines.push(`EMAIL;TYPE=INTERNET${i === 0 ? ",PREF" : ""}:${e.address}`));
-    (c.businessPhones || []).forEach(p => lines.push(`TEL;TYPE=WORK,VOICE:${p}`));
-    (c.homePhones || []).forEach(p => lines.push(`TEL;TYPE=HOME,VOICE:${p}`));
-    if (c.mobilePhone) lines.push(`TEL;TYPE=CELL:${c.mobilePhone}`);
-    if (c.businessAddress && Object.values(c.businessAddress).some(Boolean)) lines.push(`ADR;TYPE=WORK:${adr(c.businessAddress)}`);
-    if (c.homeAddress && Object.values(c.homeAddress).some(Boolean)) lines.push(`ADR;TYPE=HOME:${adr(c.homeAddress)}`);
+    (c.emailAddresses || []).forEach((e, i) => e.address && lines.push(`EMAIL;TYPE=INTERNET${i === 0 ? ",PREF" : ""}:${esc(e.address)}`));
+    (c.businessPhones || []).forEach(p => lines.push(`TEL;TYPE=WORK,VOICE:${esc(p)}`));
+    (c.homePhones || []).forEach(p => lines.push(`TEL;TYPE=HOME,VOICE:${esc(p)}`));
+    if (c.mobilePhone) lines.push(`TEL;TYPE=CELL:${esc(c.mobilePhone)}`);
+    (c.imAddresses || []).forEach(im => im && lines.push(`IMPP:${/^[a-z][a-z0-9+.-]*:/i.test(im) ? esc(im) : "im:" + esc(im)}`));
+    if (hasAddress(c.businessAddress)) lines.push(`ADR;TYPE=WORK:${adr(c.businessAddress)}`);
+    if (hasAddress(c.homeAddress)) lines.push(`ADR;TYPE=HOME:${adr(c.homeAddress)}`);
+    if (hasAddress(c.otherAddress)) lines.push(`ADR;TYPE=OTHER:${adr(c.otherAddress)}`);
     // Year 1604 marks a birthday without a year, the same way Apple exports it
     if (birthdayDate(c.birthday)) lines.push(`BDAY${birthdayHasYear(c.birthday) ? "" : ";X-APPLE-OMIT-YEAR=1604"}:${birthdayDate(c.birthday)}`);
-    if (c.businessHomePage) lines.push(`URL:${c.businessHomePage}`);
+    if (c.businessHomePage) lines.push(`URL:${esc(c.businessHomePage)}`);
     if (c.personalNotes) lines.push(`NOTE:${esc(c.personalNotes)}`);
     (c.categories || []).length && lines.push(`CATEGORIES:${(c.categories || []).map(esc).join(",")}`);
+    const photo = c.id ? photos[c.id] : undefined;
+    if (photo) lines.push(`PHOTO;ENCODING=b;TYPE=${photo.type.replace(/^image\//, "").toUpperCase()}:${photo.base64}`);
+    if (c.lastModifiedDateTime) lines.push(`REV:${c.lastModifiedDateTime}`);
     lines.push("END:VCARD");
-    return lines.join("\r\n");
+    return lines.map(fold).join("\r\n");
   }).join("\r\n") + "\r\n";
+}
+
+export type VCardEntry = { contact: Contact; photo?: VCardPhoto };
+
+type VCardLine = { name: string; types: Set<string>; params: Record<string, string>; value: string };
+
+const unescapeText = (v: string) => v.replace(/\\([\s\S])/g, (_m, ch: string) => ch === "n" || ch === "N" ? "\n" : ch);
+
+// Splits at separators that are not escaped with a backslash
+function splitValue(value: string, separator: string): string[] {
+  const out: string[] = [];
+  let current = "";
+  for (let i = 0; i < value.length; i++) {
+    if (value[i] === "\\" && i + 1 < value.length) current += value[i] + value[++i];
+    else if (value[i] === separator) { out.push(current); current = ""; }
+    else current += value[i];
+  }
+  out.push(current);
+  return out.map(part => unescapeText(part).trim());
+}
+
+function decodeQuotedPrintable(value: string, charset?: string): string {
+  const bytes: number[] = [];
+  for (let i = 0; i < value.length; i++) {
+    const hex = value[i] === "=" ? value.slice(i + 1, i + 3) : "";
+    if (/^[0-9a-f]{2}$/i.test(hex)) { bytes.push(parseInt(hex, 16)); i += 2; }
+    else new TextEncoder().encode(value[i]).forEach(b => bytes.push(b));
+  }
+  try {
+    return new TextDecoder(charset || "utf-8").decode(new Uint8Array(bytes));
+  } catch {
+    return new TextDecoder().decode(new Uint8Array(bytes));
+  }
+}
+
+function parseVCardLine(line: string): VCardLine | null {
+  let colon = -1, quoted = false;
+  for (let i = 0; i < line.length && colon === -1; i++) {
+    if (line[i] === '"') quoted = !quoted;
+    else if (line[i] === ":" && !quoted) colon = i;
+  }
+  if (colon === -1) return null;
+  const [rawName, ...rawParams] = line.slice(0, colon).split(";");
+  const types = new Set<string>();
+  const params: Record<string, string> = {};
+  rawParams.forEach(param => {
+    const eq = param.indexOf("=");
+    const key = eq === -1 ? "" : param.slice(0, eq).toUpperCase();
+    const text = (eq === -1 ? param : param.slice(eq + 1)).replace(/"/g, "");
+    // vCard 2.1 writes bare values: TEL;WORK;VOICE and NOTE;QUOTED-PRINTABLE
+    if (!key && /^(QUOTED-PRINTABLE|BASE64|B)$/i.test(text)) params.ENCODING = text.toUpperCase();
+    else if (!key || key === "TYPE") text.split(",").forEach(type => types.add(type.trim().toUpperCase()));
+    else params[key] = text;
+  });
+  let value = line.slice(colon + 1);
+  if ((params.ENCODING || "").toUpperCase() === "QUOTED-PRINTABLE") value = decodeQuotedPrintable(value, params.CHARSET);
+  // A group prefix as in item1.EMAIL carries no meaning here
+  return { name: rawName.slice(rawName.lastIndexOf(".") + 1).toUpperCase(), types, params, value };
+}
+
+function unfoldVCard(text: string): string[] {
+  const lines: string[] = [];
+  let softBreak = false;
+  text.replace(/^\uFEFF/, "").split(/\r\n|\r|\n/).forEach(line => {
+    if (softBreak) lines[lines.length - 1] = lines[lines.length - 1].slice(0, -1) + line;
+    else if (/^[ \t]/.test(line) && lines.length) lines[lines.length - 1] += line.slice(1);
+    else lines.push(line);
+    const last = lines[lines.length - 1];
+    softBreak = last.endsWith("=") && /ENCODING=QUOTED-PRINTABLE|;QUOTED-PRINTABLE/i.test(last.slice(0, last.indexOf(":") + 1));
+  });
+  return lines;
+}
+
+function vcardBirthday(line: VCardLine): string | null {
+  const match = /^(\d{4}|--)-?(\d{2})-?(\d{2})/.exec(line.value.trim());
+  if (!match) return null;
+  const year = match[1] === "--" || line.params["X-APPLE-OMIT-YEAR"] ? "1604" : match[1];
+  return birthdayValue(`${year}-${match[2]}-${match[3]}`);
+}
+
+function vcardPhoto(line: VCardLine): VCardPhoto | undefined {
+  const data = /^data:(image\/[a-z0-9.+-]+);base64,(.*)$/i.exec(line.value.trim());
+  const encoded = /^(B|BASE64)$/i.test(line.params.ENCODING || "");
+  if (!data && !encoded) return undefined;
+  const format = [...line.types].find(type => /^(JPE?G|PNG)$/.test(type));
+  const type = data ? data[1].toLowerCase() : format === "PNG" ? "image/png" : format ? "image/jpeg" : "";
+  const base64 = (data ? data[2] : line.value).replace(/\s/g, "");
+  // The only formats Graph takes
+  return /^image\/(jpeg|png)$/.test(type) && base64 ? { type, base64 } : undefined;
+}
+
+// Reads vCard 2.1, 3.0 and 4.0
+export function vcardToContacts(text: string): VCardEntry[] {
+  const entries: VCardEntry[] = [];
+  let contact: Contact | null = null;
+  let photo: VCardPhoto | undefined;
+  unfoldVCard(text).forEach(raw => {
+    const line = parseVCardLine(raw);
+    if (!line) return;
+    if (line.name === "BEGIN" && line.value.trim().toUpperCase() === "VCARD") { contact = {}; photo = undefined; return; }
+    const c = contact;
+    if (!c) return;
+    const value = unescapeText(line.value).trim();
+    const push = (key: "businessPhones" | "homePhones" | "imAddresses", v: string) => { c[key] = [...(c[key] || []), v]; };
+    switch (line.name) {
+    case "END": {
+      const emails = c.emailAddresses || [];
+      c.displayName = c.displayName || [c.givenName, c.middleName, c.surname].filter(Boolean).join(" ") || c.companyName || emails[0]?.address || "";
+      emails.forEach(e => { e.name = c.displayName; });
+      if (c.displayName) entries.push({ contact: c, photo });
+      contact = null;
+      break;
+    }
+    case "FN": c.displayName = value; break;
+    case "N": {
+      const [surname, givenName, middleName, title] = splitValue(line.value, ";");
+      if (surname) c.surname = surname;
+      if (givenName) c.givenName = givenName;
+      if (middleName) c.middleName = middleName;
+      if (title) c.title = title;
+      break;
+    }
+    case "NICKNAME": if (value) c.nickName = value; break;
+    case "ORG": {
+      const [company, department] = splitValue(line.value, ";");
+      if (company) c.companyName = company;
+      if (department) c.department = department;
+      break;
+    }
+    case "TITLE": if (value) c.jobTitle = value; break;
+    case "EMAIL":
+      if (value && (c.emailAddresses || []).length < 3) c.emailAddresses = [...(c.emailAddresses || []), { address: value }];
+      break;
+    case "TEL":
+      if (!value || line.types.has("FAX")) break;
+      if (line.types.has("CELL") && !c.mobilePhone) c.mobilePhone = value;
+      else if (line.types.has("WORK")) push("businessPhones", value);
+      else if (line.types.has("HOME") || c.mobilePhone) push("homePhones", value);
+      else c.mobilePhone = value;
+      break;
+    case "ADR": {
+      const [, , street, city, state, postalCode, countryOrRegion] = splitValue(line.value, ";");
+      const address = { street: street || "", city: city || "", state: state || "", postalCode: postalCode || "", countryOrRegion: countryOrRegion || "" };
+      const key = line.types.has("WORK") ? "businessAddress" : line.types.has("HOME") ? "homeAddress" : "otherAddress";
+      if (hasAddress(address) && !c[key]) c[key] = address;
+      break;
+    }
+    case "BDAY": {
+      const birthday = vcardBirthday(line);
+      if (birthday) c.birthday = birthday;
+      break;
+    }
+    case "URL": if (value && !c.businessHomePage) c.businessHomePage = value; break;
+    case "NOTE": if (value) c.personalNotes = unescapeText(line.value); break;
+    case "CATEGORIES": c.categories = splitValue(line.value, ",").filter(Boolean); break;
+    case "IMPP": if (value) push("imAddresses", value.replace(/^im:/i, "")); break;
+    case "PHOTO": photo = photo || vcardPhoto(line); break;
+    }
+  });
+  return entries;
 }
 
 const CSV_COLUMNS: Array<[string, (c: Contact) => string]> = [
@@ -41,12 +228,15 @@ const CSV_COLUMNS: Array<[string, (c: Contact) => string]> = [
   ["Last Name", c => c.surname || ""],
   ["Title", c => c.title || ""],
   ["Nickname", c => c.nickName || ""],
+  ["Display Name", c => c.displayName || ""],
   ["E-mail Address", c => c.emailAddresses?.[0]?.address || ""],
   ["E-mail 2 Address", c => c.emailAddresses?.[1]?.address || ""],
   ["E-mail 3 Address", c => c.emailAddresses?.[2]?.address || ""],
   ["Mobile Phone", c => c.mobilePhone || ""],
   ["Business Phone", c => c.businessPhones?.[0] || ""],
+  ["Business Phone 2", c => c.businessPhones?.[1] || ""],
   ["Home Phone", c => c.homePhones?.[0] || ""],
+  ["Home Phone 2", c => c.homePhones?.[1] || ""],
   ["Company", c => c.companyName || ""],
   ["Job Title", c => c.jobTitle || ""],
   ["Department", c => c.department || ""],
@@ -60,17 +250,30 @@ const CSV_COLUMNS: Array<[string, (c: Contact) => string]> = [
   ["Home State", c => c.homeAddress?.state || ""],
   ["Home Postal Code", c => c.homeAddress?.postalCode || ""],
   ["Home Country/Region", c => c.homeAddress?.countryOrRegion || ""],
+  ["Other Street", c => c.otherAddress?.street || ""],
+  ["Other City", c => c.otherAddress?.city || ""],
+  ["Other State", c => c.otherAddress?.state || ""],
+  ["Other Postal Code", c => c.otherAddress?.postalCode || ""],
+  ["Other Country/Region", c => c.otherAddress?.countryOrRegion || ""],
   ["Birthday", c => birthdayDate(c.birthday) || ""],
   ["Web Page", c => c.businessHomePage || ""],
+  ["Categories", c => (c.categories || []).join(";")],
   ["Notes", c => c.personalNotes || ""],
 ];
 
-const csvCell = (v: string) => /[",;\n\r]/.test(v) ? `"${v.replace(/"/g, '""')}"` : v;
+// Spreadsheets run a cell that starts like a formula. Phone numbers such as +49 30 … stay as they are.
+const guardFormula = (v: string) => /^[=@\t\r]/.test(v) || (/^[+-]/.test(v) && !/^[+-][\d\s()./-]+$/.test(v)) ? "'" + v : v;
+
+const csvCell = (value: string) => {
+  const v = guardFormula(value);
+  return /[",;\n\r]/.test(v) ? `"${v.replace(/"/g, '""')}"` : v;
+};
 
 export function contactsToCsv(contacts: Contact[]): string {
   const header = CSV_COLUMNS.map(([name]) => csvCell(name)).join(",");
   const rows = contacts.map(c => CSV_COLUMNS.map(([, get]) => csvCell(get(c))).join(","));
-  return [header, ...rows].join("\r\n") + "\r\n";
+  // Excel only reads the file as UTF-8 when it starts with a BOM
+  return "\uFEFF" + [header, ...rows].join("\r\n") + "\r\n";
 }
 
 // ',' or ';', counted outside quotes in the header
@@ -148,7 +351,9 @@ const CSV_HEADERS = {
   email3: ["E-mail 3 Address", "E-mail 3 - Value", "E-Mail 3: Adresse"],
   mobile: ["Mobile Phone", "Phone 1 - Value", "Mobiltelefon"],
   business: ["Business Phone", "Phone 2 - Value", "Telefon geschäftlich"],
+  business2: ["Business Phone 2", "Telefon geschäftlich 2"],
   home: ["Home Phone", "Telefon privat"],
+  home2: ["Home Phone 2", "Telefon privat 2"],
   company: ["Company", "Organization 1 - Name", "Organization Name", "Firma"],
   job: ["Job Title", "Organization 1 - Title", "Organization Title", "Position"],
   department: ["Department", "Organization 1 - Department", "Organization Department", "Abteilung"],
@@ -162,6 +367,12 @@ const CSV_HEADERS = {
   hState: ["Home State", "Region privat", "Bundesland/Kanton privat"],
   hZip: ["Home Postal Code", "Postleitzahl privat"],
   hCountry: ["Home Country/Region", "Land/Region privat"],
+  oStreet: ["Other Street", "Weitere Straße"],
+  oCity: ["Other City", "Weiterer Ort"],
+  oState: ["Other State", "Weitere Region", "Weiteres Bundesland/Kanton"],
+  oZip: ["Other Postal Code", "Weitere Postleitzahl"],
+  oCountry: ["Other Country/Region", "Weiteres Land/Region"],
+  categories: ["Categories", "Kategorien"],
   birthday: ["Birthday", "Geburtstag"],
   web: ["Web Page", "Website 1 - Value", "Webseite"],
   notes: ["Notes", "Notizen"],
@@ -175,7 +386,8 @@ export function csvToContacts(text: string, dayFirst = dayFirstLocale()): Contac
   (Object.keys(CSV_HEADERS) as Array<keyof typeof CSV_HEADERS>).forEach(key => {
     cols[key] = CSV_HEADERS[key].map(name => header.indexOf(norm(name))).find(idx => idx !== -1) ?? -1;
   });
-  const get = (row: string[], idx: number) => idx >= 0 ? (row[idx] || "").trim() : "";
+  // The quote that guards formula-like cells on export is dropped again
+  const get = (row: string[], idx: number) => idx >= 0 ? (row[idx] || "").trim().replace(/^'(?=[=+\-@\t\r])/, "") : "";
   return rows.slice(1).map(row => {
     const givenName = get(row, cols.first);
     const surname = get(row, cols.last);
@@ -185,8 +397,10 @@ export function csvToContacts(text: string, dayFirst = dayFirstLocale()): Contac
     if (get(row, cols.title)) contact.title = get(row, cols.title);
     if (emails.length) contact.emailAddresses = emails.map(address => ({ address, name: displayName }));
     if (get(row, cols.mobile)) contact.mobilePhone = get(row, cols.mobile);
-    if (get(row, cols.business)) contact.businessPhones = [get(row, cols.business)];
-    if (get(row, cols.home)) contact.homePhones = [get(row, cols.home)];
+    const business = [get(row, cols.business), get(row, cols.business2)].filter(Boolean);
+    if (business.length) contact.businessPhones = business;
+    const home = [get(row, cols.home), get(row, cols.home2)].filter(Boolean);
+    if (home.length) contact.homePhones = home;
     if (get(row, cols.company)) contact.companyName = get(row, cols.company);
     if (get(row, cols.job)) contact.jobTitle = get(row, cols.job);
     if (get(row, cols.department)) contact.department = get(row, cols.department);
@@ -194,6 +408,10 @@ export function csvToContacts(text: string, dayFirst = dayFirstLocale()): Contac
     if (Object.values(bAddr).some(Boolean)) contact.businessAddress = bAddr;
     const hAddr = { street: get(row, cols.hStreet), city: get(row, cols.hCity), state: get(row, cols.hState), postalCode: get(row, cols.hZip), countryOrRegion: get(row, cols.hCountry) };
     if (Object.values(hAddr).some(Boolean)) contact.homeAddress = hAddr;
+    const oAddr = { street: get(row, cols.oStreet), city: get(row, cols.oCity), state: get(row, cols.oState), postalCode: get(row, cols.oZip), countryOrRegion: get(row, cols.oCountry) };
+    if (Object.values(oAddr).some(Boolean)) contact.otherAddress = oAddr;
+    const categories = get(row, cols.categories).split(";").map(c => c.trim()).filter(Boolean);
+    if (categories.length) contact.categories = categories;
     const bday = parseCsvDate(get(row, cols.birthday), dayFirst);
     if (bday) contact.birthday = birthdayValue(bday);
     if (get(row, cols.web)) contact.businessHomePage = get(row, cols.web);

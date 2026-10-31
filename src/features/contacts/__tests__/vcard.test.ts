@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { contactsToCsv, contactsToVCard, csvToContacts, dayFirstLocale, decodeCsv, parseCsv, parseCsvDate } from "../vcard";
+import { contactsToCsv, contactsToVCard, csvToContacts, dayFirstLocale, decodeCsv, parseCsv, parseCsvDate, vcardToContacts } from "../vcard";
 
 describe("parseCsv", () => {
   it("handles quotes, embedded separators and line breaks", () => {
@@ -123,5 +123,91 @@ describe("localised and ANSI files", () => {
     expect(contactsToVCard([{ displayName: "A", birthday: "1980-05-09T22:00:00Z" }])).toContain("BDAY:1980-05-10");
     expect(contactsToVCard([{ displayName: "A", birthday: "1604-05-10T11:59:00Z" }])).toContain("BDAY;X-APPLE-OMIT-YEAR=1604:1604-05-10");
     expect(contactsToCsv([{ displayName: "A", birthday: "1980-05-09T22:00:00Z" }])).toContain("1980-05-10");
+  });
+});
+
+describe("CSV round trip", () => {
+  it("keeps contacts that only have a display name or a company", () => {
+    const back = csvToContacts(contactsToCsv([{ displayName: "Front Desk" }, { displayName: "ACME", companyName: "ACME" }]));
+    expect(back.map(c => c.displayName)).toEqual(["Front Desk", "ACME"]);
+  });
+  it("keeps categories, the other address and second phone numbers", () => {
+    const [back] = csvToContacts(contactsToCsv([{
+      displayName: "Alice", categories: ["Red", "Blue"], otherAddress: { city: "Graz" }, businessPhones: ["+43 1", "+43 2"], homePhones: ["+43 3", "+43 4"],
+    }]));
+    expect(back).toMatchObject({ categories: ["Red", "Blue"], otherAddress: { city: "Graz" }, businessPhones: ["+43 1", "+43 2"], homePhones: ["+43 3", "+43 4"] });
+  });
+  it("starts with a BOM so Excel reads UTF-8", () => {
+    expect(contactsToCsv([{ displayName: "Jörg" }]).charCodeAt(0)).toBe(0xfeff);
+  });
+  it("defuses formulas but leaves phone numbers alone", () => {
+    const csv = contactsToCsv([{ displayName: "=HYPERLINK(\"http://x\")", companyName: "@SUM(A1)", jobTitle: "-1+1", nickName: "+cmd|x", mobilePhone: "+49 (30) 123-45" }]);
+    expect(csv).toContain("\"'=HYPERLINK(\"\"http://x\"\")\"");
+    expect(csv).toContain(",'@SUM(A1),");
+    expect(csv).toContain(",'-1+1,");
+    expect(csv).toContain(",'+cmd|x,");
+    expect(csv).toContain(",+49 (30) 123-45,");
+    const [back] = csvToContacts(csv);
+    expect(back).toMatchObject({ displayName: "=HYPERLINK(\"http://x\")", companyName: "@SUM(A1)", jobTitle: "-1+1", nickName: "+cmd|x", mobilePhone: "+49 (30) 123-45" });
+  });
+});
+
+describe("vCard import", () => {
+  const full = {
+    id: "id1", displayName: "Dr. Alice Example", givenName: "Alice", surname: "Example", middleName: "B.", title: "Dr.", nickName: "Al",
+    companyName: "ACME, Inc.", department: "R;D", jobTitle: "Head", emailAddresses: [{ address: "alice@example.com" }, { address: "a@example.org" }],
+    businessPhones: ["+1 555"], homePhones: ["+1 666"], mobilePhone: "+1 777", imAddresses: ["alice@chat.example.com"],
+    businessAddress: { street: "1 Main St", city: "Vienna", state: "W", postalCode: "1010", countryOrRegion: "Austria" },
+    otherAddress: { city: "Graz" }, birthday: "1980-05-10T11:59:00Z", businessHomePage: "https://example.com/a?b=1,2",
+    personalNotes: "line one\nline two; with, punctuation and a long tail that has to be folded over several lines of the file",
+    categories: ["Red", "Blue, light"], lastModifiedDateTime: "2024-01-01T00:00:00Z",
+  };
+
+  it("reads back what was exported", () => {
+    const vcf = contactsToVCard([full], { id1: { type: "image/png", base64: "aGVsbG8=".repeat(20) } });
+    expect(vcf.split("\r\n").every(line => line.length <= 75)).toBe(true);
+    expect(vcf).toContain("UID:id1");
+    expect(vcf).toContain("REV:2024-01-01T00:00:00Z");
+    const [{ contact, photo }] = vcardToContacts(vcf);
+    expect(contact).toEqual({
+      displayName: full.displayName, givenName: "Alice", surname: "Example", middleName: "B.", title: "Dr.", nickName: "Al",
+      companyName: "ACME, Inc.", department: "R;D", jobTitle: "Head",
+      emailAddresses: [{ address: "alice@example.com", name: full.displayName }, { address: "a@example.org", name: full.displayName }],
+      businessPhones: ["+1 555"], homePhones: ["+1 666"], mobilePhone: "+1 777", imAddresses: ["alice@chat.example.com"],
+      businessAddress: full.businessAddress, otherAddress: { street: "", city: "Graz", state: "", postalCode: "", countryOrRegion: "" },
+      birthday: "1980-05-10T11:59:00Z", businessHomePage: full.businessHomePage, personalNotes: full.personalNotes, categories: ["Red", "Blue, light"],
+    });
+    expect(photo).toEqual({ type: "image/png", base64: "aGVsbG8=".repeat(20) });
+  });
+
+  it("reads vCard 2.1 with quoted-printable values", () => {
+    const vcf = [
+      "BEGIN:VCARD", "VERSION:2.1", "N;CHARSET=ISO-8859-1;ENCODING=QUOTED-PRINTABLE:M=FCller;J=F6rg", "TEL;WORK;VOICE:+43 1", "TEL;CELL:+43 660",
+      "NOTE;ENCODING=QUOTED-PRINTABLE:erste Zeile=0D=0A=", "zweite Zeile", "EMAIL;PREF;INTERNET:j@x.org", "END:VCARD",
+    ].join("\r\n");
+    expect(vcardToContacts(vcf)).toEqual([{
+      contact: {
+        displayName: "Jörg Müller", givenName: "Jörg", surname: "Müller", businessPhones: ["+43 1"], mobilePhone: "+43 660",
+        personalNotes: "erste Zeile\r\nzweite Zeile", emailAddresses: [{ address: "j@x.org", name: "Jörg Müller" }],
+      },
+      photo: undefined,
+    }]);
+  });
+
+  it("reads vCard 4.0 properties, grouped lines and several cards", () => {
+    const vcf = [
+      "BEGIN:VCARD", "VERSION:4.0", "FN:Bob", "item1.EMAIL;TYPE=work:bob@x.org", "BDAY:--0412", "ADR;TYPE=home:;;Street 1;Linz;;4020;Austria",
+      "PHOTO:data:image/jpeg;base64,AAAA", "IMPP:xmpp:bob@x.org", "END:VCARD",
+      "BEGIN:VCARD", "VERSION:3.0", "ORG:Only Company", "PHOTO;ENCODING=b;TYPE=GIF:AAAA", "END:VCARD",
+      "BEGIN:VCARD", "VERSION:3.0", "TEL:123", "END:VCARD",
+    ].join("\n");
+    const entries = vcardToContacts(vcf);
+    expect(entries).toHaveLength(2);
+    expect(entries[0].contact).toMatchObject({
+      displayName: "Bob", emailAddresses: [{ address: "bob@x.org", name: "Bob" }], birthday: "1604-04-12T11:59:00Z",
+      homeAddress: { street: "Street 1", city: "Linz", postalCode: "4020", countryOrRegion: "Austria" }, imAddresses: ["xmpp:bob@x.org"],
+    });
+    expect(entries[0].photo).toEqual({ type: "image/jpeg", base64: "AAAA" });
+    expect(entries[1]).toEqual({ contact: { displayName: "Only Company", companyName: "Only Company" }, photo: undefined });
   });
 });
