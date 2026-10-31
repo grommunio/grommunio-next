@@ -1,11 +1,20 @@
 import { describe, expect, it, vi } from "vitest";
-import reducer, { createContact, deleteContactFolder, deleteContacts, loadContactFolders, loadContactPhoto, loadContacts, updateContact } from "../contactsSlice";
+import reducer, {
+  categorizeContacts, createContact, createContactFolder, deleteContactFolder, deleteContacts, loadContactFolders, loadContactPhoto, loadContacts, moveContacts,
+  setContactsFavorite, updateContact,
+} from "../contactsSlice";
+import { isFavorite } from "../contactUtils";
 import * as api from "../../../api/contacts";
 
-vi.mock("../../../api/contacts", () => ({
+vi.mock("../../../api/contacts", async () => ({
+  ...await vi.importActual<typeof import("../../../api/contacts")>("../../../api/contacts"),
   getContactFolders: vi.fn(async () => [{ id: "f1", displayName: "F1" }]),
   getContactsOfFolders: vi.fn(async () => [{ id: "c1", displayName: "A" }, { id: "c2", displayName: "B", parentFolderId: "f1" }]),
-  getContactsPage: vi.fn(),
+  getContacts: vi.fn(async () => [{ id: "c2", displayName: "B", parentFolderId: "f1" }]),
+  patchContactFavorite: vi.fn(async () => undefined),
+  patchContactsBulk: vi.fn(async (patches: object[]) => ({ ok: patches, failed: 0 })),
+  moveContact: vi.fn(),
+  copyContact: vi.fn(),
   postContact: vi.fn(async (contact: object) => ({ ...contact, id: "new" })),
   patchContact: vi.fn(async (contact: object) => contact),
   putContactPhoto: vi.fn(async () => { throw new Error("too large"); }),
@@ -36,7 +45,7 @@ describe("contacts reducer", () => {
     const dispatch = vi.fn((action: any) => { if (action?.type) state = { contacts: reducer(state.contacts, action) }; return action; });
     await loadContacts({ folderId: "all" })(dispatch as any, () => state, undefined);
     expect(api.getContactsOfFolders).toHaveBeenCalledWith(["f1"]);
-    expect(api.getContactsPage).not.toHaveBeenCalled();
+    expect(api.getContacts).not.toHaveBeenCalled();
     expect(state.contacts.lists["all"].ids).toEqual(["c1", "c2"]);
     expect(state.contacts.lists["all"].total).toBe(2);
   });
@@ -47,6 +56,72 @@ describe("contacts reducer", () => {
     state = reducer(state, loadContacts.fulfilled({ key: "all", contacts: [{ id: "c1", displayName: "B" }], total: 1 }, "r", { folderId: "all" }));
     state = reducer(state, createContact.fulfilled({ contact: { id: "c0", displayName: "A" }, folderId: "f1" }, "r", { contact: {}, folderId: "f1" }));
     expect(state.lists["all"].ids).toEqual(["c0", "c1"]);
+  });
+
+  it("loads a folder completely", async () => {
+    const { dispatch, getState } = harness(initial);
+    await loadContacts({ folderId: "f1" })(dispatch, getState, undefined);
+    expect(api.getContacts).toHaveBeenCalledWith("f1");
+    expect(getState().contacts.lists.f1).toMatchObject({ ids: ["c2"], total: 1, loaded: true });
+  });
+
+  it("lists a contact created without a folder under the default folder", () => {
+    let state = reducer(initial, loadContacts.pending("r", { folderId: "contacts" }));
+    state = reducer(state, loadContacts.pending("r", { folderId: "f1" }));
+    state = reducer(state, createContact.fulfilled({ contact: { id: "c0", displayName: "A" }, folderId: "contacts" }, "r", { contact: {} }));
+    expect(state.lists.contacts.ids).toEqual(["c0"]);
+    expect(state.lists.f1.ids).toEqual([]);
+  });
+
+  it("keeps the parent of a new subfolder", () => {
+    const state = reducer(initial, createContactFolder.fulfilled({ id: "f2", displayName: "Sub" }, "r", { displayName: "Sub", parentFolderId: "f1" }));
+    expect(state.folders).toEqual([{ id: "f2", displayName: "Sub", parentFolderId: "f1" }]);
+  });
+
+  it("marks and unmarks favourites", async () => {
+    const { dispatch, getState } = harness({ ...initial, contacts: { c1: { id: "c1" } } });
+    await setContactsFavorite({ ids: ["c1"], favorite: true })(dispatch, getState, undefined);
+    expect(api.patchContactFavorite).toHaveBeenCalledWith("c1", true);
+    expect(isFavorite(getState().contacts.contacts.c1)).toBe(true);
+    await setContactsFavorite({ ids: ["c1"], favorite: false })(dispatch, getState, undefined);
+    expect(isFavorite(getState().contacts.contacts.c1)).toBe(false);
+  });
+
+  it("only patches the contacts whose categories change", async () => {
+    const { dispatch, getState } = harness({ ...initial, contacts: { c1: { id: "c1", categories: ["Red"] }, c2: { id: "c2", categories: ["Blue"] } } });
+    await categorizeContacts({ ids: ["c1", "c2"], category: "Red", add: true })(dispatch, getState, undefined);
+    expect(api.patchContactsBulk).toHaveBeenCalledWith([{ id: "c2", categories: ["Blue", "Red"] }]);
+    expect(getState().contacts.contacts.c2.categories).toEqual(["Blue", "Red"]);
+    await categorizeContacts({ ids: ["c1", "c2"], category: "Red", add: false })(dispatch, getState, undefined);
+    expect(getState().contacts.contacts.c1.categories).toEqual([]);
+    expect(getState().contacts.contacts.c2.categories).toEqual(["Blue"]);
+  });
+
+  it("replaces moved contacts by their new copies and keeps the ones that failed", async () => {
+    vi.mocked(api.moveContact).mockImplementation(async id => {
+      if (id === "c2") throw new Error("busy");
+      return { id: "n1", displayName: "A", parentFolderId: "f1" };
+    });
+    let contacts = reducer(initial, loadContacts.pending("r", { folderId: "all" }));
+    contacts = reducer(contacts, loadContacts.fulfilled({ key: "all", contacts: [{ id: "c1", displayName: "A" }, { id: "c2", displayName: "B" }], total: 2 }, "r", { folderId: "all" }));
+    contacts = reducer(contacts, loadContacts.pending("r", { folderId: "f1" }));
+    contacts = reducer(contacts, loadContacts.fulfilled({ key: "f1", contacts: [], total: 0 }, "r", { folderId: "f1" }));
+    const { dispatch, getState, actions } = harness({ ...contacts, selection: ["c1", "c2"] });
+    await moveContacts({ ids: ["c1", "c2"], folderId: "f1" })(dispatch, getState, undefined);
+    expect(getState().contacts.lists.all.ids).toEqual(["n1", "c2"]);
+    expect(getState().contacts.lists.f1).toMatchObject({ ids: ["n1"], total: 1 });
+    expect(getState().contacts.contacts.c1).toBeUndefined();
+    expect(getState().contacts.selection).toEqual(["c2"]);
+    expect(alerts(actions)).toMatchObject([{ severity: "warning", params: { count: 1, failed: 1 } }]);
+  });
+
+  it("keeps the originals when contacts are copied", async () => {
+    vi.mocked(api.copyContact).mockResolvedValueOnce({ id: "n2", displayName: "A" });
+    let contacts = reducer(initial, loadContacts.pending("r", { folderId: "all" }));
+    contacts = reducer(contacts, loadContacts.fulfilled({ key: "all", contacts: [{ id: "c1", displayName: "A" }], total: 1 }, "r", { folderId: "all" }));
+    const { dispatch, getState } = harness(contacts);
+    await moveContacts({ ids: ["c1"], folderId: "contacts", copy: true })(dispatch, getState, undefined);
+    expect(getState().contacts.lists.all.ids).toEqual(["c1", "n2"]);
   });
 
   it("removes a deleted folder, its subfolders and their contacts", () => {

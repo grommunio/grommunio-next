@@ -1,6 +1,10 @@
 import { describe, expect, it } from "vitest";
 import type { Contact } from "microsoft-graph";
-import { birthdayDate, birthdayValue, buildContactPayload, ContactDraft, folderWithDescendants, formatBirthday, matchesContact, orderFolders, runLimited, splitDuplicates } from "../contactUtils";
+import {
+  birthdayDate, birthdayValue, buildContactPayload, categoryView, ContactDraft, folderWithDescendants, formatBirthday, isFavorite, listName, matchesContact, orderFolders,
+  parseView, rangeBetween, recipientsOf, runLimited, sectionOf, sortContacts, splitDuplicates,
+} from "../contactUtils";
+import { FAVORITE_PROPERTY } from "../../../api/contacts";
 
 const draft = (c: Partial<ContactDraft> = {}): ContactDraft => ({
   givenName: "", surname: "", displayName: "", jobTitle: "", personalNotes: "",
@@ -138,5 +142,77 @@ describe("runLimited", () => {
     });
     expect(result).toEqual([2, 4, 6, 8, 10, 12]);
     expect(peak).toBe(2);
+  });
+});
+
+describe("other address, chat addresses and children", () => {
+  it("are part of a new contact", () => {
+    const payload = buildContactPayload(draft({ givenName: "A", imAddresses: [" a@chat ", ""], children: ["Kim"], otherAddress: { city: "Graz" } }));
+    expect(payload).toMatchObject({ imAddresses: ["a@chat"], children: ["Kim"], otherAddress: { street: "", city: "Graz", state: "", postalCode: "", countryOrRegion: "" } });
+  });
+  it("are cleared on update", () => {
+    const original: Contact = { id: "1", displayName: "A", imAddresses: ["a@chat"], children: ["Kim"], otherAddress: { city: "Graz" } };
+    const payload = buildContactPayload(draft({ ...original, imAddresses: [""], children: [], otherAddress: { city: "" } } as Partial<ContactDraft>), original);
+    expect(payload).toEqual({ imAddresses: [], children: [], otherAddress: null });
+  });
+});
+
+describe("list order", () => {
+  const anna: Contact = { id: "1", displayName: "Anna Zeller", givenName: "Anna", surname: "Zeller", companyName: "Zeta", createdDateTime: "2024-01-01T00:00:00Z" };
+  const bert: Contact = { id: "2", displayName: "Bert Adam", givenName: "Bert", surname: "Adam", createdDateTime: "2024-03-01T00:00:00Z" };
+  const acme: Contact = { id: "3", displayName: "ACME", companyName: "ACME", createdDateTime: "2024-02-01T00:00:00Z" };
+  const ids = (sort: Parameters<typeof sortContacts>[1]) => sortContacts([anna, bert, acme], sort).map(c => c.id);
+
+  it("sorts by first name, last name, company and creation date", () => {
+    expect(ids("firstName")).toEqual(["3", "1", "2"]);
+    expect(ids("lastName")).toEqual(["3", "2", "1"]);
+    expect(ids("company")).toEqual(["3", "1", "2"]);
+    expect(ids("recent")).toEqual(["2", "3", "1"]);
+  });
+  it("derives the heading from the sort key", () => {
+    expect(sectionOf(anna, "firstName")).toBe("A");
+    expect(sectionOf(anna, "lastName")).toBe("Z");
+    expect(sectionOf(anna, "company")).toBe("Z");
+    expect(sectionOf(bert, "company")).toBe("–");
+    expect(sectionOf(anna, "recent")).toBe("");
+    expect(sectionOf({ displayName: "Özil" }, "firstName")).toBe("O");
+    expect(sectionOf({ displayName: "1st Floor" }, "firstName")).toBe("#");
+  });
+  it("shows the name in the chosen order", () => {
+    expect(listName(anna, "firstLast")).toBe("Anna Zeller");
+    expect(listName(anna, "lastFirst")).toBe("Zeller, Anna");
+    expect(listName(acme, "lastFirst")).toBe("ACME");
+    expect(listName({ emailAddresses: [{ address: "a@x.org" }] }, "lastFirst")).toBe("a@x.org");
+  });
+});
+
+describe("selection and views", () => {
+  it("selects the range between anchor and target", () => {
+    const ids = ["a", "b", "c", "d"];
+    expect(rangeBetween(ids, "b", "d")).toEqual(["b", "c", "d"]);
+    expect(rangeBetween(ids, "d", "b")).toEqual(["b", "c", "d"]);
+    expect(rangeBetween(ids, undefined, "c")).toEqual(["c"]);
+    expect(rangeBetween(ids, "gone", "c")).toEqual(["c"]);
+    expect(rangeBetween(ids, "a", "gone")).toEqual([]);
+  });
+  it("reads the view from the route", () => {
+    expect(parseView(undefined)).toEqual({ kind: "all" });
+    expect(parseView("all")).toEqual({ kind: "all" });
+    expect(parseView("contacts")).toEqual({ kind: "default" });
+    expect(parseView("favorites")).toEqual({ kind: "favorites" });
+    expect(parseView(categoryView("Red category"))).toEqual({ kind: "category", category: "Red category" });
+    expect(parseView("AAMk=")).toEqual({ kind: "folder", folderId: "AAMk=" });
+  });
+  it("recognises favourites whatever the case of the property id", () => {
+    expect(isFavorite({ singleValueExtendedProperties: [{ id: FAVORITE_PROPERTY.toUpperCase(), value: "true" }] })).toBe(true);
+    expect(isFavorite({ singleValueExtendedProperties: [{ id: FAVORITE_PROPERTY, value: "false" }] })).toBe(false);
+    expect(isFavorite({})).toBe(false);
+  });
+  it("collects one address per contact without repeats", () => {
+    expect(recipientsOf([
+      { displayName: "A", emailAddresses: [{ address: "a@x.org" }, { address: "a2@x.org" }] },
+      { displayName: "A again", emailAddresses: [{ address: "A@x.org" }] },
+      { displayName: "No mail" },
+    ])).toEqual([{ address: "a@x.org", name: "A" }]);
   });
 });

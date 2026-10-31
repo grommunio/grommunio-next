@@ -2,6 +2,7 @@
 // SPDX-FileCopyrightText: 2024 grommunio GmbH
 
 import type { Contact, EmailAddress, PhysicalAddress } from "microsoft-graph";
+import { DEFAULT_CONTACTS, FAVORITE_PROPERTY } from "../../api/contacts";
 
 const NO_YEAR = "1604";
 
@@ -30,11 +31,13 @@ const SCALARS = [
   "givenName", "middleName", "surname", "displayName", "nickName", "title", "companyName", "jobTitle", "department",
   "officeLocation", "manager", "assistantName", "businessHomePage", "mobilePhone", "personalNotes", "spouseName", "profession", "birthday",
 ] as const;
-const COLLECTIONS = ["emailAddresses", "businessPhones", "homePhones", "categories"] as const;
-const ADDRESSES = ["businessAddress", "homeAddress"] as const;
+const COLLECTIONS = ["emailAddresses", "businessPhones", "homePhones", "imAddresses", "children", "categories"] as const;
+const ADDRESSES = ["businessAddress", "homeAddress", "otherAddress"] as const;
 const ADDRESS_KEYS: Array<keyof PhysicalAddress> = ["street", "city", "state", "postalCode", "countryOrRegion"];
 
 export type ContactDraft = Contact & { businessPhones: string[]; homePhones: string[]; emailAddresses: EmailAddress[] };
+
+const cleanList = (list?: string[] | null) => (list || []).map(v => v.trim()).filter(Boolean);
 
 const cleanAddress = (a?: PhysicalAddress | null): PhysicalAddress | null => {
   if (!a) return null;
@@ -73,8 +76,10 @@ export function buildContactPayload(draft: ContactDraft, original?: Contact): Co
   // The address label follows a rename unless it was set to something else
   values.emailAddresses = draft.emailAddresses.filter(e => e.address?.trim())
     .map(e => ({ address: e.address!.trim(), name: !e.name || e.name === original?.displayName ? displayName : e.name }));
-  values.businessPhones = draft.businessPhones.map(p => p.trim()).filter(Boolean);
-  values.homePhones = draft.homePhones.map(p => p.trim()).filter(Boolean);
+  values.businessPhones = cleanList(draft.businessPhones);
+  values.homePhones = cleanList(draft.homePhones);
+  values.imAddresses = cleanList(draft.imAddresses);
+  values.children = cleanList(draft.children);
   values.categories = draft.categories || [];
   ADDRESSES.forEach(k => { values[k] = cleanAddress(draft[k]); });
 
@@ -129,6 +134,87 @@ export function folderWithDescendants<F extends { id?: string; parentFolderId?: 
 
 export { runLimited } from "../../api/contacts";
 
+const FAVORITE_ID = FAVORITE_PROPERTY.toLowerCase();
+
+export const isFavorite = (contact: Contact) =>
+  Boolean(contact.singleValueExtendedProperties?.some(p => p.id?.toLowerCase() === FAVORITE_ID && p.value === "true"));
+
+export type ContactSort = "firstName" | "lastName" | "company" | "recent";
+export type NameOrder = "firstLast" | "lastFirst";
+
+// The name a list row shows
+export function listName(contact: Contact, order: NameOrder): string {
+  if (order === "lastFirst" && contact.surname && contact.givenName) return `${contact.surname}, ${contact.givenName}`;
+  return contact.displayName || contact.emailAddresses?.[0]?.address || "";
+}
+
+function sortName(contact: Contact, sort: ContactSort): string {
+  const parts = sort === "lastName" ? [contact.surname, contact.givenName] : [contact.givenName, contact.surname];
+  return parts.filter(Boolean).join(" ") || contact.displayName || contact.emailAddresses?.[0]?.address || "";
+}
+
+const collator = new Intl.Collator(undefined, { sensitivity: "base", numeric: true });
+
+export function sortContacts(contacts: Contact[], sort: ContactSort): Contact[] {
+  const keyed = contacts.map(contact => ({ contact, name: sortName(contact, sort) }));
+  if (sort === "recent") keyed.sort((a, b) => (b.contact.createdDateTime || "").localeCompare(a.contact.createdDateTime || "") || collator.compare(a.name, b.name));
+  // Contacts without a company go last
+  else if (sort === "company") keyed.sort((a, b) => Number(!a.contact.companyName) - Number(!b.contact.companyName)
+    || collator.compare(a.contact.companyName || "", b.contact.companyName || "") || collator.compare(a.name, b.name));
+  else keyed.sort((a, b) => collator.compare(a.name, b.name));
+  return keyed.map(k => k.contact);
+}
+
+// Heading a contact is listed under: a letter, "#" for anything else, a dash for no company, nothing when sorted by date
+export function sectionOf(contact: Contact, sort: ContactSort): string {
+  if (sort === "recent") return "";
+  if (sort === "company" && !contact.companyName) return "–";
+  const text = sort === "company" ? contact.companyName! : sortName(contact, sort);
+  const ch = text.trim().normalize("NFD").charAt(0).toUpperCase();
+  return /[A-Z]/.test(ch) ? ch : "#";
+}
+
+// Everything between the anchor and the target, in list order
+export function rangeBetween(ids: string[], anchor: string | undefined, target: string): string[] {
+  const to = ids.indexOf(target);
+  if (to === -1) return [];
+  const from = anchor ? ids.indexOf(anchor) : -1;
+  if (from === -1) return [target];
+  return ids.slice(Math.min(from, to), Math.max(from, to) + 1);
+}
+
+export type ContactView =
+  | { kind: "all" | "default" | "favorites" }
+  | { kind: "category"; category: string }
+  | { kind: "folder"; folderId: string };
+
+export const FAVORITES_VIEW = "favorites";
+const CATEGORY_PREFIX = "category:";
+
+export const categoryView = (category: string) => CATEGORY_PREFIX + category;
+
+// The folder part of the route also names the views that are no folders
+export function parseView(slug?: string): ContactView {
+  if (!slug || slug === "all") return { kind: "all" };
+  if (slug === DEFAULT_CONTACTS) return { kind: "default" };
+  if (slug === FAVORITES_VIEW) return { kind: "favorites" };
+  if (slug.startsWith(CATEGORY_PREFIX)) return { kind: "category", category: slug.slice(CATEGORY_PREFIX.length) };
+  return { kind: "folder", folderId: slug };
+}
+
+// Distinct addresses of the contacts, first address of each
+export function recipientsOf(contacts: Contact[]): EmailAddress[] {
+  const seen = new Set<string>();
+  const out: EmailAddress[] = [];
+  contacts.forEach(c => {
+    const address = c.emailAddresses?.find(e => e.address)?.address;
+    if (!address || seen.has(address.toLowerCase())) return;
+    seen.add(address.toLowerCase());
+    out.push({ address, name: c.displayName || address });
+  });
+  return out;
+}
+
 const DIACRITICS = /[\u0300-\u036f]/g;
 const fold = (s: string) => s.normalize("NFD").replace(DIACRITICS, "").replace(/ß/g, "ss").toLowerCase();
 const digits = (s: string) => s.replace(/\D/g, "");
@@ -141,7 +227,7 @@ export function matchesContact(contact: Contact, query: string): boolean {
   const text = fold([
     contact.displayName, contact.givenName, contact.middleName, contact.surname, contact.nickName, contact.companyName, contact.department,
     contact.jobTitle, contact.personalNotes, ...(contact.emailAddresses || []).map(e => e.address), ...(contact.imAddresses || []),
-    ...(contact.categories || []), ...phones,
+    ...(contact.children || []), ...(contact.categories || []), ...phones,
   ].filter(Boolean).join("\n"));
   const numbers = phones.map(digits);
   return words.every(word => {

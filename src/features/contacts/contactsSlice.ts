@@ -15,15 +15,14 @@ type ThunkApi = { state: RootState; rejectValue: string };
 type AppThunk = ThunkAction<void, RootState, unknown, UnknownAction>;
 
 export const ALL_CONTACTS = "all";
+export const DEFAULT_CONTACTS = api.DEFAULT_CONTACTS;
 
 export type ContactList = {
   key: string;
   folderId?: string;
   ids: string[];
-  nextLink?: string;
   total?: number;
   loading: boolean;
-  loadingMore: boolean;
   loaded: boolean;
   error?: string;
 };
@@ -58,7 +57,7 @@ async function allFolderIds(state: RootState): Promise<string[]> {
   return folders.map(f => f.id!).filter(Boolean);
 }
 
-export const loadContacts = createAsyncThunk<{ key: string; contacts: Contact[]; nextLink?: string; total?: number }, { folderId?: string; force?: boolean }, ThunkApi>(
+export const loadContacts = createAsyncThunk<{ key: string; contacts: Contact[]; total?: number }, { folderId?: string; force?: boolean }, ThunkApi>(
   "contacts/loadContacts",
   async ({ folderId }, { getState, rejectWithValue }) => {
     const key = contactListKey(folderId);
@@ -68,8 +67,9 @@ export const loadContacts = createAsyncThunk<{ key: string; contacts: Contact[];
         const contacts = await api.getContactsOfFolders(await allFolderIds(getState()));
         return { key, contacts, total: contacts.length };
       }
-      const page = await api.getContactsPage(folderId);
-      return { key, contacts: page.value, nextLink: page.nextLink, total: page.count };
+      // Folders are read completely as well, the list is sorted on the client
+      const contacts = await api.getContacts(folderId);
+      return { key, contacts, total: contacts.length };
     } catch (err) {
       return rejectWithValue(errorMessage(err));
     }
@@ -80,21 +80,6 @@ export const loadContacts = createAsyncThunk<{ key: string; contacts: Contact[];
       return !list || (force && !list.loading) || (!list.loaded && !list.loading);
     },
   },
-);
-
-export const loadMoreContacts = createAsyncThunk<{ key: string; contacts: Contact[]; nextLink?: string }, string, ThunkApi>(
-  "contacts/loadMore",
-  async (key, { getState, rejectWithValue }) => {
-    const list = getState().contacts.lists[key];
-    if (!list?.nextLink) return { key, contacts: [] };
-    try {
-      const page = await api.getContactsNextPage(list.nextLink);
-      return { key, contacts: page.value, nextLink: page.nextLink };
-    } catch (err) {
-      return rejectWithValue(errorMessage(err));
-    }
-  },
-  { condition: (key, { getState }) => { const l = getState().contacts.lists[key]; return Boolean(l?.nextLink && !l.loadingMore); } },
 );
 
 export const loadAllContacts = createAsyncThunk<Contact[], void, ThunkApi>(
@@ -148,9 +133,10 @@ export const createContact = createAsyncThunk<{ contact: Contact; folderId?: str
   "contacts/create",
   async ({ contact, folderId, photo }, { dispatch, rejectWithValue }) => {
     try {
-      const created = await api.postContact(contact, folderId === ALL_CONTACTS ? undefined : folderId);
+      const target = !folderId || folderId === ALL_CONTACTS ? DEFAULT_CONTACTS : folderId;
+      const created = await api.postContact(contact, target);
       dispatch(savedAlert(!photo || !created.id || await uploadPhoto(created.id, photo, dispatch)));
-      return { contact: created, folderId };
+      return { contact: created, folderId: target };
     } catch (err) {
       dispatch(pushAlertStack({ message: errorMessage(err), severity: "error" }));
       return rejectWithValue(errorMessage(err));
@@ -213,11 +199,65 @@ export const loadContactPhoto = createAsyncThunk<{ id: string; url: string | nul
   { condition: (id, { getState }) => getState().contacts.photos[id] === undefined && !photoRequests.has(id) },
 );
 
-export const createContactFolder = createAsyncThunk<ContactFolder, string, ThunkApi>(
+export const setContactsFavorite = createAsyncThunk<{ ids: string[]; favorite: boolean }, { ids: string[]; favorite: boolean }, ThunkApi>(
+  "contacts/setFavorite",
+  async ({ ids, favorite }, { dispatch, rejectWithValue }) => {
+    let error: string | undefined;
+    const done = await api.runLimited(ids, api.MAILBOX_CONCURRENCY, id => api.patchContactFavorite(id, favorite).then(() => id, err => { error = errorMessage(err); return null; }));
+    const ok = done.filter((id): id is string => id !== null);
+    if (error) dispatch(pushAlertStack({ message: error, severity: "error" }));
+    return ok.length ? { ids: ok, favorite } : rejectWithValue(error || "");
+  },
+);
+
+// Adds the category to, or removes it from, every given contact
+export const categorizeContacts = createAsyncThunk<Contact[], { ids: string[]; category: string; add: boolean }, ThunkApi>(
+  "contacts/categorize",
+  async ({ ids, category, add }, { dispatch, getState, rejectWithValue }) => {
+    const { contacts } = getState().contacts;
+    const patches = ids.map(id => contacts[id]).filter(Boolean)
+      .filter(c => Boolean(c.categories?.includes(category)) !== add)
+      .map(c => ({ id: c.id, categories: add ? [...(c.categories || []), category] : c.categories!.filter(x => x !== category) }));
+    if (patches.length === 0) return [];
+    const { ok, error } = await api.patchContactsBulk(patches);
+    if (error) dispatch(pushAlertStack({ message: error, severity: "error" }));
+    return ok.length ? ok : rejectWithValue(error || "");
+  },
+);
+
+type Moved = { removed: string[]; created: Contact[]; folderId: string };
+
+// Graph has no move for contacts: each one is created again in the target folder and, for a move, deleted afterwards
+export const moveContacts = createAsyncThunk<Moved, { ids: string[]; folderId: string; copy?: boolean }, ThunkApi>(
+  "contacts/move",
+  async ({ ids, folderId, copy }, { dispatch, getState, rejectWithValue }) => {
+    let error: string | undefined;
+    const results = await api.runLimited(ids, api.MAILBOX_CONCURRENCY, id =>
+      (copy ? api.copyContact(id, folderId) : api.moveContact(id, folderId)).then(contact => ({ id, contact }), err => { error = errorMessage(err); return null; }));
+    const done = results.filter((r): r is { id: string; contact: Contact } => r !== null);
+    const failed = ids.length - done.length;
+    if (done.length === 0) {
+      dispatch(pushAlertStack({ message: error || "Could not move the contact", severity: "error" }));
+      return rejectWithValue(error || "Could not move the contact");
+    }
+    if (!copy) {
+      const { photos } = getState().contacts;
+      done.forEach(({ id }) => { if (photos[id]) URL.revokeObjectURL(photos[id]!); });
+    }
+    // t("Could not move the contact") t("Contact moved") t("Contact copied") t("{{count}} contacts moved") t("{{count}} contacts copied")
+    // t("{{count}} contacts moved, {{failed}} failed") t("{{count}} contacts copied, {{failed}} failed")
+    const message = !failed && done.length === 1 ? (copy ? "Contact copied" : "Contact moved")
+      : (copy ? "{{count}} contacts copied" : "{{count}} contacts moved") + (failed ? ", {{failed}} failed" : "");
+    dispatch(pushAlertStack({ message, params: { count: done.length, failed }, severity: failed ? "warning" : "success" }));
+    return { removed: copy ? [] : done.map(r => r.id), created: done.map(r => r.contact), folderId };
+  },
+);
+
+export const createContactFolder = createAsyncThunk<ContactFolder, { displayName: string; parentFolderId?: string }, ThunkApi>(
   "contacts/createFolder",
-  async (displayName, { dispatch, rejectWithValue }) => {
+  async ({ displayName, parentFolderId }, { dispatch, rejectWithValue }) => {
     try {
-      return await api.postContactFolder(displayName);
+      return await api.postContactFolder(displayName, parentFolderId);
     } catch (err) {
       dispatch(pushAlertStack({ message: errorMessage(err), severity: "error" }));
       return rejectWithValue(errorMessage(err));
@@ -266,6 +306,28 @@ function merge(state: ContactsState, contacts: Contact[]) {
   contacts.forEach(c => { if (c.id) state.contacts[c.id] = { ...state.contacts[c.id], ...c }; });
 }
 
+function removeContacts(state: ContactsState, ids: string[]) {
+  const set = new Set(ids);
+  Object.values(state.lists).forEach(list => {
+    const before = list.ids.length;
+    list.ids = list.ids.filter(id => !set.has(id));
+    if (list.total !== undefined) list.total -= before - list.ids.length;
+  });
+  ids.forEach(id => { delete state.contacts[id]; delete state.photos[id]; });
+  state.selection = state.selection.filter(id => !set.has(id));
+}
+
+// folderId is DEFAULT_CONTACTS for the default folder
+function addContact(state: ContactsState, contact: Contact, folderId: string) {
+  merge(state, [contact]);
+  Object.values(state.lists).forEach(list => {
+    if (contact.id && (list.key === ALL_CONTACTS || list.key === folderId) && !list.ids.includes(contact.id)) {
+      list.ids = [...list.ids, contact.id].sort((a, b) => byName(state.contacts[a], state.contacts[b]));
+      if (list.total !== undefined) list.total += 1;
+    }
+  });
+}
+
 const contactsSlice = createSlice({
   name: "contacts",
   initialState,
@@ -285,14 +347,13 @@ const contactsSlice = createSlice({
       })
       .addCase(loadContacts.pending, (state, action) => {
         const key = contactListKey(action.meta.arg.folderId);
-        state.lists[key] = { ...(state.lists[key] || { key, folderId: action.meta.arg.folderId, ids: [], loadingMore: false, loaded: false }), loading: true, error: undefined };
+        state.lists[key] = { ...(state.lists[key] || { key, folderId: action.meta.arg.folderId, ids: [], loaded: false }), loading: true, error: undefined };
       })
       .addCase(loadContacts.fulfilled, (state, action) => {
         const list = state.lists[action.payload.key];
         if (!list) return;
         merge(state, action.payload.contacts);
         list.ids = action.payload.contacts.map(c => c.id!).filter(Boolean);
-        list.nextLink = action.payload.nextLink;
         list.total = action.payload.total;
         list.loading = false;
         list.loaded = true;
@@ -303,17 +364,6 @@ const contactsSlice = createSlice({
         const list = state.lists[contactListKey(action.meta.arg.folderId)];
         if (list) { list.loading = false; list.loaded = true; list.error = action.payload || action.error.message; }
       })
-      .addCase(loadMoreContacts.pending, (state, action) => { const l = state.lists[action.meta.arg]; if (l) l.loadingMore = true; })
-      .addCase(loadMoreContacts.fulfilled, (state, action) => {
-        const list = state.lists[action.payload.key];
-        if (!list) return;
-        merge(state, action.payload.contacts);
-        const known = new Set(list.ids);
-        action.payload.contacts.forEach(c => { if (c.id && !known.has(c.id)) list.ids.push(c.id); });
-        list.nextLink = action.payload.nextLink;
-        list.loadingMore = false;
-      })
-      .addCase(loadMoreContacts.rejected, (state, action) => { const l = state.lists[action.meta.arg]; if (l) l.loadingMore = false; })
       .addCase(loadAllContacts.fulfilled, (state, action) => {
         merge(state, action.payload);
         state.allLoaded = true;
@@ -321,32 +371,26 @@ const contactsSlice = createSlice({
       .addCase(loadContact.fulfilled, (state, action) => { merge(state, [action.payload]); })
       .addCase(createContact.fulfilled, (state, action) => {
         const { contact, folderId } = action.payload;
-        merge(state, [contact]);
-        Object.values(state.lists).forEach(list => {
-          const inScope = !list.folderId || list.folderId === ALL_CONTACTS || list.folderId === folderId;
-          if (inScope && contact.id) {
-            list.ids = [...list.ids, contact.id].sort((a, b) => byName(state.contacts[a], state.contacts[b]));
-            if (list.total !== undefined) list.total += 1;
-          }
-        });
+        addContact(state, contact, !folderId || folderId === ALL_CONTACTS ? DEFAULT_CONTACTS : folderId);
       })
       .addCase(updateContact.fulfilled, (state, action) => {
         merge(state, [action.payload]);
         Object.values(state.lists).forEach(list => { list.ids.sort((a, b) => byName(state.contacts[a], state.contacts[b])); });
       })
-      .addCase(deleteContacts.fulfilled, (state, action) => {
-        const set = new Set(action.payload);
-        Object.values(state.lists).forEach(list => {
-          const before = list.ids.length;
-          list.ids = list.ids.filter(id => !set.has(id));
-          if (list.total !== undefined) list.total -= before - list.ids.length;
-        });
-        action.payload.forEach(id => { delete state.contacts[id]; delete state.photos[id]; });
-        state.selection = state.selection.filter(id => !set.has(id));
+      .addCase(deleteContacts.fulfilled, (state, action) => { removeContacts(state, action.payload); })
+      .addCase(moveContacts.fulfilled, (state, action) => {
+        removeContacts(state, action.payload.removed);
+        action.payload.created.forEach(c => addContact(state, c, action.payload.folderId));
       })
+      .addCase(setContactsFavorite.fulfilled, (state, action) => {
+        action.payload.ids.forEach(id => {
+          if (state.contacts[id]) state.contacts[id].singleValueExtendedProperties = [{ id: api.FAVORITE_PROPERTY, value: String(action.payload.favorite) }];
+        });
+      })
+      .addCase(categorizeContacts.fulfilled, (state, action) => { merge(state, action.payload); })
       .addCase(loadContactPhoto.fulfilled, (state, action) => { state.photos[action.payload.id] = action.payload.url; })
       .addCase(createContactFolder.fulfilled, (state, action) => {
-        state.folders = [...state.folders, action.payload];
+        state.folders = [...state.folders, { ...action.payload, parentFolderId: action.payload.parentFolderId || action.meta.arg.parentFolderId }];
       })
       .addCase(renameContactFolder.fulfilled, (state, action) => {
         state.folders = state.folders.map(f => f.id === action.payload.id ? { ...f, ...action.payload } : f);

@@ -1,21 +1,28 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // SPDX-FileCopyrightText: 2020-2024 grommunio GmbH
 
-import { Contact, ContactFolder, Person } from "microsoft-graph";
-import { batch, del, get, getAll, getBlobUrl, getPage, getNextPage, Page, patch, post, put, quoteSearch } from "./graph";
+import { Contact, ContactFolder, Event, Message, Person } from "microsoft-graph";
+import { batch, del, get, getAll, getBlob, getBlobUrl, patch, post, put, quoteSearch } from "./graph";
 
 const CONTACT_SELECT = [
   "id", "displayName", "givenName", "surname", "middleName", "nickName", "initials", "title", "emailAddresses",
   "businessPhones", "homePhones", "mobilePhone", "jobTitle", "companyName", "department", "officeLocation",
   "businessAddress", "homeAddress", "otherAddress", "birthday", "personalNotes", "categories", "parentFolderId",
   "fileAs", "imAddresses", "businessHomePage", "assistantName", "manager", "spouseName", "children", "profession",
-  "lastModifiedDateTime",
+  "createdDateTime", "lastModifiedDateTime",
 ];
 
-const contactsBase = (folderId?: string) => folderId ? `/me/contactFolders/${folderId}/contacts` : "/me/contacts";
+// Graph v1.0 has no favourite flag on contacts, so it lives in a named MAPI property
+export const FAVORITE_PROPERTY = "Boolean {00020329-0000-0000-c000-000000000046} Name GrommunioFavorite";
+const CONTACT_EXPAND = `singleValueExtendedProperties($filter=id eq '${FAVORITE_PROPERTY}')`;
+
+// Stands for the default folder, which /me/contactFolders does not list
+export const DEFAULT_CONTACTS = "contacts";
+
+const contactsBase = (folderId?: string) => folderId && folderId !== DEFAULT_CONTACTS ? `/me/contactFolders/${folderId}/contacts` : "/me/contacts";
 
 export async function getContacts(folderId?: string): Promise<Contact[]> {
-  return getAll<Contact>(contactsBase(folderId), { select: CONTACT_SELECT, orderby: "displayName", top: 500 });
+  return getAll<Contact>(contactsBase(folderId), { select: CONTACT_SELECT, expand: CONTACT_EXPAND, orderby: "displayName", top: 500 });
 }
 
 const byDisplayName = (a: Contact, b: Contact) => (a.displayName || "").localeCompare(b.displayName || "", undefined, { sensitivity: "base" });
@@ -42,14 +49,6 @@ export async function getContactsOfFolders(folderIds: string[]): Promise<Contact
   const seen = new Map<string, Contact>();
   results.flat().forEach(c => { if (c.id && !seen.has(c.id)) seen.set(c.id, c); });
   return [...seen.values()].sort(byDisplayName);
-}
-
-export async function getContactsPage(folderId?: string, top = 100): Promise<Page<Contact>> {
-  return getPage<Contact>(contactsBase(folderId), { select: CONTACT_SELECT, orderby: "displayName", top, count: true });
-}
-
-export async function getContactsNextPage(nextLink: string): Promise<Page<Contact>> {
-  return getNextPage<Contact>(nextLink);
 }
 
 // childFolders is only expanded one level, deeper levels are walked here
@@ -86,7 +85,8 @@ export async function postContact(contact: Contact, folderId?: string): Promise<
   return post<Contact>(contactsBase(folderId), contact);
 }
 
-export type BulkResult<T> = { ok: T[]; failed: number; error?: string };
+// indexes holds the input position of every entry in ok
+export type BulkResult<T> = { ok: T[]; failed: number; error?: string; indexes?: number[] };
 
 // One $batch item per contact. A contact that is already gone counts as deleted.
 export async function deleteContactsBulk(ids: string[]): Promise<BulkResult<string>> {
@@ -108,13 +108,13 @@ export async function deleteContactsBulk(ids: string[]): Promise<BulkResult<stri
 }
 
 export async function postContactsBulk(contacts: Contact[], folderId?: string, onProgress?: (done: number) => void): Promise<BulkResult<Contact>> {
-  const result: BulkResult<Contact> = { ok: [], failed: 0 };
+  const result: BulkResult<Contact> = { ok: [], failed: 0, indexes: [] };
   for (let i = 0; i < contacts.length; i += 20) {
     const chunk = contacts.slice(i, i + 20);
     try {
       const responses = await batch<Contact & { error?: { message?: string } }>(chunk.map((body, n) => ({ id: String(n), method: "POST" as const, url: contactsBase(folderId), body })));
-      responses.forEach(r => {
-        if (r.status >= 200 && r.status < 300 && r.body) result.ok.push(r.body);
+      responses.forEach((r, n) => {
+        if (r.status >= 200 && r.status < 300 && r.body) { result.ok.push(r.body); result.indexes!.push(i + n); }
         else { result.failed++; result.error = result.error || r.body?.error?.message; }
       });
     } catch (err) {
@@ -127,7 +127,48 @@ export async function postContactsBulk(contacts: Contact[], folderId?: string, o
 }
 
 export async function getContact(contactId: string): Promise<Contact> {
-  return get<Contact>('/me/contacts/' + contactId, { select: CONTACT_SELECT });
+  return get<Contact>('/me/contacts/' + contactId, { select: CONTACT_SELECT, expand: CONTACT_EXPAND });
+}
+
+export async function patchContactsBulk(patches: Contact[]): Promise<BulkResult<Contact>> {
+  const result: BulkResult<Contact> = { ok: [], failed: 0 };
+  for (let i = 0; i < patches.length; i += 20) {
+    const chunk = patches.slice(i, i + 20);
+    try {
+      const responses = await batch<Contact & { error?: { message?: string } }>(chunk.map(({ id, ...body }, n) => ({ id: String(n), method: "PATCH" as const, url: "/me/contacts/" + id, body })));
+      responses.forEach((r, n) => {
+        if (r.status >= 200 && r.status < 300) result.ok.push(chunk[n]);
+        else { result.failed++; result.error = result.error || r.body?.error?.message; }
+      });
+    } catch (err) {
+      result.failed += chunk.length;
+      result.error = result.error || (err instanceof Error ? err.message : String(err));
+    }
+  }
+  return result;
+}
+
+export async function patchContactFavorite(contactId: string, favorite: boolean): Promise<void> {
+  await patch<Contact>("/me/contacts/" + contactId, { singleValueExtendedProperties: [{ id: FAVORITE_PROPERTY, value: String(favorite) }] });
+}
+
+const READ_ONLY = ["id", "parentFolderId", "changeKey", "createdDateTime", "lastModifiedDateTime"];
+
+// Graph cannot copy or move a contact, so it is read in full and created again
+export async function copyContact(contactId: string, folderId?: string): Promise<Contact> {
+  const source = await get<Record<string, unknown>>("/me/contacts/" + contactId, { expand: CONTACT_EXPAND });
+  const body: Record<string, unknown> = {};
+  Object.keys(source).forEach(k => { if (!k.startsWith("@") && !k.includes("@odata") && !READ_ONLY.includes(k)) body[k] = source[k]; });
+  const created = await post<Contact>(contactsBase(folderId), body);
+  const photo = created.id ? await getContactPhotoBlob(contactId).catch(() => null) : null;
+  if (photo) await putContactPhoto(created.id!, photo).catch(() => undefined);
+  return { ...created, singleValueExtendedProperties: (source as Contact).singleValueExtendedProperties };
+}
+
+export async function moveContact(contactId: string, folderId?: string): Promise<Contact> {
+  const created = await copyContact(contactId, folderId);
+  await del("/me/contacts/" + contactId);
+  return created;
 }
 
 export async function patchContact(contact: Contact): Promise<Contact> {
@@ -139,6 +180,15 @@ export async function patchContact(contact: Contact): Promise<Contact> {
   delete (props as any).changeKey;
   delete (props as any).createdDateTime;
   return patch<Contact>('/me/contacts/' + id, props);
+}
+
+export async function getContactPhotoBlob(contactId: string): Promise<Blob | null> {
+  try {
+    return await getBlob(`/me/contacts/${contactId}/photo/$value`);
+  } catch (err) {
+    if ((err as { status?: number }).status === 404) return null;
+    throw err;
+  }
 }
 
 export async function getContactPhoto(contactId: string): Promise<string | null> {
@@ -156,4 +206,26 @@ export async function searchPeople(search: string, top = 10): Promise<Person[]> 
     select: ["id", "displayName", "givenName", "surname", "scoredEmailAddresses", "personType", "jobTitle", "companyName"],
   });
   return response.value;
+}
+
+const sameAddress = (a?: string | null, b?: string | null) => Boolean(a && b) && a!.toLowerCase() === b!.toLowerCase();
+
+// $search cannot be combined with $orderby, the newest messages are picked here
+export async function getMessagesWith(address: string, top = 5): Promise<Message[]> {
+  const response = await get<{ value: Message[] }>("/me/messages", {
+    search: quoteSearch("participants:" + address),
+    top: 25,
+    select: ["id", "subject", "from", "receivedDateTime", "parentFolderId", "isDraft"],
+  });
+  return response.value.filter(m => !m.isDraft)
+    .sort((a, b) => (b.receivedDateTime || "").localeCompare(a.receivedDateTime || "")).slice(0, top);
+}
+
+// Attendees cannot be filtered on the server
+export async function getUpcomingEventsWith(address: string, days = 30, top = 5): Promise<Event[]> {
+  const start = new Date();
+  const end = new Date(start.getTime() + days * 24 * 3600 * 1000);
+  const path = `/me/calendarView?startDateTime=${encodeURIComponent(start.toISOString())}&endDateTime=${encodeURIComponent(end.toISOString())}`;
+  const events = await getAll<Event>(path, { select: ["id", "subject", "start", "end", "isAllDay", "attendees", "organizer", "isCancelled"], orderby: "start/dateTime", top: 250 }, 1000);
+  return events.filter(e => !e.isCancelled && (sameAddress(e.organizer?.emailAddress?.address, address) || (e.attendees || []).some(a => sameAddress(a.emailAddress?.address, address)))).slice(0, top);
 }

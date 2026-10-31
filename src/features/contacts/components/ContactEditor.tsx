@@ -7,18 +7,18 @@ import { useTheme } from "@mui/material/styles";
 import { DatePicker } from "@mui/x-date-pickers/DatePicker";
 import { LocalizationProvider } from "@mui/x-date-pickers/LocalizationProvider";
 import { AdapterDayjs } from "@mui/x-date-pickers/AdapterDayjs";
-import { ChangeEvent, ReactNode, useEffect, useRef, useState } from "react";
+import { ChangeEvent, ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { Contact, PhysicalAddress } from "microsoft-graph";
 import { useTypeDispatch, useTypeSelector } from "../../../store";
-import { createContact, loadContactPhoto, updateContact } from "../contactsSlice";
+import { createContact, DEFAULT_CONTACTS, loadContactPhoto, updateContact } from "../contactsSlice";
 import PersonAvatar from "../../../components/common/PersonAvatar";
 import ConfirmDialog from "../../../components/common/ConfirmDialog";
 import { pushAlertStack } from "../../alerts/alertsSlice";
 import { dayjs } from "../../calendar/dates";
 import { isValidEmail } from "../../mail/utils";
 import { presetColor } from "../../mail/categories";
-import { birthdayDate, birthdayValue, buildContactPayload, composeName, ContactDraft } from "../contactUtils";
+import { birthdayDate, birthdayValue, buildContactPayload, composeName, ContactDraft, orderFolders } from "../contactUtils";
 import { isImageFile } from "../photo";
 
 type ContactEditorProps = {
@@ -28,7 +28,8 @@ type ContactEditorProps = {
   onSaved?: (contact: Contact) => void;
 };
 
-type Draft = ContactDraft;
+type Draft = ContactDraft & { imAddresses: string[]; children: string[] };
+type ListKey = "businessPhones" | "homePhones" | "imAddresses";
 
 const emptyAddress = (): PhysicalAddress => ({ street: "", city: "", state: "", postalCode: "", countryOrRegion: "" });
 
@@ -42,6 +43,9 @@ function toDraft(contact?: Contact): Draft {
     homePhones: contact?.homePhones?.length ? contact.homePhones : [""],
     businessAddress: { ...emptyAddress(), ...(contact?.businessAddress || {}) },
     homeAddress: { ...emptyAddress(), ...(contact?.homeAddress || {}) },
+    otherAddress: { ...emptyAddress(), ...(contact?.otherAddress || {}) },
+    imAddresses: contact?.imAddresses?.length ? contact.imAddresses : [""],
+    children: contact?.children || [],
     categories: contact?.categories || [],
   };
 }
@@ -75,8 +79,12 @@ const ContactEditor = ({ contact, folderId, onClose, onSaved }: ContactEditorPro
   const isMobile = useMediaQuery(theme.breakpoints.down("sm"));
   const dispatch = useTypeDispatch();
   const categories = useTypeSelector(state => state.mail.categories);
+  const folders = useTypeSelector(state => state.contacts.folders);
+  const folderTree = useMemo(() => orderFolders(folders), [folders]);
+  const [target, setTarget] = useState(folderId && folders.some(f => f.id === folderId) ? folderId : DEFAULT_CONTACTS);
   const existingPhoto = useTypeSelector(state => contact?.id ? state.contacts.photos[contact.id] : undefined);
   const [draft, setDraft] = useState<Draft>(() => toDraft(contact));
+  const [childrenText, setChildrenText] = useState(() => draft.children.join(", "));
   const [photo, setPhoto] = useState<File | undefined>();
   const [photoUrl, setPhotoUrl] = useState<string | undefined>();
   const [busy, setBusy] = useState(false);
@@ -100,11 +108,24 @@ const ContactEditor = ({ contact, folderId, onClose, onSaved }: ContactEditorPro
     setDraft(next);
   };
 
-  const setList = (key: "businessPhones" | "homePhones", index: number, value: string) => {
+  const setList = (key: ListKey, index: number, value: string) => {
     const list = [...draft[key]];
     list[index] = value;
     setDraft({ ...draft, [key]: list });
   };
+
+  // The last row is emptied instead, so there is always a field to type in
+  const removeFromList = (key: ListKey, index: number) => {
+    const list = draft[key].filter((_x, i) => i !== index);
+    setDraft({ ...draft, [key]: list.length ? list : [""] });
+  };
+
+  const listRows = (key: ListKey, label: string) => draft[key].map((value, i) => (
+    <Box key={key + i} sx={{ display: "flex", gap: 0.5 }}>
+      <TextField fullWidth label={label} value={value} onChange={e => setList(key, i, e.target.value)} />
+      {(draft[key].length > 1 || value) && <IconButton onClick={() => removeFromList(key, i)} aria-label={t("Remove {{name}}", { name: label })}><DeleteOutline /></IconButton>}
+    </Box>
+  ));
 
   const setEmail = (index: number, address: string) => {
     const list = [...draft.emailAddresses];
@@ -132,7 +153,7 @@ const ContactEditor = ({ contact, folderId, onClose, onSaved }: ContactEditorPro
     setBusy(true);
     const result = contact?.id ?
       await dispatch(updateContact({ contact: { ...payload, id: contact.id }, photo })) :
-      await dispatch(createContact({ contact: payload, folderId, photo }));
+      await dispatch(createContact({ contact: payload, folderId: target, photo }));
     setBusy(false);
     if (updateContact.fulfilled.match(result)) { onSaved?.(result.payload); onClose(); }
     else if (createContact.fulfilled.match(result)) { onSaved?.(result.payload.contact); onClose(); }
@@ -179,12 +200,17 @@ const ContactEditor = ({ contact, folderId, onClose, onSaved }: ContactEditorPro
 
         <Group title={t("Phone")}>
           <TextField label={t("Mobile")} value={draft.mobilePhone || ""} onChange={set("mobilePhone")} />
-          {draft.businessPhones.map((p, i) => <TextField key={"b" + i} label={t("Business")} value={p} onChange={e => setList("businessPhones", i, e.target.value)} />)}
-          {draft.homePhones.map((p, i) => <TextField key={"h" + i} label={t("Home")} value={p} onChange={e => setList("homePhones", i, e.target.value)} />)}
+          {listRows("businessPhones", t("Business"))}
+          {listRows("homePhones", t("Home"))}
           <Box sx={{ display: "flex", gap: 1, gridColumn: "1 / -1" }}>
             <Button size="small" startIcon={<Add />} onClick={() => setDraft({ ...draft, businessPhones: [...draft.businessPhones, ""] })}>{t("Business")}</Button>
             <Button size="small" startIcon={<Add />} onClick={() => setDraft({ ...draft, homePhones: [...draft.homePhones, ""] })}>{t("Home")}</Button>
           </Box>
+        </Group>
+
+        <Group title={t("Chat")} defaultOpen={Boolean(contact?.imAddresses?.length)}>
+          {listRows("imAddresses", t("IM"))}
+          <Button size="small" startIcon={<Add />} onClick={() => setDraft({ ...draft, imAddresses: [...draft.imAddresses, ""] })} sx={{ justifySelf: "start", gridColumn: "1 / -1" }}>{t("Add chat address")}</Button>
         </Group>
 
         <Group title={t("Work")}>
@@ -204,19 +230,30 @@ const ContactEditor = ({ contact, folderId, onClose, onSaved }: ContactEditorPro
           <AddressFields value={draft.homeAddress!} onChange={a => setDraft({ ...draft, homeAddress: a })} />
         </Group>
 
-        <Group title={t("Personal")} defaultOpen={Boolean(contact?.birthday || contact?.nickName || contact?.spouseName)}>
+        <Group title={t("Other address")} defaultOpen={Boolean(contact?.otherAddress?.street || contact?.otherAddress?.city)}>
+          <AddressFields value={draft.otherAddress!} onChange={a => setDraft({ ...draft, otherAddress: a })} />
+        </Group>
+
+        <Group title={t("Personal")} defaultOpen={Boolean(contact?.birthday || contact?.nickName || contact?.spouseName || contact?.children?.length)}>
           <LocalizationProvider dateAdapter={AdapterDayjs} adapterLocale={dayjs.locale()}>
             <DatePicker label={t("Birthday")} value={birthdayDate(draft.birthday) ? dayjs(birthdayDate(draft.birthday)) : null} onChange={v => setDraft({ ...draft, birthday: birthdayValue(v && v.isValid() ? v.format("YYYY-MM-DD") : null) })} slotProps={{ textField: { size: "small" }, field: { clearable: true } }} />
           </LocalizationProvider>
           <TextField label={t("Nickname")} value={draft.nickName || ""} onChange={set("nickName")} />
           <TextField label={t("Spouse/Partner")} value={draft.spouseName || ""} onChange={set("spouseName")} />
           <TextField label={t("Profession")} value={draft.profession || ""} onChange={set("profession")} />
+          <TextField label={t("Children")} value={childrenText} onChange={e => { setChildrenText(e.target.value); setDraft({ ...draft, children: e.target.value.split(",").map(c => c.trim()).filter(Boolean) }); }} helperText={t("Separate several names with commas")} sx={{ gridColumn: "1 / -1" }} />
         </Group>
 
         <Group title={t("Notes")} defaultOpen={Boolean(contact?.personalNotes)}>
           <TextField multiline minRows={3} value={draft.personalNotes || ""} onChange={set("personalNotes")} sx={{ gridColumn: "1 / -1" }} inputProps={{ "aria-label": t("Notes") }} />
         </Group>
 
+        {!contact?.id && folders.length > 0 && (
+          <TextField select label={t("Save to")} value={target} onChange={e => setTarget(e.target.value)} sx={{ my: 1.5, minWidth: 240 }}>
+            <MenuItem value={DEFAULT_CONTACTS}>{t("Contacts")}</MenuItem>
+            {folderTree.map(({ folder: f, depth }) => <MenuItem key={f.id} value={f.id!} sx={{ pl: 2 + depth * 2 }}>{f.displayName}</MenuItem>)}
+          </TextField>
+        )}
         <Box sx={{ display: "flex", alignItems: "center", gap: 1, flexWrap: "wrap" }}>
           <Button size="small" startIcon={<LabelOutlined />} onClick={e => setCatAnchor(e.currentTarget)}>{t("Categorize")}</Button>
           {draft.categories!.map(c => <Chip key={c} size="small" label={c} onDelete={() => setDraft({ ...draft, categories: draft.categories!.filter(x => x !== c) })} icon={<Box sx={{ width: 10, height: 10, borderRadius: "50%", bgcolor: presetColor(categories.find(x => x.displayName === c)?.color), ml: 1 }} />} />)}

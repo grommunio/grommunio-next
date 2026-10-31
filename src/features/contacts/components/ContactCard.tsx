@@ -1,16 +1,17 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // SPDX-FileCopyrightText: 2024 grommunio GmbH
 
-import { Box, Button, Chip, Divider, IconButton, Link, Tooltip, Typography } from "@mui/material";
-import { ArrowBack, CakeOutlined, DeleteOutline, Edit, EventOutlined, HomeOutlined, LanguageOutlined, MailOutline, NotesOutlined, PhoneOutlined, PlaceOutlined, SmartphoneOutlined, WorkOutline } from "@mui/icons-material";
-import { ReactNode, useEffect } from "react";
+import { Box, Button, Chip, Divider, IconButton, Link, Skeleton, Tooltip, Typography } from "@mui/material";
+import { ArrowBack, CakeOutlined, DeleteOutline, Edit, EventOutlined, HomeOutlined, LanguageOutlined, MailOutline, NotesOutlined, PhoneOutlined, PlaceOutlined, SmartphoneOutlined, Star, StarBorder, WorkOutline } from "@mui/icons-material";
+import { ReactNode, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import type { Contact, PhysicalAddress } from "microsoft-graph";
+import type { Contact, Event, Message, PhysicalAddress } from "microsoft-graph";
 import { useTypeDispatch, useTypeSelector } from "../../../store";
 import { loadContactPhoto } from "../contactsSlice";
 import PersonAvatar from "../../../components/common/PersonAvatar";
 import { presetColor } from "../../mail/categories";
-import { formatBirthday } from "../contactUtils";
+import { formatBirthday, isFavorite } from "../contactUtils";
+import { getMessagesWith, getUpcomingEventsWith } from "../../../api/contacts";
 
 type ContactCardProps = {
   contact: Contact;
@@ -18,8 +19,14 @@ type ContactCardProps = {
   onDelete: () => void;
   onEmail: (address: string) => void;
   onMeeting: () => void;
+  onFavorite: (favorite: boolean) => void;
+  onOpenMessage: (message: Message) => void;
+  onOpenEvent: (event: Event) => void;
   onBack?: () => void;
 };
+
+// Two columns need this much room
+const WIDE_CARD = 640;
 
 const formatAddress = (a?: PhysicalAddress | null) =>
   a ? [a.street, [a.postalCode, a.city].filter(Boolean).join(" "), a.state, a.countryOrRegion].filter(Boolean).join(", ") : "";
@@ -42,13 +49,72 @@ const Section = ({ title, children }: { title: string; children: ReactNode }) =>
   </Box>
 );
 
-const ContactCard = ({ contact, onEdit, onDelete, onEmail, onMeeting, onBack }: ContactCardProps) => {
+// Without a Prefer header Graph returns event times in UTC
+const eventStart = (event: Event) => new Date((event.start?.dateTime || "").slice(0, 19) + "Z");
+
+type ActivityProps = Pick<ContactCardProps, "onOpenMessage" | "onOpenEvent"> & { address: string };
+
+// What was last exchanged with the contact and what is coming up
+const ContactActivity = ({ address, onOpenMessage, onOpenEvent }: ActivityProps) => {
+  const { t, i18n } = useTranslation();
+  const [activity, setActivity] = useState<{ address: string; messages?: Message[]; events?: Event[] }>({ address });
+
+  useEffect(() => {
+    let active = true;
+    setActivity({ address });
+    getMessagesWith(address).catch(() => []).then(messages => { if (active) setActivity(a => ({ ...a, messages })); });
+    getUpcomingEventsWith(address).catch(() => []).then(events => { if (active) setActivity(a => ({ ...a, events })); });
+    return () => { active = false; };
+  }, [address]);
+
+  const { messages, events } = activity.address === address ? activity : { messages: undefined, events: undefined };
+  const day = new Intl.DateTimeFormat(i18n.language, { dateStyle: "medium" });
+  const dayTime = new Intl.DateTimeFormat(i18n.language, { dateStyle: "medium", timeStyle: "short" });
+  const allDay = new Intl.DateTimeFormat(i18n.language, { dateStyle: "medium", timeZone: "UTC" });
+  const loadingRow = <Box sx={{ py: 0.75 }}><Skeleton width="70%" /><Skeleton width="35%" /></Box>;
+
+  return <>
+    {(!events || events.length > 0) && (
+      <Section title={t("Upcoming meetings")}>
+        {!events ? loadingRow : events.map(e => (
+          <Row key={e.id} icon={<EventOutlined fontSize="small" />} label={e.isAllDay ? allDay.format(eventStart(e)) : dayTime.format(eventStart(e))}>
+            <Link component="button" variant="body2" onClick={() => onOpenEvent(e)} sx={{ textAlign: "left" }}>{e.subject || t("(No subject)")}</Link>
+          </Row>
+        ))}
+      </Section>
+    )}
+    {(!messages || messages.length > 0) && (
+      <Section title={t("Recent emails")}>
+        {!messages ? loadingRow : messages.map(m => (
+          <Row key={m.id} icon={<MailOutline fontSize="small" />} label={[m.from?.emailAddress?.name || m.from?.emailAddress?.address, m.receivedDateTime && day.format(new Date(m.receivedDateTime))].filter(Boolean).join(" · ")}>
+            <Link component="button" variant="body2" onClick={() => onOpenMessage(m)} sx={{ textAlign: "left" }}>{m.subject || t("(No subject)")}</Link>
+          </Row>
+        ))}
+      </Section>
+    )}
+  </>;
+};
+
+const ContactCard = ({ contact, onEdit, onDelete, onEmail, onMeeting, onFavorite, onOpenMessage, onOpenEvent, onBack }: ContactCardProps) => {
   const { t, i18n } = useTranslation();
   const dispatch = useTypeDispatch();
   const photo = useTypeSelector(state => state.contacts.photos[contact.id!]);
   const categories = useTypeSelector(state => state.mail.categories);
 
+  const rootRef = useRef<HTMLDivElement>(null);
+  const [wide, setWide] = useState(false);
+  const favorite = isFavorite(contact);
+
   useEffect(() => { if (contact.id) dispatch(loadContactPhoto(contact.id)); }, [contact.id]);
+
+  // The card's own width decides about the columns, the panes next to it vary
+  useEffect(() => {
+    const root = rootRef.current;
+    if (!root || typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(entries => setWide(entries[0].contentRect.width >= WIDE_CARD));
+    observer.observe(root);
+    return () => observer.disconnect();
+  }, []);
 
   const emails = (contact.emailAddresses || []).filter(e => e.address);
   const phones = [
@@ -65,17 +131,22 @@ const ContactCard = ({ contact, onEdit, onDelete, onEmail, onMeeting, onBack }: 
   const birthday = formatBirthday(contact.birthday, i18n.language);
 
   return (
-    <Box sx={{ flex: 1, overflowY: "auto", p: { xs: 2, md: 3 } }} aria-label={t("Contact details")}>
-      <Box sx={{ display: "flex", alignItems: "flex-start", gap: 2, mb: 2 }}>
+    <Box ref={rootRef} sx={{ flex: 1, overflowY: "auto", p: { xs: 2, md: 3 } }} aria-label={t("Contact details")}>
+      <Box sx={{ display: "flex", alignItems: "flex-start", gap: 2, mb: 2, flexWrap: wide ? "nowrap" : "wrap" }}>
         {onBack && <IconButton onClick={onBack} aria-label={t("Back")} sx={{ ml: -1 }}><ArrowBack /></IconButton>}
-        <PersonAvatar name={contact.displayName} email={emails[0]?.address} src={photo} size={88} sx={{ fontSize: 32 }} />
-        <Box sx={{ flex: 1, minWidth: 0 }}>
+        <PersonAvatar name={contact.displayName} email={emails[0]?.address} src={photo} size={wide ? 88 : 64} sx={{ fontSize: wide ? 32 : 24 }} />
+        <Box sx={{ flex: 1, minWidth: wide ? 0 : 200 }}>
           <Typography variant="h5" sx={{ fontWeight: 600, wordBreak: "break-word" }}>{contact.displayName || t("(No name)")}</Typography>
           {work && <Typography variant="body2" color="text.secondary">{work}</Typography>}
           {contact.department && <Typography variant="body2" color="text.secondary">{contact.department}</Typography>}
           <Box sx={{ display: "flex", gap: 1, mt: 1.5, flexWrap: "wrap" }}>
             <Button size="small" variant="contained" startIcon={<MailOutline />} onClick={() => emails[0] && onEmail(emails[0].address!)} disabled={emails.length === 0}>{t("Send email")}</Button>
             <Button size="small" variant="outlined" startIcon={<EventOutlined />} onClick={onMeeting} disabled={emails.length === 0}>{t("Schedule meeting")}</Button>
+            <Tooltip title={favorite ? t("Remove from favorites") : t("Add to favorites")}>
+              <IconButton size="small" onClick={() => onFavorite(!favorite)} aria-label={favorite ? t("Remove from favorites") : t("Add to favorites")} aria-pressed={favorite}>
+                {favorite ? <Star fontSize="small" sx={{ color: "warning.main" }} /> : <StarBorder fontSize="small" />}
+              </IconButton>
+            </Tooltip>
             <Tooltip title={t("Edit")}><IconButton size="small" onClick={onEdit} aria-label={t("Edit")}><Edit fontSize="small" /></IconButton></Tooltip>
             <Tooltip title={t("Delete")}><IconButton size="small" onClick={onDelete} aria-label={t("Delete")}><DeleteOutline fontSize="small" /></IconButton></Tooltip>
           </Box>
@@ -87,7 +158,7 @@ const ContactCard = ({ contact, onEdit, onDelete, onEmail, onMeeting, onBack }: 
         </Box>
       )}
 
-      <Box sx={{ display: "grid", gridTemplateColumns: { xs: "1fr", lg: "1fr 1fr" }, columnGap: 4 }}>
+      <Box sx={{ display: "grid", gridTemplateColumns: wide ? "1fr 1fr" : "1fr", columnGap: 4 }}>
         <Box>
           {(emails.length > 0 || phones.length > 0) && (
             <Section title={t("Contact")}>
@@ -134,6 +205,7 @@ const ContactCard = ({ contact, onEdit, onDelete, onEmail, onMeeting, onBack }: 
               <Typography variant="body2" sx={{ whiteSpace: "pre-wrap", py: 0.75 }}>{contact.personalNotes}</Typography>
             </Section>
           )}
+          {emails[0]?.address && <ContactActivity address={emails[0].address} onOpenMessage={onOpenMessage} onOpenEvent={onOpenEvent} />}
         </Box>
       </Box>
     </Box>
