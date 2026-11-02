@@ -2,35 +2,66 @@
 // SPDX-FileCopyrightText: 2024 grommunio GmbH
 
 import { Avatar, Box, Divider, IconButton, ListItemIcon, Menu, MenuItem, Tooltip, Typography } from "@mui/material";
-import { Logout } from "@mui/icons-material";
+import { Logout, ManageAccountsOutlined, OpenInNew } from "@mui/icons-material";
 import { MouseEvent, useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useAppContext } from "../../azure/AppContext";
-import { useTypeSelector } from "../../store";
+import { useTypeDispatch, useTypeSelector } from "../../store";
+import { pushAlert } from "../../features/alerts/alertsSlice";
+import getConfig from "../../config";
 import { getMyPhoto } from "../../api/user";
 import { avatarColor, initialsOf } from "../../utils";
 
-const UserMenu = () => {
+const MICROSOFT_HOSTS = ["login.microsoftonline.com", "login.live.com"];
+
+// Only Microsoft accounts have this page, other sign-in services get no link
+export function accountPageUrl(authority: string): string | null {
+  try {
+    return MICROSOFT_HOSTS.includes(new URL(authority).hostname.toLowerCase()) ? "https://myaccount.microsoft.com/" : null;
+  } catch {
+    return null;
+  }
+}
+
+const UserMenu = ({ onSettings }: { onSettings: () => void }) => {
   const { t } = useTranslation();
   const app = useAppContext();
+  const dispatch = useTypeDispatch();
   const me = useTypeSelector(state => state.session.me);
   const [anchor, setAnchor] = useState<HTMLElement | null>(null);
   const [photo, setPhoto] = useState<string | null>(null);
 
   useEffect(() => {
     let revoked = false;
+    let current: string | null = null;
     getMyPhoto().then(url => {
-      if (!revoked) setPhoto(url);
-      else if (url) URL.revokeObjectURL(url);
+      if (revoked) {
+        if (url) URL.revokeObjectURL(url);
+        return;
+      }
+      current = url;
+      setPhoto(url);
     }).catch(() => setPhoto(null));
-    return () => { revoked = true; };
+    return () => {
+      revoked = true;
+      if (current) URL.revokeObjectURL(current);
+    };
   }, [me.mail]);
+
+  const signOut = () => {
+    close();
+    app.signOut().catch(err => {
+      console.error(err);
+      dispatch(pushAlert({ message: "Signing out did not work. Please try again.", severity: "error" }));
+    });
+  };
 
   const open = (e: MouseEvent<HTMLElement>) => setAnchor(e.currentTarget);
   const close = () => setAnchor(null);
 
   const name = me.displayName || "";
   const email = me.mail || me.userPrincipalName || "";
+  const accountPage = accountPageUrl(getConfig().authority);
 
   return <>
     <Tooltip title={name || t("Account")}>
@@ -49,7 +80,19 @@ const UserMenu = () => {
         </Box>
       </Box>
       <Divider />
-      <MenuItem onClick={() => { close(); app.signOut().catch(err => console.error(err)); }}>
+      <MenuItem onClick={() => { close(); onSettings(); }}>
+        <ListItemIcon><ManageAccountsOutlined fontSize="small" /></ListItemIcon>
+        {t("Account settings")}
+      </MenuItem>
+      {accountPage && (
+        <MenuItem component="a" href={accountPage} target="_blank" rel="noopener noreferrer" onClick={close}>
+          <ListItemIcon><OpenInNew fontSize="small" /></ListItemIcon>
+          {t("My Microsoft account")}
+        </MenuItem>
+      )}
+      <Divider />
+      {/* t("Signing out did not work. Please try again.") */}
+      <MenuItem onClick={signOut}>
         <ListItemIcon><Logout fontSize="small" /></ListItemIcon>
         {t("Sign out")}
       </MenuItem>

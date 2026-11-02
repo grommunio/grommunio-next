@@ -163,8 +163,8 @@ export const NotificationSettings = () => {
   };
 
   return (
-    <Section title={t("Desktop notifications")} description={t("Show a system notification when new mail arrives while this tab is in the background.")}>
-      <FormControlLabel control={<Switch checked={prefs.desktopNotifications && permission === "granted"} onChange={e => toggle(e.target.checked)} disabled={!supported || permission === "denied"} />} label={t("Notify me about new mail")} />
+    <Section title={t("Desktop notifications")} description={t("Show a system notification when new mail arrives or a reminder is due while this tab is in the background.")}>
+      <FormControlLabel control={<Switch checked={prefs.desktopNotifications && permission === "granted"} onChange={e => toggle(e.target.checked)} disabled={!supported || permission === "denied"} />} label={t("Notify me about new mail and reminders")} />
       {permission === "denied" && <Typography variant="caption" color="error" sx={{ display: "block" }}>{t("Notifications are blocked in the browser settings for this site.")}</Typography>}
       {!supported && <Typography variant="caption" color="text.secondary" sx={{ display: "block" }}>{t("This browser does not support notifications.")}</Typography>}
     </Section>
