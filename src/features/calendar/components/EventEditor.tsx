@@ -3,7 +3,7 @@
 
 import {
   Box, Button, Checkbox, Chip, CircularProgress, Dialog, DialogActions, DialogContent, FormControlLabel, IconButton, InputBase,
-  ListItemIcon, ListItemText, Menu, MenuItem, Switch, TextField, Tooltip, Typography,
+  Link, ListItemIcon, ListItemText, Menu, MenuItem, Switch, TextField, Tooltip, Typography,
 } from "@mui/material";
 import {
   AccessTime, AttachFile, Check, Close, EventAvailable, EventBusy, HelpOutline, KeyboardArrowDown, LabelOutlined, LocationOnOutlined,
@@ -20,14 +20,16 @@ import { useTranslation } from "react-i18next";
 import type { Attachment, Attendee, Event, FileAttachment, PatternedRecurrence, Recipient, Sensitivity } from "microsoft-graph";
 import { useTypeDispatch, useTypeSelector } from "../../../store";
 import { createEvent, deleteEvent, DeleteMode, loadEventDetails, refreshEvents, updateEvent } from "../calendarSlice";
-import { alignRecurrence, attendeePatch, deleteModeFor, isWritableCalendar, toExclusiveAllDayEnd, toInclusiveAllDayEnd } from "../eventUtils";
+import {
+  ALL_DAY_REMINDER, alignRecurrence, attendeePatch, deleteModeFor, eventChanges, isWritableCalendar, onlineMeetingProviderOf, reminderLabel, reminderValues,
+  safeHttpUrl, shiftEnd, showAsOptions, toExclusiveAllDayEnd, toInclusiveAllDayEnd,
+} from "../eventUtils";
 import { dateToGraphDate, dayjs, Dayjs, graphEventRange, roundToStep } from "../dates";
 import RecipientField from "../../mail/components/RecipientField";
 import AttachmentList from "../../mail/components/AttachmentList";
 import RecurrenceEditor, { describeRecurrence } from "./RecurrenceEditor";
 import SchedulingAssistant from "./SchedulingAssistant";
 import { TINYMCE_SCRIPT_SRC } from "../../../constants";
-import { FREEBUSY_TYPES, REMINDER_OPTIONS } from "../../../constants";
 import { purify, tinymceLanguage } from "../../mail/utils-compose";
 import { deleteEventAttachment, eventAttachments, getEventAttachmentContent } from "../../../api/calendar";
 import { presetColor } from "../../mail/categories";
@@ -98,17 +100,24 @@ const EventEditor = ({ target, onClose }: EventEditorProps) => {
   const [busy, setBusy] = useState(false);
   const [showAssistant, setShowAssistant] = useState(false);
   const [catAnchor, setCatAnchor] = useState<HTMLElement | null>(null);
-  const [saveAnchor, setSaveAnchor] = useState<HTMLElement | null>(null);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [confirmDiscard, setConfirmDiscard] = useState(false);
   const [initialised, setInitialised] = useState(false);
+  const [loadFailed, setLoadFailed] = useState(false);
+  const [loadAttempt, setLoadAttempt] = useState(0);
+  // Date fields the user is still typing in
+  const [incomplete, setIncomplete] = useState({ start: false, end: false });
+  // Whether the saved event has attendees, the form may differ
+  const [savedAttendees, setSavedAttendees] = useState(false);
   // Event saved with partly failed attachments, a retry PATCHes it
   const [createdId, setCreatedId] = useState<string>();
-  // Form state of the last partial save, skips a needless PATCH on retry
-  const savedSnapshot = useRef<string | null>(null);
+  // The event as the server has it, only differences are sent
+  const baseline = useRef<Event | null>(null);
+  // The pattern as chosen and the start it was chosen for, date changes realign from here
+  const recurrenceAnchor = useRef<{ recurrence: PatternedRecurrence; start: Dayjs } | null>(null);
+  const reminderTouched = useRef(false);
+  const showAsTouched = useRef(false);
   const initRef = useRef(false);
-  const initialRecurrence = useRef<PatternedRecurrence | null>(null);
-  const initialLocation = useRef("");
   const initialSnapshot = useRef<string | null>(null);
   const titleId = useId();
 
@@ -117,6 +126,7 @@ const EventEditor = ({ target, onClose }: EventEditorProps) => {
     (target.event.type !== "occurrence" && target.event.type !== "exception");
 
   const savedId = editId || createdId;
+  const allDayReminder = prefs.defaultReminder < 0 ? -1 : ALL_DAY_REMINDER;
 
   useEffect(() => {
     if (savedId) eventAttachments({ id: savedId }).then(setAttachments).catch(() => undefined);
@@ -132,6 +142,8 @@ const EventEditor = ({ target, onClose }: EventEditorProps) => {
       if (target.allDay) {
         setStart(s.startOf("day"));
         setEnd(toInclusiveAllDayEnd(s, e));
+        setReminder(allDayReminder);
+        setShowAs("free");
       } else {
         setStart(s);
         setEnd(e.isAfter(s) ? e : s.add(prefs.defaultDuration, "minute"));
@@ -144,14 +156,19 @@ const EventEditor = ({ target, onClose }: EventEditorProps) => {
     }
     if (!editId) return;
     let cancelled = false;
-    const fallback = target.event;
+    setLoadFailed(false);
     dispatch(loadEventDetails(editId)).then(result => {
       if (cancelled || initRef.current) return;
+      // The list payload has no body, saving it would wipe the description
+      if (!loadEventDetails.fulfilled.match(result)) {
+        setLoadFailed(true);
+        return;
+      }
       initRef.current = true;
-      applyEvent(loadEventDetails.fulfilled.match(result) ? result.payload : fallback);
+      applyEvent(result.payload);
     });
     return () => { cancelled = true; };
-  }, [target, editId, dispatch, prefs.defaultDuration, defaultCalendarId]);
+  }, [target, editId, dispatch, prefs.defaultDuration, defaultCalendarId, loadAttempt]);
 
   // Default calendar for new events, also when calendars arrive late
   useEffect(() => {
@@ -169,8 +186,8 @@ const EventEditor = ({ target, onClose }: EventEditorProps) => {
     setEnd(ev.isAllDay ? toInclusiveAllDayEnd(s, e) : e);
     setAllDay(Boolean(ev.isAllDay));
     setLocation(ev.location?.displayName || "");
-    initialLocation.current = ev.location?.displayName || "";
-    initialRecurrence.current = ev.recurrence || null;
+    recurrenceAnchor.current = ev.recurrence ? { recurrence: ev.recurrence, start: s } : null;
+    setSavedAttendees((ev.attendees?.length || 0) > 0);
     const required = (ev.attendees || []).filter(a => a.type !== "optional").map(a => ({ emailAddress: a.emailAddress }));
     const opt = (ev.attendees || []).filter(a => a.type === "optional").map(a => ({ emailAddress: a.emailAddress }));
     setAttendees(required);
@@ -189,18 +206,33 @@ const EventEditor = ({ target, onClose }: EventEditorProps) => {
 
   const isOrganizer = !editing || source?.isOrganizer !== false;
   const hasAttendees = attendees.length + optional.length > 0;
-  const cancelsMeeting = isOrganizer && hasAttendees;
+  const deleteMode: DeleteMode = deleteModeFor(source || {}, savedAttendees);
+  const cancelsMeeting = deleteMode === "cancel";
+
+  const provider = onlineMeetingProviderOf(allCalendars.find(c => c.id === calendarId));
+  const wasOnline = Boolean(source?.isOnlineMeeting);
+  const online = onlineMeeting && (wasOnline || Boolean(provider));
+  // Graph ignores turning an online meeting off again
+  const onlineLocked = wasOnline || Boolean(createdId && online);
+  const joinUrl = safeHttpUrl(source?.onlineMeeting?.joinUrl || source?.onlineMeetingUrl);
+
+  const endInvalid = allDay ? end.isBefore(start, "day") : !end.isAfter(start);
 
   const handleStart = (value: Dayjs | null) => {
-    if (!value) return;
-    const duration = end.diff(start, "minute");
+    if (!value?.isValid()) {
+      setIncomplete(i => ({ ...i, start: true }));
+      return;
+    }
+    setIncomplete({ start: false, end: false });
     setStart(value);
-    setEnd(value.add(Math.max(duration, allDay ? 0 : 15), "minute"));
-    setRecurrence(r => r && alignRecurrence(r, value));
+    setEnd(shiftEnd(start, end, value, allDay));
+    const anchor = recurrenceAnchor.current;
+    if (anchor) setRecurrence(alignRecurrence(anchor.recurrence, value, anchor.start));
   };
 
   const handleAllDay = (checked: boolean) => {
     setAllDay(checked);
+    setIncomplete({ start: false, end: false });
     if (checked) {
       setStart(start.startOf("day"));
       setEnd(toInclusiveAllDayEnd(start, end));
@@ -209,32 +241,41 @@ const EventEditor = ({ target, onClose }: EventEditorProps) => {
       setStart(s);
       setEnd(s.add(prefs.defaultDuration, "minute"));
     }
+    // New events follow Outlook's all-day defaults until the user picks something
+    if (savedId) return;
+    if (!reminderTouched.current) setReminder(checked ? allDayReminder : prefs.defaultReminder);
+    if (!showAsTouched.current) setShowAs(checked ? "free" : "busy");
   };
 
+  // Kept as typed: correcting it here would undo every partial keyboard entry
   const handleEnd = (value: Dayjs | null) => {
-    if (!value) return;
-    setEnd(value.isAfter(start) ? value : start.add(allDay ? 0 : 30, "minute"));
+    const valid = Boolean(value?.isValid());
+    setIncomplete(i => ({ ...i, end: !valid }));
+    if (value && valid) setEnd(value);
   };
 
+  const handleRecurrence = (value: PatternedRecurrence | null) => {
+    recurrenceAnchor.current = value ? { recurrence: value, start } : null;
+    setRecurrence(value);
+  };
+
+  // Everything but the body, which only the editor knows to be changed
   const buildEvent = (): Event => {
-    const body = editorRef.current ? purify(editorRef.current.getContent()) : (source?.body?.content || "");
     const all: Attendee[] = [
       ...attendees.map(a => ({ emailAddress: a.emailAddress, type: "required" as const })),
       ...optional.map(a => ({ emailAddress: a.emailAddress, type: "optional" as const })),
     ];
     const s = allDay ? start.startOf("day") : start;
     const e = allDay ? toExclusiveAllDayEnd(end) : end;
-    const provider = source?.onlineMeetingProvider && source.onlineMeetingProvider !== "unknown" ? source.onlineMeetingProvider : "teamsForBusiness";
     return {
       subject,
-      body: { contentType: "html", content: body },
       start: dateToGraphDate(s, allDay),
       end: dateToGraphDate(e, allDay),
       isAllDay: allDay,
       // null clears a value on PATCH, undefined would be dropped
-      location: location ? { displayName: location } : (editing && initialLocation.current ? null : undefined),
+      location: location ? { displayName: location } : (savedId ? null : undefined),
       attendees: all,
-      recurrence: recurrence ? alignRecurrence(recurrence, s) : (editing && initialRecurrence.current ? null : undefined),
+      recurrence: recurrence || (savedId ? null : undefined),
       isReminderOn: reminder >= 0,
       reminderMinutesBeforeStart: reminder >= 0 ? reminder : 0,
       showAs: showAs as Event["showAs"],
@@ -242,41 +283,50 @@ const EventEditor = ({ target, onClose }: EventEditorProps) => {
       categories: selectedCategories,
       responseRequested,
       hideAttendees,
-      isOnlineMeeting: editing ? onlineMeeting : (onlineMeeting || undefined),
-      onlineMeetingProvider: onlineMeeting ? provider : undefined,
+      isOnlineMeeting: online || undefined,
+      onlineMeetingProvider: online && !wasOnline ? provider : undefined,
     };
   };
 
   const handleSave = async () => {
-    setSaveAnchor(null);
-    setBusy(true);
-    const event = buildEvent();
-    if (!recurrenceEditable) delete event.recurrence;
-    const unchanged = savedSnapshot.current === formSnapshot && !editorRef.current?.isDirty?.();
-    const result = !isOrganizer ?
+    const current = buildEvent();
+    const body = editorRef.current ? { contentType: "html" as const, content: purify(editorRef.current.getContent()) } : undefined;
+    let changes: Event = {};
+    if (savedId) {
+      changes = eventChanges(baseline.current || {}, current);
+      if (!recurrenceEditable) delete changes.recurrence;
       // Attendees may only change their own properties
-      await dispatch(updateEvent({ event: { ...attendeePatch(event), id: editId } })) :
-      savedId ?
-        await dispatch(updateEvent({ event: unchanged ? { id: savedId } : { ...event, id: savedId }, files })) :
-        await dispatch(createEvent({ event, calendarId: calendarId || undefined, files }));
+      if (!isOrganizer) changes = attendeePatch(changes);
+      else if (body && editorRef.current.isDirty?.()) changes.body = body;
+      if (!Object.keys(changes).length && !files.length) {
+        onClose();
+        return;
+      }
+    }
+    setBusy(true);
+    const result = savedId ?
+      await dispatch(updateEvent({ event: { ...changes, id: savedId }, files })) :
+      await dispatch(createEvent({ event: { ...current, body }, calendarId: calendarId || undefined, files }));
     setBusy(false);
     if (!createEvent.fulfilled.match(result) && !updateEvent.fulfilled.match(result)) return;
     // Occurrences of a series are only expanded by the server
-    if (isOrganizer && (event.recurrence !== undefined || (target.mode === "edit" && target.scope === "series"))) dispatch(refreshEvents());
-    const { event: saved, failed } = result.payload;
-    if (!failed.length) {
+    const seriesChanged = savedId ? "recurrence" in changes || (target.mode === "edit" && target.scope === "series" && Object.keys(changes).length > 0) : Boolean(current.recurrence);
+    if (isOrganizer && seriesChanged) dispatch(refreshEvents());
+    const { event: saved, failed, attendeesPending } = result.payload;
+    if (!failed.length && !attendeesPending) {
       onClose();
       return;
     }
     // Keep the dialog open with just the failed files, the event is saved
     if (!savedId && saved.id) setCreatedId(saved.id);
     else if (savedId) eventAttachments({ id: savedId }).then(setAttachments).catch(() => undefined);
-    savedSnapshot.current = formSnapshot;
+    // Attendees that were held back go out with the retry
+    const sentAttendees = attendeesPending ? (savedId ? baseline.current?.attendees : []) : current.attendees;
+    baseline.current = { ...current, attendees: sentAttendees };
+    if (isOrganizer) setSavedAttendees((sentAttendees?.length || 0) > 0);
     editorRef.current?.setDirty?.(false);
     setFiles(files.filter((_f, i) => failed.some(f => f.index === i)));
   };
-
-  const deleteMode: DeleteMode = isOrganizer ? (cancelsMeeting ? "cancel" : "delete") : deleteModeFor(source || {});
 
   const handleDelete = async (mode: DeleteMode = deleteMode, comment?: string) => {
     if (!savedId) return;
@@ -309,7 +359,9 @@ const EventEditor = ({ target, onClose }: EventEditorProps) => {
     showAs, sensitivity, selectedCategories, responseRequested, hideAttendees, onlineMeeting]);
   const snapshot = `${formSnapshot}|${files.length}`;
   useEffect(() => {
-    if (initialised && initialSnapshot.current === null) initialSnapshot.current = snapshot;
+    if (!initialised || initialSnapshot.current !== null) return;
+    initialSnapshot.current = snapshot;
+    baseline.current = buildEvent();
   }, [initialised, snapshot]);
 
   // Confirm before discarding unsaved changes
@@ -323,7 +375,7 @@ const EventEditor = ({ target, onClose }: EventEditorProps) => {
     <Dialog open onClose={requestClose} aria-labelledby={titleId} maxWidth="md" fullWidth PaperProps={{ sx: { height: "min(860px, 95vh)" } }}>
       <Box sx={{ display: "flex", alignItems: "center", gap: 1, px: 2, py: 1, borderBottom: 1, borderColor: "divider" }}>
         <Typography id={titleId} component="h2" variant="subtitle1" sx={{ fontWeight: 600, mr: 1 }}>{title}</Typography>
-        <Button variant="contained" startIcon={busy ? <CircularProgress size={16} color="inherit" /> : <Check />} onClick={handleSave} disabled={busy || !initialised || (isOrganizer && !subject.trim())}>
+        <Button variant="contained" startIcon={busy ? <CircularProgress size={16} color="inherit" /> : <Check />} onClick={handleSave} disabled={busy || !initialised || (isOrganizer && (!subject.trim() || endInvalid || incomplete.start || incomplete.end))}>
           {isOrganizer && hasAttendees ? t("Send") : t("Save")}
         </Button>
         {savedId && (
@@ -352,7 +404,12 @@ const EventEditor = ({ target, onClose }: EventEditorProps) => {
       </Box>
 
       <DialogContent sx={{ p: 0, display: "flex", flexDirection: "column" }}>
-        {!initialised ? <Box sx={{ p: 4, textAlign: "center" }}><CircularProgress /></Box> : (
+        {loadFailed ? (
+          <Box sx={{ p: 4, textAlign: "center" }}>
+            <Typography color="error" role="alert" gutterBottom>{t("The event could not be loaded.")}</Typography>
+            <Button variant="outlined" onClick={() => setLoadAttempt(loadAttempt + 1)}>{t("Retry")}</Button>
+          </Box>
+        ) : !initialised ? <Box sx={{ p: 4, textAlign: "center" }}><CircularProgress /></Box> : (
           <Box sx={{ display: "flex", flexDirection: "column", flex: 1 }}>
             <Box sx={{ px: 3, pt: 2 }}>
               <Box sx={{ display: "flex", alignItems: "center", gap: 2 }}>
@@ -412,9 +469,10 @@ const EventEditor = ({ target, onClose }: EventEditorProps) => {
                   <DatePicker value={start} onChange={handleStart} disabled={!isOrganizer} slotProps={{ textField: { size: "small", sx: { width: 160 } } }} />
                   {!allDay && <TimePicker value={start} onChange={handleStart} disabled={!isOrganizer} minutesStep={5} slotProps={{ textField: { size: "small", sx: { width: 130 } } }} />}
                   <Typography color="text.secondary">–</Typography>
-                  <DatePicker value={end} onChange={handleEnd} minDate={start} disabled={!isOrganizer} slotProps={{ textField: { size: "small", sx: { width: 160 } } }} />
-                  {!allDay && <TimePicker value={end} onChange={handleEnd} disabled={!isOrganizer} minutesStep={5} slotProps={{ textField: { size: "small", sx: { width: 130 } } }} />}
+                  <DatePicker value={end} onChange={handleEnd} minDate={start} disabled={!isOrganizer} slotProps={{ textField: { size: "small", sx: { width: 160 }, ...(endInvalid ? { error: true } : {}) } }} />
+                  {!allDay && <TimePicker value={end} onChange={handleEnd} disabled={!isOrganizer} minutesStep={5} slotProps={{ textField: { size: "small", sx: { width: 130 }, ...(endInvalid ? { error: true } : {}) } }} />}
                   <FormControlLabel control={<Switch size="small" checked={allDay} onChange={e => handleAllDay(e.target.checked)} disabled={!isOrganizer} />} label={t("All day")} />
+                  {endInvalid && <Typography variant="caption" color="error" role="alert" sx={{ flexBasis: "100%", pl: 5 }}>{t("The end must be after the start")}</Typography>}
                 </Box>
               </LocalizationProvider>
 
@@ -427,21 +485,30 @@ const EventEditor = ({ target, onClose }: EventEditorProps) => {
                   <Typography variant="caption" color="text.secondary">{t("You are editing a single occurrence")}</Typography>
                 )}
                 <NotificationsOutlined sx={{ color: "text.secondary", ml: 2 }} />
-                <TextField select size="small" value={reminder} onChange={e => setReminder(Number(e.target.value))} sx={{ width: 170 }} inputProps={{ "aria-label": t("Reminder") }}>
-                  {REMINDER_OPTIONS.map(o => <MenuItem key={o.value} value={o.value}>{t(o.label)}</MenuItem>)}
+                <TextField select size="small" value={reminder} onChange={e => { reminderTouched.current = true; setReminder(Number(e.target.value)); }} sx={{ width: 170 }} inputProps={{ "aria-label": t("Reminder") }}>
+                  {reminderValues(reminder).map(value => <MenuItem key={value} value={value}>{reminderLabel(value, t)}</MenuItem>)}
                 </TextField>
-                <TextField select size="small" value={showAs} onChange={e => setShowAs(e.target.value)} sx={{ width: 170 }} inputProps={{ "aria-label": t("Show as") }}>
-                  {FREEBUSY_TYPES.map(o => <MenuItem key={o.value} value={o.value}>{t(o.label)}</MenuItem>)}
+                <TextField select size="small" value={showAs} onChange={e => { showAsTouched.current = true; setShowAs(e.target.value); }} sx={{ width: 170 }} inputProps={{ "aria-label": t("Show as") }}>
+                  {showAsOptions(showAs).map(o => <MenuItem key={o.value} value={o.value}>{t(o.label)}</MenuItem>)}
                 </TextField>
               </Box>
 
               <Box sx={{ display: "flex", alignItems: "center", gap: 2 }}>
                 <LocationOnOutlined sx={{ color: "text.secondary" }} />
                 <TextField fullWidth size="small" placeholder={t("Add a location")} value={location} onChange={e => setLocation(e.target.value)} disabled={!isOrganizer} inputProps={{ "aria-label": t("Location") }} />
-                <Tooltip title={t("Online meeting")}>
-                  <FormControlLabel control={<Switch size="small" checked={onlineMeeting} onChange={e => setOnlineMeeting(e.target.checked)} disabled={!isOrganizer} />} label={<Videocam fontSize="small" sx={{ display: "block" }} />} sx={{ mr: 0 }} />
-                </Tooltip>
+                {(wasOnline || provider) && (
+                  <Tooltip title={t("Online meeting")}>
+                    <FormControlLabel control={<Switch size="small" checked={online} onChange={e => setOnlineMeeting(e.target.checked)} disabled={!isOrganizer || onlineLocked} />} label={<Videocam fontSize="small" sx={{ display: "block" }} />} sx={{ mr: 0 }} />
+                  </Tooltip>
+                )}
               </Box>
+
+              {joinUrl && (
+                <Box sx={{ display: "flex", alignItems: "center", gap: 2 }}>
+                  <Videocam sx={{ color: "text.secondary" }} />
+                  <Link href={joinUrl} target="_blank" rel="noopener noreferrer" variant="body2">{t("Join online meeting")}</Link>
+                </Box>
+              )}
 
               {hasAttendees && isOrganizer && (
                 <Box sx={{ display: "flex", alignItems: "center", gap: 2, pl: 5 }}>
@@ -502,8 +569,7 @@ const EventEditor = ({ target, onClose }: EventEditorProps) => {
         )}
       </DialogContent>
       <DialogActions sx={{ display: "none" }} />
-      <RecurrenceEditor open={recurrenceOpen} start={start} value={recurrence} onChange={setRecurrence} onClose={() => setRecurrenceOpen(false)} />
-      <Menu anchorEl={saveAnchor} open={Boolean(saveAnchor)} onClose={() => setSaveAnchor(null)} />
+      <RecurrenceEditor open={recurrenceOpen} start={start} value={recurrence} onChange={handleRecurrence} onClose={() => setRecurrenceOpen(false)} />
       <ConfirmDialog
         open={confirmDiscard}
         title={t("Discard changes?")}

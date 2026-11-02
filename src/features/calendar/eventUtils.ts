@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // SPDX-FileCopyrightText: 2024 grommunio GmbH
 
-import type { Calendar, CalendarPermission, CalendarRoleType, DayOfWeek, Event, PatternedRecurrence, WeekIndex, WorkingHours } from "microsoft-graph";
+import type { Calendar, CalendarPermission, CalendarRoleType, DayOfWeek, Event, OnlineMeetingProviderType, PatternedRecurrence, WeekIndex, WorkingHours } from "microsoft-graph";
 import { dayjs, Dayjs, ianaTimeZone } from "./dates";
 import { isSharedCalendarId } from "./prefs";
 import { toDayjsPattern } from "../settings/formats";
 import { parseTimeOfDay } from "../settings/workingHours";
+import { FREEBUSY_TYPES, REMINDER_OPTIONS } from "../../constants";
 import type { CalendarPrefs } from "./types";
 
 export const WEEKDAYS: DayOfWeek[] = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"];
@@ -13,9 +14,11 @@ export const WEEK_INDEX: WeekIndex[] = ["first", "second", "third", "fourth", "l
 
 export const weekdayOf = (d: Dayjs): DayOfWeek => WEEKDAYS[(d.day() + 6) % 7];
 
-export function weekIndexOf(d: Dayjs): WeekIndex {
+// The fourth weekday of a month can also be its last one; preferLast picks that reading
+export function weekIndexOf(d: Dayjs, preferLast = false): WeekIndex {
   const nth = Math.ceil(d.date() / 7);
-  return nth >= 5 ? "last" : WEEK_INDEX[nth - 1];
+  if (nth >= 5 || (preferLast && d.add(7, "day").month() !== d.month())) return "last";
+  return WEEK_INDEX[nth - 1];
 }
 
 // Graph's all-day end is exclusive, the editor shows the last day
@@ -36,9 +39,13 @@ export function isAllDaySelection(view: string, slot: { start: Date; end: Date; 
   return end.diff(start, "day") === slot.slots.length;
 }
 
-// Graph requires range.startDate to match the event start
-export function alignRecurrence(recurrence: PatternedRecurrence, start: Dayjs): PatternedRecurrence {
+// Graph requires range.startDate to match the event start.
+// With the previous start, a pattern only follows when the date really moved.
+export function alignRecurrence(recurrence: PatternedRecurrence, start: Dayjs, previous?: Dayjs): PatternedRecurrence {
+  if (previous?.isSame(start, "day")) return recurrence;
   const pattern = { ...recurrence.pattern };
+  // "Last weekday" and similar sets describe no single date and stay as they are
+  const singleDay = (pattern.daysOfWeek?.length || 0) <= 1;
   switch (pattern.type) {
   case "absoluteMonthly":
     pattern.dayOfMonth = start.date();
@@ -48,21 +55,85 @@ export function alignRecurrence(recurrence: PatternedRecurrence, start: Dayjs): 
     pattern.month = start.month() + 1;
     break;
   case "relativeMonthly":
-    pattern.daysOfWeek = [weekdayOf(start)];
-    pattern.index = weekIndexOf(start);
-    break;
   case "relativeYearly":
-    pattern.daysOfWeek = [weekdayOf(start)];
-    pattern.index = weekIndexOf(start);
-    pattern.month = start.month() + 1;
+    if (singleDay) {
+      pattern.daysOfWeek = [weekdayOf(start)];
+      pattern.index = weekIndexOf(start, pattern.index === "last");
+    }
+    if (pattern.type === "relativeYearly") pattern.month = start.month() + 1;
     break;
-  case "weekly":
-    if (!pattern.daysOfWeek?.length) pattern.daysOfWeek = [weekdayOf(start)];
+  case "weekly": {
+    const day = weekdayOf(start);
+    const days = pattern.daysOfWeek || [];
+    // A single day moves along, several days only gain the new one
+    if (days.length <= 1) pattern.daysOfWeek = [day];
+    else if (!days.includes(day)) pattern.daysOfWeek = WEEKDAYS.filter(d => d === day || days.includes(d));
     break;
+  }
   }
   const range = { ...recurrence.range, startDate: start.format("YYYY-MM-DD") };
   if (range.type === "endDate" && range.endDate && range.endDate < range.startDate) range.endDate = range.startDate;
   return { pattern, range };
+}
+
+// The end follows a moved start: by whole days for all-day events, a DST change must not eat one
+export function shiftEnd(start: Dayjs, end: Dayjs, newStart: Dayjs, allDay: boolean): Dayjs {
+  if (allDay) return newStart.startOf("day").add(Math.max(end.startOf("day").diff(start.startOf("day"), "day"), 0), "day");
+  return newStart.add(Math.max(end.diff(start, "minute"), 15), "minute");
+}
+
+// Sent together, Graph rejects or misreads one without the others
+const LINKED_FIELDS: Array<Array<keyof Event>> = [["start", "end", "isAllDay"], ["isOnlineMeeting", "onlineMeetingProvider"]];
+
+// The properties of current that differ from saved, for a minimal PATCH
+export function eventChanges(saved: Event, current: Event): Event {
+  const differs = (key: keyof Event) => JSON.stringify(saved[key] ?? null) !== JSON.stringify(current[key] ?? null);
+  const keys = new Set((Object.keys({ ...saved, ...current }) as Array<keyof Event>).filter(differs));
+  LINKED_FIELDS.forEach(group => {
+    if (group.some(key => keys.has(key))) group.forEach(key => keys.add(key));
+  });
+  const changes: Record<string, unknown> = {};
+  // null clears a value on PATCH, undefined would be dropped
+  keys.forEach(key => { changes[key] = current[key] ?? null; });
+  return changes as Event;
+}
+
+// Personal mailboxes offer no provider at all
+export function onlineMeetingProviderOf(calendar?: Calendar): OnlineMeetingProviderType | undefined {
+  const allowed = (calendar?.allowedOnlineMeetingProviders || []).filter(p => p !== "unknown");
+  const preferred = calendar?.defaultOnlineMeetingProvider;
+  return allowed.find(p => p === preferred) || allowed[0];
+}
+
+// Fires at 6:00 on the day before, like Outlook
+export const ALL_DAY_REMINDER = 18 * 60;
+
+const REMINDER_PRESETS = [...REMINDER_OPTIONS.map(o => o.value), 10, 2 * 1440, 2 * 10080];
+
+// The presets plus the event's own value, so the select never renders blank
+export function reminderValues(current: number): number[] {
+  return [...new Set([...REMINDER_PRESETS, current])].sort((a, b) => a - b);
+}
+
+// Dynamic translation keys, picked up by scripts/extractTranslations.py:
+// t("1 minute")
+// t("{{n}} minutes")
+// t("{{n}} hours")
+// t("{{n}} days")
+// t("{{n}} weeks")
+export function reminderLabel(minutes: number, t: (key: string, options?: Record<string, unknown>) => string): string {
+  const preset = REMINDER_OPTIONS.find(o => o.value === minutes);
+  if (preset) return t(preset.label);
+  if (minutes === 1) return t("1 minute");
+  if (minutes % 10080 === 0) return t("{{n}} weeks", { n: minutes / 10080 });
+  if (minutes % 1440 === 0) return t("{{n}} days", { n: minutes / 1440 });
+  if (minutes % 60 === 0) return t("{{n}} hours", { n: minutes / 60 });
+  return t("{{n}} minutes", { n: minutes });
+}
+
+// t("Unknown")
+export function showAsOptions(current?: string | null): Array<{ label: string; value: string }> {
+  return !current || FREEBUSY_TYPES.some(o => o.value === current) ? FREEBUSY_TYPES : [...FREEBUSY_TYPES, { label: "Unknown", value: current }];
 }
 
 export function safeHttpUrl(url?: string | null): string | undefined {

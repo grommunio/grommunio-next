@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import * as graph from "../../../api/graph";
-import { addEventFileAttachment, createCalendarGroup, createUserCalendar, deleteCalendarGroup, getCalendarGroupCalendarIds, getCalendarView, patchCalendarGroup, getSharedCalendarView, MAX_ATTACHMENT_SIZE, patchEvent, postEvent } from "../../../api/calendar";
+import { addEventFileAttachment, CALENDAR_SELECT, createCalendarGroup, createUserCalendar, deleteCalendarGroup, getCalendarGroupCalendarIds, getCalendarView, patchCalendarGroup, getSharedCalendarView, MAX_ATTACHMENT_SIZE, patchEvent, postEvent } from "../../../api/calendar";
 
 vi.mock("../../../api/graph", async () => {
   const actual = await vi.importActual<typeof import("../../../api/graph")>("../../../api/graph");
@@ -57,5 +57,9 @@ describe("calendar groups api", () => {
     expect(patch).toHaveBeenLastCalledWith("/me/calendarGroups/g1", { name: "Project" });
     await deleteCalendarGroup("g1");
     expect(del).toHaveBeenLastCalledWith("/me/calendarGroups/g1");
+  });
+
+  it("asks for the online meeting providers of a calendar", () => {
+    expect(CALENDAR_SELECT).toEqual(expect.arrayContaining(["allowedOnlineMeetingProviders", "defaultOnlineMeetingProvider"]));
   });
 });

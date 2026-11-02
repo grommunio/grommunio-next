@@ -171,7 +171,10 @@ export async function deleteEventAttachment(eventId: string, attachmentId: strin
   return del(`/me/events/${eventId}/attachments/${attachmentId}`);
 }
 
-const CALENDAR_SELECT = ["id", "name", "color", "hexColor", "isDefaultCalendar", "canEdit", "canShare", "canViewPrivateItems", "owner", "isRemovable", "changeKey"];
+export const CALENDAR_SELECT = [
+  "id", "name", "color", "hexColor", "isDefaultCalendar", "canEdit", "canShare", "canViewPrivateItems", "owner", "isRemovable", "changeKey",
+  "allowedOnlineMeetingProviders", "defaultOnlineMeetingProvider",
+];
 
 export async function getUserCalendars(): Promise<Calendar[]> {
   return getAll<Calendar>("/me/calendars", { select: CALENDAR_SELECT, top: 100 });

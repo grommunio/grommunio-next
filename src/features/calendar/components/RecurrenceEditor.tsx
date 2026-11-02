@@ -11,6 +11,11 @@ import type { DayOfWeek, PatternedRecurrence, WeekIndex } from "microsoft-graph"
 import { dayjs, Dayjs } from "../dates";
 import { WEEKDAYS, weekdayOf, weekIndexOf } from "../eventUtils";
 
+// Dynamic translation keys (relativeDayName), picked up by scripts/extractTranslations.py:
+// t("day")
+// t("weekday")
+// t("weekend day")
+
 // Dynamic translation keys (WEEK_INDEX), picked up by scripts/extractTranslations.py:
 // t("first")
 // t("second")
@@ -28,6 +33,17 @@ type RecurrenceEditorProps = {
   onClose: () => void;
 };
 
+const clampNumber = (value: string, max: number) => Math.max(1, Math.min(max, parseInt(value) || 1));
+
+// Outlook's day sets for relative patterns: "last weekday", "first day", ...
+function relativeDayName(days: DayOfWeek[] | null | undefined, t: (k: string) => string): string {
+  const set = days || [];
+  if (set.length === 7) return t("day");
+  if (set.length === 5 && !set.includes("saturday") && !set.includes("sunday")) return t("weekday");
+  if (set.length === 2 && set.includes("saturday") && set.includes("sunday")) return t("weekend day");
+  return dayjs().day(WEEKDAYS.indexOf(set[0] || "monday") + 1).format("dddd");
+}
+
 export function describeRecurrence(recurrence: PatternedRecurrence | null | undefined, t: (k: string, o?: any) => string): string {
   const pattern = recurrence?.pattern;
   if (!pattern) return t("Does not repeat");
@@ -39,9 +55,9 @@ export function describeRecurrence(recurrence: PatternedRecurrence | null | unde
     return interval === 1 ? t("Every week on {{days}}", { days }) : t("Every {{n}} weeks on {{days}}", { n: interval, days });
   }
   case "absoluteMonthly": return interval === 1 ? t("Every month on day {{day}}", { day: pattern.dayOfMonth }) : t("Every {{n}} months on day {{day}}", { n: interval, day: pattern.dayOfMonth });
-  case "relativeMonthly": return t("Every month on the {{index}} {{day}}", { index: t(pattern.index || "first"), day: dayjs().day(WEEKDAYS.indexOf(pattern.daysOfWeek?.[0] || "monday") + 1).format("dddd") });
+  case "relativeMonthly": return t("Every month on the {{index}} {{day}}", { index: t(pattern.index || "first"), day: relativeDayName(pattern.daysOfWeek, t) });
   case "absoluteYearly": return t("Every year on {{date}}", { date: dayjs().month((pattern.month || 1) - 1).date(pattern.dayOfMonth || 1).format("D MMMM") });
-  case "relativeYearly": return t("Every year on the {{index}} {{day}} of {{month}}", { index: t(pattern.index || "first"), day: dayjs().day(WEEKDAYS.indexOf(pattern.daysOfWeek?.[0] || "monday") + 1).format("dddd"), month: dayjs().month((pattern.month || 1) - 1).format("MMMM") });
+  case "relativeYearly": return t("Every year on the {{index}} {{day}} of {{month}}", { index: t(pattern.index || "first"), day: relativeDayName(pattern.daysOfWeek, t), month: dayjs().month((pattern.month || 1) - 1).format("MMMM") });
   default: return t("Repeats");
   }
 }
@@ -49,15 +65,19 @@ export function describeRecurrence(recurrence: PatternedRecurrence | null | unde
 const RecurrenceEditor = ({ open, start, value, onChange, onClose }: RecurrenceEditorProps) => {
   const { t } = useTranslation();
   const [frequency, setFrequency] = useState<Frequency>("weekly");
-  const [interval, setInterval] = useState(1);
+  const [interval, setInterval] = useState("1");
   const [days, setDays] = useState<DayOfWeek[]>([]);
   const [monthlyMode, setMonthlyMode] = useState<"absolute" | "relative">("absolute");
   const [endMode, setEndMode] = useState<"noEnd" | "endDate" | "numbered">("noEnd");
   const [endDate, setEndDate] = useState<Dayjs>(start.add(6, "month"));
-  const [occurrences, setOccurrences] = useState(10);
+  const [occurrences, setOccurrences] = useState("10");
 
   const startWeekday = weekdayOf(start);
-  const weekIndex: WeekIndex = weekIndexOf(start);
+  const stored = value?.pattern?.type === "relativeMonthly" || value?.pattern?.type === "relativeYearly" ? value.pattern : undefined;
+  // A day set such as "last weekday" cannot be derived from the start, it is kept as stored
+  const daySet = stored && (stored.daysOfWeek?.length || 0) > 1 ? stored : undefined;
+  const weekIndex: WeekIndex = daySet?.index || weekIndexOf(start, stored?.index === "last");
+  const relativeDays: DayOfWeek[] = daySet?.daysOfWeek || [startWeekday];
 
   useEffect(() => {
     if (!open) return;
@@ -65,46 +85,44 @@ const RecurrenceEditor = ({ open, start, value, onChange, onClose }: RecurrenceE
     const range = value?.range;
     if (!pattern) {
       setFrequency("weekly");
-      setInterval(1);
+      setInterval("1");
       setDays([startWeekday]);
       setMonthlyMode("absolute");
       setEndMode("noEnd");
       setEndDate(start.add(6, "month"));
       return;
     }
-    setInterval(pattern.interval || 1);
+    setInterval(String(pattern.interval || 1));
     setDays(pattern.daysOfWeek?.length ? pattern.daysOfWeek : [startWeekday]);
     if (pattern.type === "daily") setFrequency("daily");
     else if (pattern.type === "weekly") setFrequency("weekly");
     else if (pattern.type === "absoluteMonthly" || pattern.type === "relativeMonthly") { setFrequency("monthly"); setMonthlyMode(pattern.type === "absoluteMonthly" ? "absolute" : "relative"); }
     else { setFrequency("yearly"); setMonthlyMode(pattern.type === "absoluteYearly" ? "absolute" : "relative"); }
     if (range?.type === "endDate" && range.endDate) { setEndMode("endDate"); setEndDate(dayjs(range.endDate)); }
-    else if (range?.type === "numbered") { setEndMode("numbered"); setOccurrences(range.numberOfOccurrences || 10); }
+    else if (range?.type === "numbered") { setEndMode("numbered"); setOccurrences(String(range.numberOfOccurrences || 10)); }
     else setEndMode("noEnd");
   }, [open]);
 
   const build = (): PatternedRecurrence => {
-    const base = { interval, firstDayOfWeek: "monday" as DayOfWeek };
+    const base = { interval: clampNumber(interval, 99), firstDayOfWeek: value?.pattern?.firstDayOfWeek || "monday" as DayOfWeek };
     let pattern: PatternedRecurrence["pattern"];
     switch (frequency) {
     case "daily": pattern = { ...base, type: "daily" }; break;
     case "weekly": pattern = { ...base, type: "weekly", daysOfWeek: days.length ? days : [startWeekday] }; break;
     case "monthly": pattern = monthlyMode === "absolute" ?
       { ...base, type: "absoluteMonthly", dayOfMonth: start.date() } :
-      { ...base, type: "relativeMonthly", daysOfWeek: [startWeekday], index: weekIndex }; break;
+      { ...base, type: "relativeMonthly", daysOfWeek: relativeDays, index: weekIndex }; break;
     default: pattern = monthlyMode === "absolute" ?
       { ...base, type: "absoluteYearly", dayOfMonth: start.date(), month: start.month() + 1 } :
-      { ...base, type: "relativeYearly", daysOfWeek: [startWeekday], index: weekIndex, month: start.month() + 1 };
+      { ...base, type: "relativeYearly", daysOfWeek: relativeDays, index: weekIndex, month: start.month() + 1 };
     }
     const range: PatternedRecurrence["range"] = endMode === "endDate" ?
       { type: "endDate", startDate: start.format("YYYY-MM-DD"), endDate: endDate.format("YYYY-MM-DD") } :
       endMode === "numbered" ?
-        { type: "numbered", startDate: start.format("YYYY-MM-DD"), numberOfOccurrences: occurrences } :
+        { type: "numbered", startDate: start.format("YYYY-MM-DD"), numberOfOccurrences: clampNumber(occurrences, 999) } :
         { type: "noEnd", startDate: start.format("YYYY-MM-DD") };
     return { pattern, range };
   };
-
-  const unit = { daily: t("day(s)"), weekly: t("week(s)"), monthly: t("month(s)"), yearly: t("year(s)") }[frequency];
 
   return (
     <Dialog open={open} onClose={onClose} maxWidth="xs" fullWidth>
@@ -112,7 +130,7 @@ const RecurrenceEditor = ({ open, start, value, onChange, onClose }: RecurrenceE
       <DialogContent>
         <Box sx={{ display: "flex", alignItems: "center", gap: 1, mb: 2 }}>
           <Typography variant="body2">{t("Every")}</Typography>
-          <TextField type="number" size="small" value={interval} onChange={e => setInterval(Math.max(1, Math.min(99, parseInt(e.target.value) || 1)))} inputProps={{ min: 1, max: 99, "aria-label": t("Interval") }} sx={{ width: 72 }} />
+          <TextField type="number" size="small" value={interval} onChange={e => setInterval(e.target.value)} onBlur={() => setInterval(String(clampNumber(interval, 99)))} inputProps={{ min: 1, max: 99, "aria-label": t("Interval") }} sx={{ width: 72 }} />
           <TextField select size="small" value={frequency} onChange={e => setFrequency(e.target.value as Frequency)} sx={{ flex: 1 }} inputProps={{ "aria-label": t("Frequency") }}>
             <MenuItem value="daily">{t("day(s)")}</MenuItem>
             <MenuItem value="weekly">{t("week(s)")}</MenuItem>
@@ -128,7 +146,7 @@ const RecurrenceEditor = ({ open, start, value, onChange, onClose }: RecurrenceE
         {(frequency === "monthly" || frequency === "yearly") && (
           <RadioGroup value={monthlyMode} onChange={e => setMonthlyMode(e.target.value as "absolute" | "relative")} sx={{ mb: 2 }}>
             <FormControlLabel value="absolute" control={<Radio size="small" />} label={frequency === "monthly" ? t("On day {{day}}", { day: start.date() }) : t("On {{date}}", { date: start.format("D MMMM") })} />
-            <FormControlLabel value="relative" control={<Radio size="small" />} label={t("On the {{index}} {{day}}", { index: t(weekIndex), day: start.format("dddd") }) + (frequency === "yearly" ? ` ${t("of")} ${start.format("MMMM")}` : "")} />
+            <FormControlLabel value="relative" control={<Radio size="small" />} label={t("On the {{index}} {{day}}", { index: t(weekIndex), day: relativeDayName(relativeDays, t) }) + (frequency === "yearly" ? ` ${t("of")} ${start.format("MMMM")}` : "")} />
           </RadioGroup>
         )}
         <Typography variant="subtitle2" gutterBottom>{t("Ends")}</Typography>
@@ -142,12 +160,12 @@ const RecurrenceEditor = ({ open, start, value, onChange, onClose }: RecurrenceE
           </Box>
           <Box sx={{ display: "flex", alignItems: "center", gap: 1 }}>
             <FormControlLabel value="numbered" control={<Radio size="small" />} label={t("After")} />
-            <TextField type="number" size="small" value={occurrences} onChange={e => setOccurrences(Math.max(1, parseInt(e.target.value) || 1))} disabled={endMode !== "numbered"} inputProps={{ min: 1 }} sx={{ width: 80 }} />
+            <TextField type="number" size="small" value={occurrences} onChange={e => setOccurrences(e.target.value)} onBlur={() => setOccurrences(String(clampNumber(occurrences, 999)))} disabled={endMode !== "numbered"} inputProps={{ min: 1, max: 999, "aria-label": t("Number of occurrences") }} sx={{ width: 80 }} />
             <Typography variant="body2">{t("occurrences")}</Typography>
           </Box>
         </RadioGroup>
         <Typography variant="caption" color="text.secondary" sx={{ display: "block", mt: 2 }}>
-          {describeRecurrence(build(), t)}{unit ? "" : ""}
+          {describeRecurrence(build(), t)}
         </Typography>
       </DialogContent>
       <DialogActions>
