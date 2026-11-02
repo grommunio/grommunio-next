@@ -60,12 +60,17 @@ export class MsalAuthenticationProvider implements AuthenticationProvider {
     return account;
   }
 
+  // Only when configured: an unregistered redirect URI is rejected by the sign-in service
+  private get frameRedirect() {
+    return this.config.silentRedirectUri ? { redirectUri: this.config.silentRedirectUri } : {};
+  }
+
   async getAccessToken(): Promise<string> {
     for (;;) {
       // All requests wait for the one sign-in instead of starting their own
       if (this.signedIn) await this.signedIn;
       try {
-        const result = await this.msal.acquireTokenSilent({ scopes: this.config.scopes, account: this.account() });
+        const result = await this.msal.acquireTokenSilent({ scopes: this.config.scopes, account: this.account(), ...this.frameRedirect });
         return result.accessToken;
       } catch (err) {
         if (!(err instanceof InteractionRequiredAuthError)) throw err;
@@ -82,7 +87,7 @@ export class MsalAuthenticationProvider implements AuthenticationProvider {
     const request = { scopes: this.config.scopes, account: this.account() };
     try {
       // A popup keeps the page and whatever is being edited on it
-      await this.msal.acquireTokenPopup(request);
+      await this.msal.acquireTokenPopup({ ...request, ...this.frameRedirect });
     } catch (err) {
       if (!(err instanceof BrowserAuthError) || !POPUP_BLOCKED.includes(err.errorCode)) throw err;
       await this.msal.acquireTokenRedirect({ ...request, redirectStartPage: window.location.href });

@@ -5,13 +5,15 @@ import { Alert, Button, Dialog, DialogActions, DialogContent, DialogContentText,
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useAppContext } from "../azure/AppContext";
-import { useTypeSelector } from "../store";
+import { useTypeDispatch, useTypeSelector } from "../store";
+import { pushAlert } from "../features/alerts/alertsSlice";
 
 // Shown instead of redirecting from a background request, which would throw
 // away whatever is being written. Not dismissable: every request is waiting.
 const SessionExpiredDialog = () => {
   const { t } = useTranslation();
   const app = useAppContext();
+  const dispatch = useTypeDispatch();
   const expired = useTypeSelector(state => state.session.expired);
   const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState(false);
@@ -29,6 +31,11 @@ const SessionExpiredDialog = () => {
     }
   };
 
+  const handleSignOut = () => app.signOut().catch(err => {
+    console.error(err);
+    dispatch(pushAlert({ message: "Signing out did not work. Please try again.", severity: "error" }));
+  });
+
   return (
     <Dialog open={expired} maxWidth="xs" fullWidth aria-labelledby="session-expired-title">
       <DialogTitle id="session-expired-title">{t("Your session has expired")}</DialogTitle>
@@ -37,7 +44,7 @@ const SessionExpiredDialog = () => {
         {failed && <Alert severity="error" sx={{ mt: 2 }}>{t("Signing in did not work. Please try again.")}</Alert>}
       </DialogContent>
       <DialogActions>
-        <Button color="inherit" disabled={busy} onClick={() => app.signOut().catch(err => console.error(err))}>{t("Sign out")}</Button>
+        <Button color="inherit" disabled={busy} onClick={handleSignOut}>{t("Sign out")}</Button>
         <Button variant="contained" disabled={busy} onClick={handleSignIn} autoFocus>{t("Sign in again")}</Button>
       </DialogActions>
     </Dialog>

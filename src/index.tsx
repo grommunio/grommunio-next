@@ -13,6 +13,7 @@ import makeLoadableComponent, { reloadOnce } from './lazy';
 import AppLoader from './components/AppLoader';
 import { loadConfig } from './config';
 import { createMsalInstance } from './azure/msal';
+import { isAuthResponseFrame } from './azure/authFrame';
 
 const AsyncApp = makeLoadableComponent(() => import("./App"), <AppLoader />);
 
@@ -55,7 +56,10 @@ async function bootstrap() {
   );
 }
 
-bootstrap().catch(error => {
-  console.error("Bootstrap failed", error);
-  root.render(<BootstrapError error={error} />);
-});
+// The page that opened a sign-in popup or iframe reads the answer itself
+if (!isAuthResponseFrame()) {
+  bootstrap().catch(error => {
+    console.error("Bootstrap failed", error);
+    root.render(<BootstrapError error={error} />);
+  });
+}

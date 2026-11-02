@@ -61,6 +61,7 @@ read from `config.json` next to `index.html` when the application starts:
 | `appId`           | Client ID of the app registration                                       |
 | `authority`       | Sign-in authority (default `https://login.microsoftonline.com/common`)  |
 | `redirectUri`     | Redirect URI registered for the SPA (default: current origin)           |
+| `silentRedirectUri` | Optional redirect URI for sign-in popups and background token renewal, e.g. `https://next.example.com/blank.html`. Must be registered for the SPA too. Without it they use `redirectUri` |
 | `scopes`          | Scopes requested at sign-in (optional)                                  |
 | `graphBaseUrl`    | Graph endpoint (default `https://graph.microsoft.com/`)                 |
 | `graphVersion`    | Graph API version (default `v1.0`)                                      |

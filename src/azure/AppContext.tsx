@@ -13,6 +13,7 @@ import { getUser } from '../api/user';
 import { initGraphClient, resetGraphClient } from '../api/utils';
 import { setDayjsLocale } from '../features/calendar/dates';
 import { clearUserStorage } from '../features/session/storage';
+import { forgetLocations } from '../components/layout/lastLocation';
 import { clearExplicitLanguage, getExplicitLanguage, resolveLanguage } from '../features/settings/language';
 import { setLanguage } from '../features/settings/settingsSlice';
 import { setMe, setSessionExpired } from '../features/session/sessionSlice';
@@ -210,7 +211,7 @@ function useProvideAppContext(): AppContext {
   const signIn = useCallback(async () => {
     const request = { scopes: config.scopes, prompt: 'select_account' };
     if (config.interactionType === 'popup') {
-      await instance.loginPopup(request);
+      await instance.loginPopup(config.silentRedirectUri ? { ...request, redirectUri: config.silentRedirectUri } : request);
       await loadUser();
     } else {
       await instance.loginRedirect(request);
@@ -223,21 +224,33 @@ function useProvideAppContext(): AppContext {
   }, [authProvider, dispatch]);
 
   const signOut = useCallback(async () => {
-    dispatch(setMe(null));
-    setUser(undefined);
-    resetGraphClient();
+    const account = (authProvider.pinnedAccountId && instance.getAccount({ homeAccountId: authProvider.pinnedAccountId }))
+      || instance.getActiveAccount() || undefined;
     // The next user of this browser must not see this mailbox's data
-    clearUserStorage();
-    clearExplicitLanguage();
-    const account = instance.getActiveAccount() || undefined;
-    if (config.interactionType === 'popup') {
-      await instance.logoutPopup({ account });
-      // Reload like the redirect flow, to drop this user's data from memory
+    const clearLocalData = () => {
+      resetGraphClient();
+      clearUserStorage();
+      clearExplicitLanguage();
+      forgetLocations();
+    };
+    try {
+      if (config.interactionType === 'popup') {
+        await instance.logoutPopup({ account });
+        clearLocalData();
+        // Reload like the redirect flow, to drop this user's data from memory
+        window.location.assign(import.meta.env.BASE_URL);
+      } else {
+        // Only once the browser really leaves, the session stays usable until then
+        await instance.logoutRedirect({ account, onRedirectNavigate: () => { clearLocalData(); } });
+      }
+    } catch (err) {
+      const stillSignedIn = account && instance.getAccount({ homeAccountId: account.homeAccountId });
+      if (stillSignedIn) throw err;
+      // MSAL already dropped the account, there is no session left to keep
+      clearLocalData();
       window.location.assign(import.meta.env.BASE_URL);
-    } else {
-      await instance.logoutRedirect({ account });
     }
-  }, [instance, config, dispatch]);
+  }, [instance, config, authProvider]);
 
   return {
     user,

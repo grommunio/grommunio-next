@@ -8,6 +8,8 @@ export type AppConfig = {
   appId: string;
   authority: string;
   redirectUri: string;
+  // Blank page for popups and hidden iframes, must be registered as well
+  silentRedirectUri?: string;
   scopes: string[];
   // with trailing slash
   graphBaseUrl: string;
@@ -57,6 +59,7 @@ export function validateConfig(value: AppConfig): AppConfig {
   for (const key of ["authority", "redirectUri", "graphBaseUrl"] as const) {
     if (!isUrl(value[key])) problems.push(`${key} must be an absolute URL`);
   }
+  if (value.silentRedirectUri !== undefined && !isUrl(value.silentRedirectUri)) problems.push("silentRedirectUri must be an absolute URL");
   if (!Array.isArray(value.scopes) || value.scopes.some(s => typeof s !== "string")) problems.push("scopes must be an array of strings");
   if (typeof value.graphVersion !== "string") problems.push("graphVersion must be a string");
   if (value.interactionType !== "redirect" && value.interactionType !== "popup") problems.push('interactionType must be "redirect" or "popup"');
