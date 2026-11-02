@@ -266,7 +266,8 @@ export const loadEventDetails = createAsyncThunk<Event, string, ThunkApi>(
 );
 
 export type AttachmentFailure = { index: number; name: string; error: string };
-export type SavedEvent = { event: Event; failed: AttachmentFailure[] };
+// attendeesPending: the event is saved, but its attendees were not added yet
+export type SavedEvent = { event: Event; failed: AttachmentFailure[]; attendeesPending?: boolean };
 
 // One failed upload doesn't stop the others
 async function uploadFiles(eventId: string, files: File[] = []): Promise<AttachmentFailure[]> {
@@ -289,20 +290,35 @@ const attachmentWarning = (failed: AttachmentFailure[]) => pushAlertStack({
 // t("The event was saved, but these attachments could not be added: {{files}}")
 // t("The file is too large")
 
+// The invitation goes out as soon as an event has attendees, so with files they are added last
+const deferredAttendees = (event: Event, files?: File[]) => files?.length && event.attendees?.length ? event.attendees : undefined;
+
 // Don't reject on attachment failures, the event exists and a retry must PATCH it
 export const createEvent = createAsyncThunk<SavedEvent, { event: Event; calendarId?: string; files?: File[] }, ThunkApi>(
   "calendar/createEvent",
   async ({ event, calendarId, files }, { dispatch, rejectWithValue }) => {
+    const attendees = deferredAttendees(event, files);
     let created: Event;
     try {
-      created = await api.postEvent(event, calendarId, browserTimeZone());
+      created = await api.postEvent(attendees ? { ...event, attendees: [] } : event, calendarId, browserTimeZone());
     } catch (err) {
       dispatch(pushAlertStack({ message: errorMessage(err), severity: "error" }));
       return rejectWithValue(errorMessage(err));
     }
     const failed = await uploadFiles(created.id!, files);
-    if (failed.length) dispatch(attachmentWarning(failed));
-    else dispatch(pushAlertStack({ message: event.attendees?.length ? "Invitation sent" : "Event saved", severity: "success" }));
+    if (failed.length) {
+      dispatch(attachmentWarning(failed));
+      return { event: created, failed, attendeesPending: Boolean(attendees) };
+    }
+    if (attendees) {
+      try {
+        created = await api.patchEvent({ id: created.id, attendees }, browserTimeZone());
+      } catch (err) {
+        dispatch(pushAlertStack({ message: errorMessage(err), severity: "error" }));
+        return { event: created, failed, attendeesPending: true };
+      }
+    }
+    dispatch(pushAlertStack({ message: event.attendees?.length ? "Invitation sent" : "Event saved", severity: "success" }));
     return { event: created, failed };
   },
 );
@@ -311,17 +327,30 @@ export const createEvent = createAsyncThunk<SavedEvent, { event: Event; calendar
 export const updateEvent = createAsyncThunk<SavedEvent, { event: Event; files?: File[]; silent?: boolean }, ThunkApi>(
   "calendar/updateEvent",
   async ({ event, files, silent }, { dispatch, rejectWithValue }) => {
+    const attendees = deferredAttendees(event, files);
+    const { id, ...props } = event;
+    if (attendees) delete props.attendees;
     let updated: Event;
     try {
-      const { id, ...props } = event;
-      updated = Object.keys(props).length ? await api.patchEvent(event, browserTimeZone()) : { id };
+      updated = Object.keys(props).length ? await api.patchEvent({ id, ...props }, browserTimeZone()) : { id };
     } catch (err) {
       dispatch(pushAlertStack({ message: errorMessage(err), severity: "error" }));
       return rejectWithValue(errorMessage(err));
     }
     const failed = await uploadFiles(event.id!, files);
-    if (failed.length) dispatch(attachmentWarning(failed));
-    else if (!silent) dispatch(pushAlertStack({ message: "Event saved", severity: "success" }));
+    if (failed.length) {
+      dispatch(attachmentWarning(failed));
+      return { event: updated, failed, attendeesPending: Boolean(attendees) };
+    }
+    if (attendees) {
+      try {
+        updated = await api.patchEvent({ id, attendees }, browserTimeZone());
+      } catch (err) {
+        dispatch(pushAlertStack({ message: errorMessage(err), severity: "error" }));
+        return { event: updated, failed, attendeesPending: true };
+      }
+    }
+    if (!silent) dispatch(pushAlertStack({ message: "Event saved", severity: "success" }));
     return { event: updated, failed };
   },
 );

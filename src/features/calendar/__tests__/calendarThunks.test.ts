@@ -47,6 +47,53 @@ describe("calendar thunks", () => {
     expect(store.getState().alerts.stack.at(-1)).toMatchObject({ severity: "warning", params: { files: "big.bin" } });
   });
 
+  it("adds the attendees after the attachments so the invitation carries them", async () => {
+    const store = makeStore();
+    const attendees = [{ emailAddress: { address: "bob@example.com" } }];
+    const order: string[] = [];
+    api.postEvent.mockImplementation(async () => { order.push("post"); return { id: "e1" }; });
+    api.addEventFileAttachment.mockImplementation(async () => { order.push("upload"); return {}; });
+    api.patchEvent.mockImplementation(async event => { order.push("patch"); return event; });
+    const result = await store.dispatch(createEvent({ event: { subject: "Meeting", attendees }, files: [file("a.txt")] }) as any);
+    expect(order).toEqual(["post", "upload", "patch"]);
+    expect(api.postEvent.mock.calls[0][0]).toEqual({ subject: "Meeting", attendees: [] });
+    expect(api.patchEvent.mock.calls[0][0]).toEqual({ id: "e1", attendees });
+    expect(result.payload.attendeesPending).toBeUndefined();
+    expect(store.getState().alerts.stack.at(-1)).toMatchObject({ message: "Invitation sent" });
+  });
+
+  it("holds the attendees back when an attachment fails", async () => {
+    const store = makeStore();
+    api.postEvent.mockResolvedValue({ id: "e1" });
+    api.addEventFileAttachment.mockRejectedValue(new Error("too large"));
+    const event = { subject: "Meeting", attendees: [{ emailAddress: { address: "bob@example.com" } }] };
+    const result = await store.dispatch(createEvent({ event, files: [file("big.bin")] }) as any);
+    expect(result.payload).toMatchObject({ attendeesPending: true, failed: [{ name: "big.bin" }] });
+    expect(api.patchEvent).not.toHaveBeenCalled();
+  });
+
+  it("invites directly when there is nothing to upload", async () => {
+    const store = makeStore();
+    api.postEvent.mockResolvedValue({ id: "e1" });
+    const event = { subject: "Meeting", attendees: [{ emailAddress: { address: "bob@example.com" } }] };
+    await store.dispatch(createEvent({ event }) as any);
+    expect(api.postEvent.mock.calls[0][0]).toEqual(event);
+    expect(api.patchEvent).not.toHaveBeenCalled();
+  });
+
+  it("sends changed attendees of a saved event after its new files", async () => {
+    const store = makeStore();
+    const attendees = [{ emailAddress: { address: "bob@example.com" } }];
+    api.patchEvent.mockImplementation(async event => event);
+    api.addEventFileAttachment.mockResolvedValue({});
+    await store.dispatch(updateEvent({ event: { id: "e1", subject: "x", attendees }, files: [file("a.txt")] }) as any);
+    expect(api.patchEvent.mock.calls.map(call => call[0])).toEqual([{ id: "e1", subject: "x" }, { id: "e1", attendees }]);
+    vi.clearAllMocks();
+    api.patchEvent.mockImplementation(async event => event);
+    await store.dispatch(updateEvent({ event: { id: "e1", attendees }, files: [file("a.txt")] }) as any);
+    expect(api.patchEvent.mock.calls.map(call => call[0])).toEqual([{ id: "e1", attendees }]);
+  });
+
   it("sends the browser time zone with POST and PATCH", async () => {
     const store = makeStore();
     api.postEvent.mockResolvedValue({ id: "e1" });
