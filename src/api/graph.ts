@@ -19,6 +19,8 @@ export type QueryOptions = {
   headers?: Record<string, string>;
   // Polling and prefetching, never takes the last free connections
   background?: boolean;
+  // Cancels the request when its result is no longer wanted
+  signal?: AbortSignal;
 };
 
 export class ApiError extends Error {
@@ -32,6 +34,17 @@ export class ApiError extends Error {
     this.code = code;
   }
 }
+
+// Shown as is, the alert stack translates it:
+// t("No connection. Check your network and try again.")
+export const NO_CONNECTION = "No connection. Check your network and try again.";
+export const NETWORK_ERROR = "NetworkError";
+export const ABORTED = "Aborted";
+
+export const isAborted = (err: unknown): boolean => err instanceof ApiError && err.code === ABORTED;
+export const isNetworkError = (err: unknown): boolean => err instanceof ApiError && err.code === NETWORK_ERROR;
+
+const offline = () => typeof navigator !== "undefined" && navigator.onLine === false;
 
 // Graph throttles a mailbox at 4 concurrent requests per app
 const MAX_CONCURRENT = 4;
@@ -106,12 +119,19 @@ export function retryWait(err: unknown, attempt: number, idempotent: boolean): n
 
 // Every Graph call goes through here. A throttled response holds back the
 // whole queue for Retry-After, so the waiting requests do not run into it too.
-async function send<T>(task: () => Promise<T>, priority: Priority, idempotent = true): Promise<T> {
+async function send<T>(task: () => Promise<T>, priority: Priority, idempotent = true, signal?: AbortSignal): Promise<T> {
   // A read after this change must not join one that was sent before it
   if (priority === "write") inFlight.clear();
+  // Polling waits for the network instead of failing over and over
+  if (priority === "background" && offline()) throw new ApiError(NO_CONNECTION, 0, NETWORK_ERROR);
+  const run = () => {
+    // Cancelled while it was waiting for a free slot
+    if (signal?.aborted) throw new ApiError("Request cancelled", 0, ABORTED);
+    return task();
+  };
   for (let attempt = 0; ; attempt++) {
     try {
-      return await schedule(task, priority);
+      return await schedule(run, priority);
     } catch (err) {
       const wait = retryWait(err, attempt, idempotent);
       if (wait === undefined) throw normalizeError(err);
@@ -148,12 +168,27 @@ export function client(): Client {
 export function normalizeError(err: unknown): ApiError {
   if (err instanceof ApiError) return err;
   if (err instanceof GraphError) {
+    // The SDK wraps what fetch or the token request threw, with the error name as code
+    if (err.statusCode <= 0) {
+      // Left in body when it is no Error of this realm
+      const name = err.code || (err.body as { name?: string } | undefined)?.name;
+      if (name === "AbortError") return new ApiError("Request cancelled", 0, ABORTED);
+      if (name === "TypeError" || NETWORK_FAILURE.test(err.message)) return new ApiError(NO_CONNECTION, 0, NETWORK_ERROR);
+      return new ApiError(err.message || "Request failed", 0, name || undefined);
+    }
     const body: any = err.body ? safeParse(err.body) : undefined;
     return new ApiError(body?.error?.message || err.message || "Request failed", err.statusCode, body?.error?.code || err.code || undefined);
   }
-  if (err instanceof Error) return new ApiError(err.message, 0);
+  if (err instanceof Error) {
+    if (err.name === "AbortError") return new ApiError("Request cancelled", 0, ABORTED);
+    if (err instanceof TypeError && NETWORK_FAILURE.test(err.message)) return new ApiError(NO_CONNECTION, 0, NETWORK_ERROR);
+    return new ApiError(err.message, 0);
+  }
   return new ApiError(String(err), 0);
 }
+
+// fetch in Chrome, Firefox and Safari, and MSAL's token request
+const NETWORK_FAILURE = /failed to fetch|networkerror|load failed|no_network_connectivity|post_request_failed/i;
 
 function safeParse(s: string) {
   try { return JSON.parse(s); } catch { return undefined; }
@@ -186,12 +221,16 @@ export function request(path: string, options: QueryOptions = {}) {
   if (options.skip !== undefined) req = req.skip(options.skip);
   if (options.count) req = req.count(true);
   if (options.headers) req = req.headers(options.headers);
+  if (options.signal) req = req.options({ signal: options.signal });
   return req;
 }
 
 export function get<T>(path: string, options?: QueryOptions): Promise<T> {
   const query = { ...options, background: undefined };
-  return share(`GET ${path} ${JSON.stringify(query)}`, () => send<T>(() => request(path, query).get(), readPriority(options)));
+  const task = () => send<T>(() => request(path, query).get(), readPriority(options), true, options?.signal);
+  // Others must not lose their result when this caller cancels
+  if (options?.signal) return task();
+  return share(`GET ${path} ${JSON.stringify(query)}`, task);
 }
 
 // A POST may have been carried out before a 503, so only throttling is retried
@@ -238,6 +277,14 @@ export function toPage<T>(response: PageCollection): Page<T> {
   };
 }
 
+type TruncationListener = (path: string, limit: number) => void;
+let onTruncated: TruncationListener | undefined;
+
+// Called when getAll stops at its limit although the server has more
+export function setTruncationListener(listener?: TruncationListener) {
+  onTruncated = listener;
+}
+
 // limit guards against runaway paging
 export async function getAll<T>(path: string, options?: QueryOptions, limit = 5000): Promise<T[]> {
   const result: T[] = [];
@@ -245,8 +292,12 @@ export async function getAll<T>(path: string, options?: QueryOptions, limit = 50
   result.push(...page.value);
   while (page.nextLink && result.length < limit) {
     // Later pages need the headers again (Prefer) but no query options
-    page = await getPage<T>(page.nextLink, { headers: options?.headers, background: options?.background });
+    page = await getPage<T>(page.nextLink, { headers: options?.headers, background: options?.background, signal: options?.signal });
     result.push(...page.value);
+  }
+  if (page.nextLink || result.length > limit) {
+    console.warn(`Stopped loading ${path.split("?")[0]} after ${limit} items, the rest is not shown`);
+    onTruncated?.(path, limit);
   }
   return result.length > limit ? result.slice(0, limit) : result;
 }

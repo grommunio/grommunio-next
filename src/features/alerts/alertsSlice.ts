@@ -10,6 +10,30 @@ const initialState: AlertsState = { stack: [] };
 
 let counter = 0;
 
+// Functions cannot live in the store, so they are kept here by alert id
+const undoHandlers = new Map<number, () => void>();
+
+export const hasUndoHandler = (id: number) => undoHandlers.has(id);
+
+// Runs at most once
+export function runUndoHandler(id: number) {
+  const handler = undoHandlers.get(id);
+  undoHandlers.delete(id);
+  handler?.();
+}
+
+// Forget the handlers of alerts that are gone
+export function pruneUndoHandlers(shown: number[]) {
+  undoHandlers.forEach((_handler, id) => { if (!shown.includes(id)) undoHandlers.delete(id); });
+}
+
+// How long an alert stays without interaction, failures need time to be read
+export function alertDuration(alert: Pick<AlertType, "duration" | "severity" | "undo">): number {
+  if (alert.duration) return alert.duration;
+  if (alert.severity === "error") return 15000;
+  return alert.undo ? 8000 : 5000;
+}
+
 const alertsSlice = createSlice({
   name: "alerts",
   initialState,
@@ -35,6 +59,14 @@ const alertsSlice = createSlice({
 });
 
 export const { pushAlert, removeAlert } = alertsSlice.actions;
+
+// An alert with an Undo button for any action, dispatch the result
+export function pushUndoAlert(alert: Partial<AlertType>, undo: () => void) {
+  // The marker keeps it from being dropped as a repeat
+  const action = pushAlert({ ...alert, undo: alert.undo || { ids: [] } });
+  undoHandlers.set(action.payload.id, undo);
+  return action;
+}
 // Old name, still used everywhere
 export const pushAlertStack = pushAlert;
 export const spliceAlertStack = removeAlert;

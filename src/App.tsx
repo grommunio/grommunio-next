@@ -11,6 +11,9 @@ import AppRoutes from './Routes';
 import AppLayout from './components/layout/AppLayout';
 import AppLoader from './components/AppLoader';
 import AlertStack from './components/AlertStack';
+import ErrorBoundary from './components/common/ErrorBoundary';
+import { ApiError, isAborted, isNetworkError, setTruncationListener } from './api/graph';
+import { pushAlert } from './features/alerts/alertsSlice';
 import SessionExpiredDialog from './components/SessionExpiredDialog';
 import { useTypeDispatch, useTypeSelector } from './store';
 import { loadMailboxSettings, setLanguage } from './features/settings/settingsSlice';
@@ -65,14 +68,48 @@ function AppFrame() {
   );
 }
 
+// Failures nobody handled, so they do not just vanish in the console
+function useGlobalErrors() {
+  const dispatch = useTypeDispatch();
+
+  useEffect(() => {
+    const onRejection = (event: PromiseRejectionEvent) => {
+      const reason = event.reason;
+      if (isAborted(reason) || reason?.name === "AbortError") return;
+      // The offline bar already says so
+      if (isNetworkError(reason) && !navigator.onLine) return;
+      // t("Something went wrong. Please try again.")
+      dispatch(pushAlert({ message: reason instanceof ApiError ? reason.message : "Something went wrong. Please try again.", severity: "error" }));
+    };
+    window.addEventListener("unhandledrejection", onRejection);
+    // t("Not all items could be loaded. Only the first {{count}} are shown.")
+    setTruncationListener((_path, limit) => dispatch(pushAlert({
+      message: "Not all items could be loaded. Only the first {{count}} are shown.", params: { count: limit }, severity: "warning",
+    })));
+    return () => {
+      window.removeEventListener("unhandledrejection", onRejection);
+      setTruncationListener(undefined);
+    };
+  }, [dispatch]);
+}
+
+function Shell() {
+  useGlobalErrors();
+  return (
+    <ErrorBoundary>
+      <AppFrame />
+      <AlertStack />
+      <SessionExpiredDialog />
+    </ErrorBoundary>
+  );
+}
+
 export default function App() {
   return (
     <MsalProvider instance={getMsalInstance()}>
       <ProvideAppContext>
         <CssBaseline />
-        <AppFrame />
-        <AlertStack />
-        <SessionExpiredDialog />
+        <Shell />
       </ProvideAppContext>
     </MsalProvider>
   );

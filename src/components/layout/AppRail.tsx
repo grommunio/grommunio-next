@@ -6,12 +6,16 @@ import {
   CalendarMonth, CalendarMonthOutlined, MailOutlined, Mail, PeopleAltOutlined, PeopleAlt,
   TaskAltOutlined, TaskAlt, StickyNote2Outlined, StickyNote2,
 } from "@mui/icons-material";
+import { useEffect } from "react";
 import { useTranslation } from "react-i18next";
-import { useLocation, useNavigate } from "react-router-dom";
+import { Link as RouterLink, useLocation } from "react-router-dom";
 import { useTheme } from "@mui/material/styles";
 import type { SvgIconComponent } from "@mui/icons-material";
+import { lastLocation, rememberLocation } from "./lastLocation";
 
 export const RAIL_WIDTH = 64;
+// On phones the rail is a bar along the bottom
+export const BOTTOM_NAV_HEIGHT = 56;
 
 type RailItem = {
   key: string;
@@ -43,25 +47,33 @@ function isActive(item: RailItem, pathname: string) {
 
 const AppRail = () => {
   const { t } = useTranslation();
-  const navigate = useNavigate();
   const { pathname } = useLocation();
   // primary.main is too dark on the dark rail
   const dark = useTheme().palette.mode === "dark";
   const accent = dark ? "primary.light" : "primary.main";
+
+  useEffect(() => rememberLocation(pathname), [pathname]);
 
   return (
     <Box
       component="nav"
       aria-label={t("Apps")}
       sx={{
-        width: RAIL_WIDTH,
+        width: { xs: "100%", sm: RAIL_WIDTH },
+        minHeight: { xs: BOTTOM_NAV_HEIGHT, sm: 0 },
         flexShrink: 0,
         display: "flex",
-        flexDirection: "column",
+        flexDirection: { xs: "row", sm: "column" },
+        justifyContent: { xs: "space-around", sm: "flex-start" },
         alignItems: "stretch",
-        pt: 1,
+        pt: { xs: 0, sm: 1 },
+        pb: { xs: "env(safe-area-inset-bottom)", sm: 1 },
         gap: 0.5,
-        borderRight: 1,
+        // Short windows scroll instead of cutting off the lower modules
+        overflowX: "hidden",
+        overflowY: { xs: "hidden", sm: "auto" },
+        borderRight: { xs: 0, sm: 1 },
+        borderTop: { xs: 1, sm: 0 },
         borderColor: "divider",
         bgcolor: "background.paper",
       }}
@@ -72,11 +84,16 @@ const AppRail = () => {
         return (
           <Tooltip key={item.key} title={t(item.label)} placement="right">
             <ButtonBase
-              onClick={() => navigate(item.route)}
+              component={RouterLink}
+              to={lastLocation(item.route)}
               aria-current={active ? "page" : undefined}
               sx={{
-                mx: 1,
-                py: 1,
+                mx: { xs: 0, sm: 1 },
+                py: { xs: 0.5, sm: 1 },
+                px: 0.5,
+                flex: { xs: "1 1 0", sm: "0 0 auto" },
+                minWidth: 0,
+                maxWidth: { xs: 96, sm: "none" },
                 borderRadius: 2,
                 display: "flex",
                 flexDirection: "column",
@@ -87,17 +104,19 @@ const AppRail = () => {
                 "&::before": active ? {
                   content: '""',
                   position: "absolute",
-                  left: -8,
-                  top: 10,
-                  bottom: 10,
-                  width: 3,
+                  left: { xs: "25%", sm: -8 },
+                  right: { xs: "25%", sm: "auto" },
+                  top: { xs: 0, sm: 10 },
+                  bottom: { xs: "auto", sm: 10 },
+                  width: { xs: "auto", sm: 3 },
+                  height: { xs: 3, sm: "auto" },
                   borderRadius: 2,
                   bgcolor: accent,
                 } : undefined,
               }}
             >
               <Icon fontSize="medium" />
-              <Typography variant="caption" sx={{ fontSize: 10, lineHeight: 1.2, fontWeight: active ? 600 : 400, color: active && dark ? "text.primary" : undefined }}>
+              <Typography variant="caption" noWrap sx={{ maxWidth: "100%", fontSize: 10, lineHeight: 1.2, fontWeight: active ? 600 : 400, color: active && dark ? "text.primary" : undefined }}>
                 {t(item.label)}
               </Typography>
             </ButtonBase>

@@ -69,6 +69,16 @@ describe("GlobalSearch", () => {
     expect(screen.getByText("budget")).toBeInTheDocument();
   });
 
+  it("leaves the empty box with Escape", () => {
+    onClear.mockClear();
+    setup("/tasks/list");
+    box().focus();
+    expect(document.activeElement).toBe(box());
+    fireEvent.keyDown(box(), { key: "Escape" });
+    expect(document.activeElement).not.toBe(box());
+    expect(onClear).not.toHaveBeenCalled();
+  });
+
   it("keeps the typed text when the placeholder changes", () => {
     const view = setup("/tasks/list");
     fireEvent.change(box(), { target: { value: "draft" } });

@@ -22,10 +22,11 @@ export async function getPeople(): Promise<Array<Person>> {
 }
 
 // Ranked by how often the user works with them
-export async function searchPeople(query: string, top = 5): Promise<Array<Person>> {
+export async function searchPeople(query: string, top = 5, signal?: AbortSignal): Promise<Array<Person>> {
   const page = await getPage<Person>('/me/people', {
     search: quoteSearch(query),
     top,
+    signal,
     select: ['id', 'displayName', 'scoredEmailAddresses'],
   });
   return page.value;

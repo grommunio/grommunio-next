@@ -7,18 +7,29 @@ import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { AlertType } from "../types/misc";
 import { useTypeDispatch, useTypeSelector } from "../store";
-import { spliceAlertStack } from "../features/alerts/alertsSlice";
+import { alertDuration, hasUndoHandler, pruneUndoHandlers, runUndoHandler, spliceAlertStack } from "../features/alerts/alertsSlice";
 import { moveMessages } from "../features/mail/mailSlice";
+import { BOTTOM_NAV_HEIGHT, RAIL_WIDTH } from "./layout/AppRail";
+
+// Shorter once the pointer or the focus has left the alert
+const LEAVE_DELAY = 3000;
 
 const AlertStack = () => {
   const stack = useTypeSelector(state => state.alerts.stack);
+  const authenticated = useTypeSelector(state => state.session.authenticated);
+
+  useEffect(() => pruneUndoHandlers(stack.map(alert => alert.id)), [stack]);
+
   return <Stack
+    className="gn-no-print"
     sx={{
       zIndex: 1400,
       maxWidth: 440,
       position: 'fixed',
-      bottom: 16,
-      left: 80,
+      // Clear of the navigation, which is at the bottom on phones
+      bottom: { xs: authenticated ? BOTTOM_NAV_HEIGHT + 16 : 16, sm: 16 },
+      left: { xs: 16, sm: authenticated ? RAIL_WIDTH + 16 : 16 },
+      right: { xs: 16, sm: "auto" },
     }}
     spacing={1}
   >
@@ -38,19 +49,36 @@ const AutohideAlert = ({ alert }: { alert: AlertType }) => {
   const dispatch = useTypeDispatch();
   const [visible, setVisible] = useState(true);
   const timer = useRef<ReturnType<typeof setTimeout>>();
+  const held = useRef({ hover: false, focus: false });
 
   const remove = () => {
+    clearTimeout(timer.current);
     setVisible(false);
     setTimeout(() => dispatch(spliceAlertStack(alert.id)), 200);
   }
 
+  const arm = (delay: number) => {
+    clearTimeout(timer.current);
+    if (held.current.hover || held.current.focus) return;
+    timer.current = setTimeout(remove, delay);
+  };
+
+  const hold = (key: "hover" | "focus", value: boolean) => {
+    held.current[key] = value;
+    arm(LEAVE_DELAY);
+  };
+
   useEffect(() => {
-    timer.current = setTimeout(remove, alert.duration || (alert.undo ? 8000 : 5000));
+    arm(alertDuration(alert));
     return () => clearTimeout(timer.current);
   }, []);
 
+  const custom = hasUndoHandler(alert.id);
+
   const handleUndo = () => {
-    if (alert.undo?.destinationId && alert.undo.ids.length) {
+    if (custom) {
+      runUndoHandler(alert.id);
+    } else if (alert.undo?.destinationId && alert.undo.ids.length) {
       dispatch(moveMessages({ ids: alert.undo.ids, destinationId: alert.undo.destinationId, silent: true }));
     }
     remove();
@@ -65,12 +93,12 @@ const AutohideAlert = ({ alert }: { alert: AlertType }) => {
       variant="filled"
       severity={alert.severity}
       role={alert.severity === "error" ? "alert" : "status"}
-      onFocus={() => clearTimeout(timer.current)}
-      onBlur={() => { timer.current = setTimeout(remove, 3000); }}
-      onMouseEnter={() => clearTimeout(timer.current)}
-      onMouseLeave={() => { timer.current = setTimeout(remove, 3000); }}
+      onFocus={() => hold("focus", true)}
+      onBlur={() => hold("focus", false)}
+      onMouseEnter={() => hold("hover", true)}
+      onMouseLeave={() => hold("hover", false)}
       action={<>
-        {alert.undo && <Button color="inherit" size="small" onClick={handleUndo}>{t("Undo")}</Button>}
+        {(custom || alert.undo) && <Button color="inherit" size="small" onClick={handleUndo}>{t("Undo")}</Button>}
         <IconButton
           aria-label={t("Close")}
           color="inherit"

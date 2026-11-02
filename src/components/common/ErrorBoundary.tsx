@@ -10,6 +10,8 @@ type ErrorBoundaryProps = WithTranslation & {
   children: React.ReactNode;
   // Changing it resets the boundary
   resetKey?: string;
+  // One line instead of a page, for the top bar
+  compact?: boolean;
 };
 
 type ErrorBoundaryState = {
@@ -17,7 +19,7 @@ type ErrorBoundaryState = {
   showDetails: boolean;
 };
 
-// Keeps the top bar and rail usable when a module crashes
+// Keeps the rest of the app usable when one part of it crashes
 class ErrorBoundary extends React.Component<ErrorBoundaryProps, ErrorBoundaryState> {
   state: ErrorBoundaryState = { error: null, showDetails: false };
 
@@ -36,9 +38,19 @@ class ErrorBoundary extends React.Component<ErrorBoundaryProps, ErrorBoundarySta
   }
 
   render() {
-    const { t, children } = this.props;
+    const { t, children, compact } = this.props;
     const { error, showDetails } = this.state;
     if (!error) return children;
+    if (compact) {
+      return (
+        <Box role="alert" sx={{ display: "flex", alignItems: "center", gap: 1, minHeight: 48, px: 2, borderBottom: 1, borderColor: "divider", bgcolor: "background.paper" }}>
+          <ErrorOutline color="error" fontSize="small" />
+          <Typography variant="body2" noWrap sx={{ flex: 1, minWidth: 0 }}>{t("This part of the page could not be displayed.")}</Typography>
+          <Button size="small" onClick={() => this.setState({ error: null })}>{t("Try again")}</Button>
+          <Button size="small" color="inherit" onClick={() => window.location.reload()}>{t("Reload")}</Button>
+        </Box>
+      );
+    }
     return (
       <Box role="alert" sx={{ flex: 1, display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", p: 4, textAlign: "center" }}>
         <ErrorOutline color="error" sx={{ fontSize: 56, mb: 2 }} />
@@ -46,7 +58,7 @@ class ErrorBoundary extends React.Component<ErrorBoundaryProps, ErrorBoundarySta
         <Typography variant="body2" color="text.secondary" sx={{ maxWidth: 420, mb: 2 }}>
           {t("This view could not be displayed. You can try again or reload the page.")}
         </Typography>
-        <Box sx={{ display: "flex", gap: 1 }}>
+        <Box sx={{ display: "flex", flexWrap: "wrap", justifyContent: "center", gap: 1 }}>
           <Button variant="contained" onClick={() => this.setState({ error: null })}>{t("Try again")}</Button>
           <Button variant="outlined" color="inherit" onClick={() => window.location.reload()}>{t("Reload")}</Button>
           <Button color="inherit" onClick={() => this.setState({ showDetails: !showDetails })}>{showDetails ? t("Hide details") : t("Show details")}</Button>

@@ -32,10 +32,11 @@ const GlobalSearch = () => {
 
   // "/" focuses the search box, like in Outlook
   const focus = () => inputRef.current?.focus();
+  // Without a box to focus the keys stay with the page
   useKeyboardShortcuts([
     { key: "/", anyShift: true, handler: focus },
     { key: "q", code: "KeyQ", alt: true, allowInInput: true, handler: focus },
-  ]);
+  ], Boolean(handler));
 
   useEffect(() => { setRecent(loadRecent(module)); }, [module]);
 
@@ -44,10 +45,11 @@ const GlobalSearch = () => {
   useEffect(() => {
     setPeople([]);
     if (term.length < SUGGEST_MIN_LENGTH) return;
-    let stale = false;
+    // Typing on cancels the lookup for the previous text
+    const controller = new AbortController();
     const timer = setTimeout(() => {
-      searchPeople(term).then(found => {
-        if (stale) return;
+      searchPeople(term, undefined, controller.signal).then(found => {
+        if (controller.signal.aborted) return;
         setPeople(found.flatMap(person => {
           const address = person.scoredEmailAddresses?.[0]?.address;
           return address ? [{ kind: "person" as const, text: address, name: person.displayName || address }] : [];
@@ -55,7 +57,7 @@ const GlobalSearch = () => {
       }).catch(() => undefined);
     }, SUGGEST_DELAY);
     return () => {
-      stale = true;
+      controller.abort();
       clearTimeout(timer);
     };
   }, [term]);
@@ -83,8 +85,11 @@ const GlobalSearch = () => {
     focus();
   };
 
+  // Escape clears first, in the empty box it gives the keyboard back to the page
   const onKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
-    if (e.key === "Escape" && query) reset();
+    if (e.key !== "Escape") return;
+    if (query) reset();
+    else inputRef.current?.blur();
   };
 
   return (
@@ -100,7 +105,7 @@ const GlobalSearch = () => {
       onInputChange={(_e, value, reason) => { if (reason === "input") setQuery(value); }}
       onChange={(_e, value) => { if (value) search(typeof value === "string" ? value : value.text); }}
       onKeyDown={onKeyDown}
-      sx={{ flex: 1, maxWidth: 640, mx: 2 }}
+      sx={{ flex: 1, minWidth: 0, maxWidth: 640, mx: { xs: 0.5, sm: 2 } }}
       renderOption={(props, option) => (
         <Box component="li" {...props} key={option.kind + option.text} sx={{ gap: 1.5 }}>
           {option.kind === "recent" ? <History fontSize="small" color="action" /> : <PersonOutline fontSize="small" color="action" />}

@@ -21,7 +21,7 @@ const testClient = Client.initWithMiddleware({
 
 vi.mock("../utils", () => ({ get graphClient() { return testClient; } }));
 
-const { request, get, post, patch, getAll, batch, retryDelay, schedule } = await import("../graph");
+const { request, get, post, patch, getAll, batch, retryDelay, schedule, setTruncationListener, isAborted, isNetworkError, NO_CONNECTION } = await import("../graph");
 
 const fullUrl = (req: unknown) => (req as { buildFullUrl(): string }).buildFullUrl();
 
@@ -188,6 +188,60 @@ describe("getAll", () => {
     expect(items).toEqual([{ id: 1 }, { id: 2 }]);
     expect(calls).toHaveLength(2);
     calls.forEach(c => expect(new Headers(c.init.headers).get("Prefer")).toBe("outlook.timezone=\"Europe/Vienna\""));
+  });
+});
+
+describe("getAll limit", () => {
+  it("reports a result that was cut off", async () => {
+    const listener = vi.fn();
+    setTruncationListener(listener);
+    handler = () => ({ value: [{ id: 1 }, { id: 2 }], "@odata.nextLink": "https://graph.example.com/v1.0/me/contacts?next" });
+    expect(await getAll("/me/contacts", undefined, 3)).toHaveLength(3);
+    expect(listener).toHaveBeenCalledWith("/me/contacts", 3);
+    listener.mockClear();
+    handler = () => ({ value: [{ id: 1 }] });
+    await getAll("/me/contacts", undefined, 3);
+    expect(listener).not.toHaveBeenCalled();
+    setTruncationListener(undefined);
+  });
+});
+
+describe("cancelling and network failures", () => {
+  it("passes the signal to fetch and does not share the request", async () => {
+    handler = () => ({ ok: true });
+    const controller = new AbortController();
+    await Promise.all([get("/me/x", { signal: controller.signal }), get("/me/x")]);
+    expect(calls).toHaveLength(2);
+    expect(calls[0].init.signal).toBe(controller.signal);
+  });
+
+  it("does not send a request that was cancelled while queued", async () => {
+    const controller = new AbortController();
+    controller.abort();
+    const err = await get("/me/y", { signal: controller.signal }).catch(e => e);
+    expect(isAborted(err)).toBe(true);
+    expect(calls).toHaveLength(0);
+  });
+
+  it("maps an aborted fetch", async () => {
+    handler = () => { throw new DOMException("The user aborted a request.", "AbortError"); };
+    expect(isAborted(await get("/me/z").catch(e => e))).toBe(true);
+  });
+
+  it("maps a failed fetch to a translatable message", async () => {
+    handler = () => { throw new TypeError("Failed to fetch"); };
+    const err = await get<any>("/me/offline").catch(e => e);
+    expect(isNetworkError(err)).toBe(true);
+    expect(err.status).toBe(0);
+    expect(err.message).toBe(NO_CONNECTION);
+  });
+
+  it("skips background requests while offline", async () => {
+    const onLine = vi.spyOn(window.navigator, "onLine", "get").mockReturnValue(false);
+    const err = await get("/me/poll", { background: true }).catch(e => e);
+    onLine.mockRestore();
+    expect(isNetworkError(err)).toBe(true);
+    expect(calls).toHaveLength(0);
   });
 });
 
