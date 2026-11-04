@@ -10,17 +10,17 @@
     { "src": "logo192-maskable.png", "type": "image/png", "sizes": "192x192", "purpose": "maskable" },
     { "src": "logo512-maskable.png", "type": "image/png", "sizes": "512x512", "purpose": "maskable" }
   ],
-  "start_url": "/mail/inbox",
-  "scope": "/",
+  "start_url": "mail/inbox",
+  "scope": ".",
   "display": "standalone",
   "orientation": "any",
-  "theme_color": "#1d4b99",
+  "theme_color": "#ffffff",
   "background_color": "#f3f5f8",
   "shortcuts": [
-    { "name": "Mail", "url": "/mail/inbox", "icons": [{ "src": "logo192.png", "sizes": "192x192" }] },
-    { "name": "Calendar", "url": "/calendar", "icons": [{ "src": "logo192.png", "sizes": "192x192" }] },
-    { "name": "People", "url": "/contacts", "icons": [{ "src": "logo192.png", "sizes": "192x192" }] },
-    { "name": "Tasks", "url": "/tasks", "icons": [{ "src": "logo192.png", "sizes": "192x192" }] },
-    { "name": "Notes", "url": "/notes", "icons": [{ "src": "logo192.png", "sizes": "192x192" }] }
+    { "name": "Mail", "url": "mail/inbox", "icons": [{ "src": "logo192.png", "sizes": "192x192" }] },
+    { "name": "Calendar", "url": "calendar", "icons": [{ "src": "logo192.png", "sizes": "192x192" }] },
+    { "name": "People", "url": "contacts", "icons": [{ "src": "logo192.png", "sizes": "192x192" }] },
+    { "name": "Tasks", "url": "tasks", "icons": [{ "src": "logo192.png", "sizes": "192x192" }] },
+    { "name": "Notes", "url": "notes", "icons": [{ "src": "logo192.png", "sizes": "192x192" }] }
   ]
 }

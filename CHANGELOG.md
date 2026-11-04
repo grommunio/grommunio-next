@@ -24,6 +24,10 @@ All notable changes to grommunio Next are documented here. The format follows
   keyboard shortcuts, mail layout, signature, inbox rules, automatic replies,
   calendar view and working hours.
 - German translation of the new interface; `scripts/extractTranslations.py`.
+- Event reminders with snooze and dismiss, My Day with today's events and
+  tasks, help and account links in the top bar.
+- Navigation bar at the bottom on phones; switching modules returns to where
+  you were; a bar tells when the browser is offline.
 - Search box with recent searches and people suggestions; the search is kept
   in the URL. Shortcuts to switch modules, focus the search and open the
   shortcut overview.
