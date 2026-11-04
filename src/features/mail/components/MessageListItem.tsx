@@ -4,7 +4,7 @@
 import { Box, Checkbox, IconButton, Tooltip, Typography } from "@mui/material";
 import { alpha } from "@mui/material/styles";
 import {
-  ArchiveOutlined, AttachFile, DeleteOutline, Event, EventAvailable, EventBusy, Flag, FlagOutlined,
+  ArchiveOutlined, AttachFile, Check, DeleteOutline, Event, EventAvailable, EventBusy, Flag, FlagOutlined,
   MailOutline, DraftsOutlined, PriorityHigh, PushPin, PushPinOutlined, QuestionMark,
 } from "@mui/icons-material";
 import { memo, MouseEvent } from "react";
@@ -13,6 +13,7 @@ import type { EventMessage, Message, OutlookCategory } from "microsoft-graph";
 import PersonAvatar from "../../../components/common/PersonAvatar";
 import { formatListDate, previewText, recipientsSummary, senderAddress, senderName } from "../utils";
 import { categoryColor } from "../categories";
+import CategoryDot from "./CategoryDot";
 
 export type MessageListItemProps = {
   message: Message;
@@ -57,6 +58,7 @@ const MessageListItem = memo(function MessageListItem({
   const { t } = useTranslation();
   const unread = !message.isRead;
   const flagged = message.flag?.flagStatus === "flagged";
+  const completed = message.flag?.flagStatus === "complete";
   const name = showRecipients ? (recipientsSummary(message) || t("(No recipients)")) : senderName(message);
   const address = showRecipients ? "" : senderAddress(message);
   const date = formatListDate(message.receivedDateTime || message.sentDateTime || message.lastModifiedDateTime);
@@ -142,6 +144,7 @@ const MessageListItem = memo(function MessageListItem({
             {message.hasAttachments && <AttachFile fontSize="inherit" />}
             {pinned && <PushPin fontSize="inherit" color="primary" />}
             {flagged && <Flag fontSize="inherit" color="error" />}
+            {completed && <Tooltip title={t("Completed")}><Check fontSize="inherit" color="success" /></Tooltip>}
           </Box>
           <Typography className="list-date" variant="caption" sx={{ color: unread ? "primary.main" : "text.secondary", fontWeight: unread ? 600 : 400, whiteSpace: "nowrap", minWidth: 48, textAlign: "right" }}>
             {date}
@@ -161,7 +164,7 @@ const MessageListItem = memo(function MessageListItem({
           <Box sx={{ display: "flex", gap: 0.5, mt: 0.25, flexWrap: "wrap" }}>
             {message.categories!.map(cat => (
               <Box key={cat} sx={{ display: "inline-flex", alignItems: "center", gap: 0.5, px: 0.75, borderRadius: 1, bgcolor: "action.hover", fontSize: 11, lineHeight: "18px", maxWidth: 140 }}>
-                <Box sx={{ width: 8, height: 8, borderRadius: "50%", bgcolor: categoryColor(cat, categories), flexShrink: 0 }} />
+                <CategoryDot color={categoryColor(cat, categories)} size={8} />
                 <Box component="span" sx={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{cat}</Box>
               </Box>
             ))}
@@ -183,9 +186,9 @@ const MessageListItem = memo(function MessageListItem({
             {unread ? <DraftsOutlined fontSize="small" /> : <MailOutline fontSize="small" />}
           </IconButton>
         </Tooltip>
-        <Tooltip title={flagged ? t("Clear flag") : t("Flag")}>
-          <IconButton size="small" tabIndex={innerTab} onClick={stop(() => onToggleFlag(message))} aria-label={flagged ? t("Clear flag") : t("Flag")}>
-            {flagged ? <Flag fontSize="small" color="error" /> : <FlagOutlined fontSize="small" />}
+        <Tooltip title={flagged || completed ? t("Clear flag") : t("Flag")}>
+          <IconButton size="small" tabIndex={innerTab} onClick={stop(() => onToggleFlag(message))} aria-label={flagged || completed ? t("Clear flag") : t("Flag")}>
+            {flagged ? <Flag fontSize="small" color="error" /> : completed ? <Check fontSize="small" color="success" /> : <FlagOutlined fontSize="small" />}
           </IconButton>
         </Tooltip>
         <Tooltip title={pinned ? t("Unpin") : t("Pin")}>

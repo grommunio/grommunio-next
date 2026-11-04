@@ -3,8 +3,8 @@ import { combineReducers, configureStore } from "@reduxjs/toolkit";
 import type { Message } from "microsoft-graph";
 import mailReducer, {
   adjustUnreadCount, classifyMessages, composeClosed, createComposeState, deleteFolder, deleteMessages, emptyFolder, loadAllFolders,
-  loadFolders, loadMessageDetails, loadMessages, messagesReceived, messagesRemoved, moveMessages, requestDelete, revalidateList, saveDraft,
-  sendCompose, setSelection, syncFolder, toggleFavoriteFolder, toggleFolderExpanded, togglePinned, updateMessages, updatePrefs,
+  loadFolders, loadMessageDetails, loadMessages, markFolderRead, messagesReceived, messagesRemoved, moveMessages, requestDelete, revalidateList,
+  saveDraft, sendCompose, setListFilter, setSelection, syncFolder, toggleFavoriteFolder, toggleFolderExpanded, togglePinned, updateMessages, updatePrefs,
 } from "../mailSlice";
 import { ApiError } from "../../../api/graph";
 import alertsReducer from "../../alerts/alertsSlice";
@@ -37,6 +37,7 @@ vi.mock("../../../api/folders", () => ({
   getChildFolders: vi.fn(),
   getFoldersById: vi.fn(),
   emptyFolder: vi.fn(),
+  markFolderAsRead: vi.fn(),
   deleteMailFolder: vi.fn(),
 }));
 
@@ -128,6 +129,21 @@ describe("deleteMessages", () => {
     const alert = store.getState().alerts.stack.at(-1)!;
     expect(alert.params).toEqual({ count: 1 });
     expect(alert.undo?.destinationId).toBe("inbox");
+  });
+
+  it("deletes messages in subfolders of Deleted Items permanently", async () => {
+    const store = makeStore();
+    store.dispatch(loadFolders.fulfilled([...FOLDERS.filter(f => f.id !== "deleted"),
+      { id: "deleted", displayName: "Deleted Items", wellKnownName: "deleteditems", childFolders: [
+        { id: "old", displayName: "Old", wellKnownName: "custom", parentFolderId: "deleted", childFolders: [] },
+      ] }], "tree"));
+    store.dispatch(messagesReceived([msg("a", "old")]));
+    run(store, requestDelete(["a"]));
+    expect(store.getState().mail.deleteConfirm).toEqual({ ids: ["a"], permanent: false, hard: true });
+    api.deleteMessages.mockResolvedValue([{ id: "0", status: 204 }]);
+    await run(store, deleteMessages({ ids: ["a"] }));
+    expect(api.deleteMessages).toHaveBeenCalledWith(["a"], true);
+    expect(api.deleteMessages).toHaveBeenCalledTimes(1);
   });
 
   it("asks for confirmation when configured or permanent", () => {
@@ -255,7 +271,84 @@ describe("emptyFolder", () => {
   });
 });
 
+describe("folder actions", () => {
+  it("marks every known message of the folder as read and blocks a second run meanwhile", async () => {
+    const store = makeStore();
+    loadList(store, "other", [msg("a", "other", { isRead: false })]);
+    // Known from a search or a conversation, not in the folder's list
+    store.dispatch(messagesReceived([msg("s", "other", { isRead: false }), msg("i", "inbox", { isRead: false })]));
+    let release: (n: number) => void = () => undefined;
+    folderApi.markFolderAsRead.mockReturnValue(new Promise(resolve => { release = resolve; }));
+    const pending = run(store, markFolderRead("other"));
+    expect(store.getState().mail.busyFolders).toEqual(["other"]);
+    await run(store, markFolderRead("other"));
+    await run(store, emptyFolder("other"));
+    expect(folderApi.markFolderAsRead).toHaveBeenCalledTimes(1);
+    expect(folderApi.emptyFolder).not.toHaveBeenCalled();
+    release(2);
+    await pending;
+    const { messages, busyFolders, folders } = store.getState().mail;
+    expect(busyFolders).toEqual([]);
+    expect([messages.a.isRead, messages.s.isRead, messages.i.isRead]).toEqual([true, true, false]);
+    expect(folders.find(f => f.id === "other")?.unreadItemCount).toBe(0);
+  });
+
+  it("shows the server state when an action stops half way", async () => {
+    const store = makeStore();
+    loadList(store, "other", [msg("a", "other", { isRead: false }), msg("b", "other", { isRead: false })]);
+    folderApi.markFolderAsRead.mockRejectedValue(new ApiError("Some messages could not be processed", 0, "PartialFailure"));
+    api.getMessagesPage.mockResolvedValue({ value: [msg("a", "other"), msg("b", "other", { isRead: false })], count: 2 });
+    await run(store, markFolderRead("other"));
+    await vi.waitFor(() => expect(store.getState().mail.messages.a.isRead).toBe(true));
+    const mail = store.getState().mail;
+    expect(mail.messages.b.isRead).toBe(false);
+    expect(mail.busyFolders).toEqual([]);
+    expect(folderApi.getMailFolders).toHaveBeenCalled();
+    expect(store.getState().alerts.stack.at(-1)).toMatchObject({ severity: "error" });
+  });
+});
+
 describe("syncFolder", () => {
+  it("applies the filter of the list to synced messages", async () => {
+    const store = makeStore();
+    const at = (day: number) => `2024-09-0${day}T10:00:00Z`;
+    loadList(store, "other", [msg("n", "other", { isRead: false, receivedDateTime: at(5) }), msg("o", "other", { isRead: false, receivedDateTime: at(1) })]);
+    store.dispatch(setListFilter({ key: "folder:other", filter: "unread" }));
+    loadList(store, "other", [msg("n", "other", { isRead: false, receivedDateTime: at(5) }), msg("o", "other", { isRead: false, receivedDateTime: at(1) })]);
+    store.dispatch(setSelection(["n"]));
+    api.getMessagesDelta.mockResolvedValueOnce({ value: [], removed: [], deltaLink: "d1" });
+    await run(store, syncFolder("other"));
+    api.getMessagesDelta.mockResolvedValueOnce({
+      value: [
+        msg("unread", "other", { isRead: false, receivedDateTime: at(3) }),
+        msg("read", "other", { receivedDateTime: at(4) }),
+        // Read in another client
+        msg("o", "other", { receivedDateTime: at(1) }),
+      ],
+      removed: [],
+      deltaLink: "d2",
+    });
+    await run(store, syncFolder("other"));
+    const mail = store.getState().mail;
+    expect(mail.lists["folder:other"].ids).toEqual(["n", "unread"]);
+    expect(mail.lists["folder:other"].total).toBe(2);
+    expect(mail.selection).toEqual(["n"]);
+    expect(api.getMessagesPage).not.toHaveBeenCalled();
+  });
+
+  it("reloads a list filtered by a search when new mail arrives", async () => {
+    const store = makeStore();
+    loadList(store, "other", [msg("a", "other")]);
+    store.dispatch(setListFilter({ key: "folder:other", filter: "tome" }));
+    loadList(store, "other", [msg("a", "other")]);
+    api.getMessagesDelta.mockResolvedValueOnce({ value: [], removed: [], deltaLink: "d1" });
+    await run(store, syncFolder("other"));
+    api.getMessagesDelta.mockResolvedValueOnce({ value: [msg("new", "other", { receivedDateTime: "2024-09-02T10:00:00Z" })], removed: [], deltaLink: "d2" });
+    api.getMessagesPage.mockResolvedValue({ value: [msg("new", "other"), msg("a", "other")], count: 2 });
+    await run(store, syncFolder("other"));
+    await vi.waitFor(() => expect(store.getState().mail.lists["folder:other"].ids).toEqual(["new", "a"]));
+  });
+
   it("keeps the delta link across reloads and inserts arrivals by date", async () => {
     const store = makeStore();
     loadList(store, "inbox", [msg("n", "inbox", { receivedDateTime: "2024-09-03T10:00:00Z" }), msg("o", "inbox", { receivedDateTime: "2024-09-01T10:00:00Z" })]);

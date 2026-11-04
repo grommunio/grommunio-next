@@ -161,3 +161,12 @@ describe("conversation selectors and state", () => {
     expect(next.conversations.A.loaded).toBe(false);
   });
 });
+
+describe("conversation flags", () => {
+  it("shows a conversation as completed only when no flag is open", () => {
+    const done = groupConversations([msg("a", "c", 1, { flag: { flagStatus: "complete" } }), msg("b", "c", 2)])[0];
+    expect(done).toMatchObject({ flagged: false, completed: true });
+    const open = groupConversations([msg("a", "c", 1, { flag: { flagStatus: "complete" } }), msg("b", "c", 2, { flag: { flagStatus: "flagged" } })])[0];
+    expect(open).toMatchObject({ flagged: true, completed: false });
+  });
+});

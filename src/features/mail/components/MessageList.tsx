@@ -13,7 +13,9 @@ import ConversationListItem, { ConversationAction } from "./ConversationListItem
 import EmptyState from "../../../components/common/EmptyState";
 import { dateGroup, DateGroup } from "../utils";
 import { useTypeDispatch, useTypeSelector } from "../../../store";
-import { canSortBy, isSearchFilter, selectOwnAddress, updatePrefs } from "../mailSlice";
+import { canSortBy, categoryFilter, filterCategory, isSearchFilter, selectOwnAddress, updatePrefs } from "../mailSlice";
+import { presetColor } from "../categories";
+import CategoryDot from "./CategoryDot";
 import { ConversationGroup, conversationViewApplies, ListRow } from "../conversations";
 
 type MessageListProps = {
@@ -64,6 +66,8 @@ type MessageListProps = {
 // t("Subject")
 // t("Importance")
 // t("Attachments")
+// t("{{count}} messages_one")
+// t("{{count}} messages_other")
 const FILTERS: Array<{ value: MailFilter; label: string }> = [
   { value: "all", label: "All" },
   { value: "unread", label: "Unread" },
@@ -108,6 +112,8 @@ const MessageList = ({
   const selectionSet = useMemo(() => new Set(selection), [selection]);
   const canGroup = conversationViewApplies(true, folder?.wellKnownName, isSearch);
   // "Select all" only reaches the loaded pages, say so
+  const filterLabel = filterCategory(filter) ?? t(FILTERS.find(f => f.value === filter)?.label || "Filter");
+  const tabs = folder?.wellKnownName === "inbox" && prefs.focusedInbox && onFocusedTab && !isSearch;
   const selectedLabel = list?.nextLink && list.total !== undefined ?
     t("{{count}} of {{total}} selected", { count: selection.length, total: list.total }) :
     t("{{count}} selected", { count: selection.length });
@@ -239,16 +245,16 @@ const MessageList = ({
           sx={{ p: 0.5 }}
           inputProps={{ "aria-label": t("Select all") }}
         />
-        {folder?.wellKnownName === "inbox" && prefs.focusedInbox && onFocusedTab && !isSearch && !selectionMode ? (
+        {tabs && !selectionMode ? (
           <Tabs value={focusedTab || "focused"} onChange={(_e, v) => onFocusedTab(v)} sx={{ minHeight: 36, flex: 1 }} TabIndicatorProps={{ sx: { height: 2 } }}>
             <Tab value="focused" label={t("Focused")} sx={{ minHeight: 36, py: 0 }} />
             <Tab value="other" label={t("Other")} sx={{ minHeight: 36, py: 0 }} />
           </Tabs>
         ) : (
-          <Typography variant="subtitle2" noWrap sx={{ flex: 1, px: 0.5 }}>
-            {isSearch ? t("Search results") : selectionMode ? selectedLabel : ""}
-            {!isSearch && !selectionMode && list?.total !== undefined && filter === "all" && (
-              <Typography component="span" variant="caption" color="text.secondary">{list.total}</Typography>
+          <Typography variant="subtitle2" noWrap aria-live="polite" sx={{ flex: 1, px: 0.5 }}>
+            {selectionMode ? selectedLabel : isSearch ? t("Search results") : ""}
+            {!selectionMode && !isSearch && list?.loaded && !list.error && list.total !== undefined && (
+              <Typography component="span" variant="caption" color="text.secondary">{t("{{count}} messages", { count: list.total })}</Typography>
             )}
           </Typography>
         )}
@@ -257,8 +263,8 @@ const MessageList = ({
         </Tooltip>
         {!isSearch && <>
           <Tooltip title={t("Filter")}>
-            <Button size="small" color={filter === "all" ? "inherit" : "primary"} startIcon={<FilterList />} onClick={e => setFilterAnchor(e.currentTarget)} sx={{ minWidth: 0, px: 1, textTransform: "none" }}>
-              {t(FILTERS.find(f => f.value === filter)?.label || "Filter")}
+            <Button size="small" color={filter === "all" ? "inherit" : "primary"} startIcon={<FilterList />} onClick={e => setFilterAnchor(e.currentTarget)} sx={{ minWidth: 0, maxWidth: 160, px: 1, textTransform: "none" }}>
+              <Box component="span" sx={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{filterLabel}</Box>
             </Button>
           </Tooltip>
           <Tooltip title={t("Sort")}>
@@ -376,13 +382,26 @@ const MessageList = ({
         )}
       </Box>
 
-      <Menu anchorEl={filterAnchor} open={Boolean(filterAnchor)} onClose={() => setFilterAnchor(null)}>
+      <Menu anchorEl={filterAnchor} open={Boolean(filterAnchor)} onClose={() => setFilterAnchor(null)} PaperProps={{ sx: { maxWidth: 300, maxHeight: 440 } }}>
         {FILTERS.filter(f => !isSearchFilter(f.value) || ownAddress).map(f => (
           <MenuItem key={f.value} selected={filter === f.value} onClick={() => { onFilter(f.value); setFilterAnchor(null); }}>
             <ListItemIcon>{filter === f.value && <Check fontSize="small" />}</ListItemIcon>
             <ListItemText>{t(f.label)}</ListItemText>
           </MenuItem>
         ))}
+        {categories.length > 0 && <Divider />}
+        {categories.length > 0 && (
+          <Typography variant="overline" component="li" role="presentation" sx={{ display: "block", px: 2, color: "text.secondary" }}>{t("Categories")}</Typography>
+        )}
+        {categories.map(category => {
+          const value = categoryFilter(category.displayName || "");
+          return (
+            <MenuItem key={category.id} selected={filter === value} onClick={() => { onFilter(value); setFilterAnchor(null); }}>
+              <ListItemIcon>{filter === value ? <Check fontSize="small" /> : <CategoryDot color={presetColor(category.color)} sx={{ ml: 0.5 }} />}</ListItemIcon>
+              <ListItemText primaryTypographyProps={{ noWrap: true }}>{category.displayName}</ListItemText>
+            </MenuItem>
+          );
+        })}
       </Menu>
       <Menu anchorEl={sortAnchor} open={Boolean(sortAnchor)} onClose={() => setSortAnchor(null)}>
         {SORTS.map(s => (

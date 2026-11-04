@@ -15,7 +15,7 @@ import {
   MessageList,
 } from "./types";
 import {
-  loadExpanded, loadFavorites, loadPinned, loadPrefs, saveExpanded, saveFavorites, savePinned, savePrefs,
+  loadExpanded, loadFavorites, loadFolderSorts, loadPinned, loadPrefs, saveExpanded, saveFavorites, saveFolderSorts, savePinned, savePrefs,
 } from "./prefs";
 
 export const DEFAULT_SORT: MailSort = { field: "receivedDateTime", direction: "desc" };
@@ -104,13 +104,41 @@ function subtreeIds(folder: ExtendedMailFolder | undefined): string[] {
 // Destination for moving a folder to the top level
 export const ROOT_FOLDER = "msgfolderroot";
 
+const CATEGORY_FILTER = "category:";
+
+export const categoryFilter = (name: string): MailFilter => `${CATEGORY_FILTER}${name}`;
+
+export const filterCategory = (filter: MailFilter) =>
+  filter.startsWith(CATEGORY_FILTER) ? filter.slice(CATEGORY_FILTER.length) : undefined;
+
 function userFilterToOData(filter: MailFilter): string | undefined {
+  const category = filterCategory(filter);
+  if (category !== undefined) return `categories/any(c:c eq '${category.replace(/'/g, "''")}')`;
   switch (filter) {
   case "unread": return "isRead eq false";
   case "flagged": return "flag/flagStatus eq 'flagged'";
   case "attachments": return "hasAttachments eq true";
   default: return undefined;
   }
+}
+
+// Local check for messages the sync brings. Search filters need the server.
+export function matchesFilter(filter: MailFilter, message: Message): boolean {
+  const category = filterCategory(filter);
+  if (category !== undefined) return Boolean(message.categories?.includes(category));
+  switch (filter) {
+  case "all": return true;
+  case "unread": return !message.isRead;
+  case "flagged": return message.flag?.flagStatus === "flagged";
+  case "attachments": return Boolean(message.hasAttachments);
+  default: return false;
+  }
+}
+
+export function isInDeletedItems(folders: ExtendedMailFolder[], folderId: string | null | undefined): boolean {
+  const deletedItems = findWellKnownFolder(folders, "deleteditems")?.id;
+  if (!deletedItems || !folderId) return false;
+  return folderId === deletedItems || isInsideFolder(folders, findFolder(folders, folderId), deletedItems);
 }
 
 export function filterToOData(filter: MailFilter, inference?: Inference): string | undefined {
@@ -331,17 +359,27 @@ export const loadAllFolders = createAsyncThunk<Record<string, ExtendedMailFolder
   { condition: (_arg, { getState }) => !loadingAllFolders && getState().mail.foldersLoaded },
 );
 
+// Part of the work may be done when a folder action fails, show the server state
+function refreshFolder(dispatch: (action: any) => unknown, state: RootState, folderId: string) {
+  dispatch(loadFolders());
+  if (state.mail.lists[listKey(folderId)]?.loaded) dispatch(loadMessages({ folderId, force: true }));
+}
+
+const folderIdle = (id: string, { getState }: { getState: () => RootState }) => !getState().mail.busyFolders.includes(id);
+
 export const markFolderRead = createAsyncThunk<string, string, ThunkApi>(
   "mail/markFolderRead",
-  async (id, { dispatch, rejectWithValue }) => {
+  async (id, { dispatch, getState, rejectWithValue }) => {
     try {
       await foldersApi.markFolderAsRead(id);
       return id;
     } catch (err) {
       dispatch(pushAlertStack({ message: errorMessage(err), severity: "error" }));
+      refreshFolder(dispatch, getState(), id);
       return rejectWithValue(errorMessage(err));
     }
   },
+  { condition: folderIdle },
 );
 
 export const emptyFolder = createAsyncThunk<string, string, ThunkApi>(
@@ -357,9 +395,11 @@ export const emptyFolder = createAsyncThunk<string, string, ThunkApi>(
       return id;
     } catch (err) {
       dispatch(pushAlertStack({ message: errorMessage(err), severity: "error" }));
+      refreshFolder(dispatch, getState(), id);
       return rejectWithValue(errorMessage(err));
     }
   },
+  { condition: folderIdle },
 );
 
 type LoadMessagesArg = {
@@ -371,6 +411,8 @@ type LoadMessagesArg = {
   sort?: MailSort;
   force?: boolean;
 };
+
+const storedSort = (mail: MailState, arg: LoadMessagesArg) => arg.folderId && !arg.search ? mail.folderSorts[arg.folderId] : undefined;
 
 const argInference = (arg: LoadMessagesArg, list?: MessageList) =>
   arg.inference === undefined ? list?.inference : arg.inference ?? undefined;
@@ -389,7 +431,7 @@ export const loadMessages = createAsyncThunk<{ key: string; messages: Message[];
     const existing = state.mail.lists[key];
     const filter = arg.filter ?? existing?.filter ?? "all";
     const inference = argInference(arg, existing);
-    const sort = arg.sort ?? existing?.sort ?? DEFAULT_SORT;
+    const sort = arg.sort ?? existing?.sort ?? storedSort(state.mail, arg) ?? DEFAULT_SORT;
     try {
       const params = buildListParams({ filter, inference, sort, search: arg.search }, selectOwnAddress(state));
       const page = arg.search && !arg.folderId ?
@@ -504,6 +546,11 @@ export const syncFolder = createAsyncThunk<SyncResult, string, ThunkApi>(
         .filter(m => !m.isRead && !m.isDraft && !moved.has(m.id!) && new Date(m.receivedDateTime || 0).getTime() >= threshold)
         .map(m => m.id!);
       if (result.value.length || result.removed.length) dispatch(loadFolders());
+      // Only the server knows which new messages a search filter matches
+      const list = getState().mail.lists[listKey(folderId)];
+      if (list?.loaded && !list.loading && added.length && isSearchFilter(list.filter)) {
+        dispatch(loadMessages({ folderId, force: true }));
+      }
       return { folderId, added, changed, removed: result.removed, arrivals, deltaLink: result.deltaLink, initial: false };
     } catch (err) {
       return rejectWithValue(errorMessage(err));
@@ -690,11 +737,10 @@ export const copyMessages = createAsyncThunk<void, { ids: string[]; destinationI
   },
 );
 
-// Explicitly requested or already in Deleted Items
+// Explicitly requested or already in Deleted Items or one of its subfolders
 function permanentIds(state: RootState, ids: string[], permanent?: boolean): string[] {
   if (permanent) return ids;
-  const deletedItems = findWellKnownFolder(state.mail.folders, "deleteditems")?.id;
-  return deletedItems ? ids.filter(id => state.mail.messages[id]?.parentFolderId === deletedItems) : [];
+  return ids.filter(id => isInDeletedItems(state.mail.folders, state.mail.messages[id]?.parentFolderId));
 }
 
 export const deleteMessages = createAsyncThunk<string[], { ids: string[]; permanent?: boolean }, ThunkApi>(
@@ -1105,6 +1151,8 @@ const initialState: MailState = {
   pinned: storedPins.map(pin => pin.id),
   pinFolders: Object.fromEntries(storedPins.filter(pin => pin.folderId).map(pin => [pin.id, pin.folderId!])),
   selection: [],
+  folderSorts: loadFolderSorts(),
+  busyFolders: [],
   compose: null,
   prefs: loadPrefs(),
   lastSync: 0,
@@ -1213,13 +1261,13 @@ const time = (m?: Message) => new Date(m?.receivedDateTime || 0).getTime();
 // Inserts matches that fall into the loaded window, drops ones that no longer
 // match, like mail moved between Focused and Other.
 function applySyncToList(state: MailState, list: MessageList, added: Message[], changed: Message[]): number {
-  if (list.filter !== "all") return 0;
-  const matches = (m: Message) => !list.inference || m.inferenceClassification === list.inference;
+  if (isSearchFilter(list.filter)) return 0;
+  const matches = (m: Message) => (!list.inference || m.inferenceClassification === list.inference) && matchesFilter(list.filter, m);
   const byDate = list.sort.field === "receivedDateTime";
   const desc = list.sort.direction === "desc";
   let inserted = 0;
 
-  // Changed messages whose classification no longer matches leave the list
+  // Changed messages that no longer match the tab or filter leave the list
   const leaving = new Set(changed.filter(m => !matches(m)).map(m => m.id!));
   const before = list.ids.length;
   if (leaving.size) list.ids = list.ids.filter(id => !leaving.has(id));
@@ -1315,6 +1363,11 @@ const mailSlice = createSlice({
         if (!sameSort(sort, list.sort)) clearRows(state, list);
         list.sort = sort;
         list.loaded = false;
+        if (list.folderId && !list.search) {
+          if (sameSort(sort, DEFAULT_SORT)) delete state.folderSorts[list.folderId];
+          else state.folderSorts[list.folderId] = sort;
+          saveFolderSorts(state.folderSorts);
+        }
       }
     },
     clearSearchLists(state) {
@@ -1461,7 +1514,9 @@ const mailSlice = createSlice({
           delete state.detachedFolders[id];
           delete state.lists[listKey(id)];
           delete state.sync[id];
+          delete state.folderSorts[id];
         });
+        saveFolderSorts(state.folderSorts);
         state.favoriteFolders = state.favoriteFolders.filter(id => !gone.has(id));
         state.expandedFolders = state.expandedFolders.filter(id => !gone.has(id));
         saveFavorites(state.favoriteFolders);
@@ -1494,13 +1549,27 @@ const mailSlice = createSlice({
         });
         state.folders = attach(state.folders);
       })
+      .addCase(markFolderRead.pending, (state, action) => {
+        state.busyFolders.push(action.meta.arg);
+      })
+      .addCase(markFolderRead.rejected, (state, action) => {
+        state.busyFolders = state.busyFolders.filter(id => id !== action.meta.arg);
+      })
       .addCase(markFolderRead.fulfilled, (state, action) => {
+        state.busyFolders = state.busyFolders.filter(id => id !== action.payload);
         folderLoadOutdated(state);
         state.folders = mapFolders(state.folders, f => f.id === action.payload ? { ...f, unreadItemCount: 0 } : f);
-        const list = state.lists[listKey(action.payload)];
-        list?.ids.forEach(id => { if (state.messages[id]) state.messages[id].isRead = true; });
+        // Search results and conversation members too, not only the folder's list
+        Object.values(state.messages).forEach(m => { if (m.parentFolderId === action.payload) m.isRead = true; });
+      })
+      .addCase(emptyFolder.pending, (state, action) => {
+        state.busyFolders.push(action.meta.arg);
+      })
+      .addCase(emptyFolder.rejected, (state, action) => {
+        state.busyFolders = state.busyFolders.filter(id => id !== action.meta.arg);
       })
       .addCase(emptyFolder.fulfilled, (state, action) => {
+        state.busyFolders = state.busyFolders.filter(id => id !== action.payload);
         const list = state.lists[listKey(action.payload)];
         if (list) {
           forgetMessages(state, [...list.ids]);
@@ -1514,7 +1583,8 @@ const mailSlice = createSlice({
       .addCase(loadMessages.pending, (state, action) => {
         const key = listKey(action.meta.arg.folderId, action.meta.arg.search);
         const existing = state.lists[key];
-        const list = existing || emptyList(key, action.meta.arg.folderId, action.meta.arg.search, action.meta.arg.filter || "all", action.meta.arg.sort || DEFAULT_SORT);
+        const list = existing || emptyList(key, action.meta.arg.folderId, action.meta.arg.search, action.meta.arg.filter || "all",
+          action.meta.arg.sort || storedSort(state, action.meta.arg) || DEFAULT_SORT);
         const { filter, inference, sort } = list;
         if (action.meta.arg.filter) list.filter = action.meta.arg.filter;
         if (action.meta.arg.inference !== undefined) list.inference = action.meta.arg.inference ?? undefined;
@@ -1535,6 +1605,7 @@ const mailSlice = createSlice({
         const removed = new Set(state.removedIds);
         const messages = action.payload.messages.filter(m => m.id && !removed.has(m.id));
         mergeMessages(state, messages);
+        const shown = new Set([...list.ids, ...(list.pinnedIds || [])]);
         list.ids = messages.map(m => m.id!);
         list.pinnedIds = applyPinLookup(state, list, action.payload.pins);
         list.nextLink = action.payload.nextLink;
@@ -1543,7 +1614,9 @@ const mailSlice = createSlice({
         list.loadingMore = false;
         list.loaded = true;
         list.checkedAt = Date.now();
-        state.selection = [];
+        // Only rows this reload dropped lose their check mark, other lists keep theirs
+        const kept = new Set([...list.ids, ...list.pinnedIds]);
+        state.selection = state.selection.filter(id => !shown.has(id) || kept.has(id));
       })
       .addCase(loadMessages.rejected, (state, action) => {
         const list = state.lists[listKey(action.meta.arg.folderId, action.meta.arg.search)];

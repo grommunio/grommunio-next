@@ -1,12 +1,12 @@
 import { describe, expect, it } from "vitest";
 import reducer, {
-  adjustUnreadCount, buildListParams, canSortBy, deleteFolder, effectiveSort, filterToOData, findFolder, isInsideFolder, listKey,
-  loadAllFolders, loadFolders, loadMessages, loadMoreMessages, messagesReceived, messagesRemoved, messagesRestored, moveFavoriteFolder,
+  adjustUnreadCount, buildListParams, canSortBy, categoryFilter, deleteFolder, effectiveSort, filterCategory, filterToOData, findFolder,
+  isInDeletedItems, isInsideFolder, listKey, loadAllFolders, loadFolders, loadMessages, loadMoreMessages, matchesFilter, messagesReceived, messagesRemoved, messagesRestored, moveFavoriteFolder,
   moveFolder, reconcileFirstPage, ROOT_FOLDER, setListFilter, setListSort, setSelection, shiftNextLink, sortToOData, toggleFavoriteFolder,
   toggleFolderExpanded, toggleSelection, togglePinned,
 } from "../mailSlice";
 import { groupByCategories } from "../categories";
-import { clampWidth, FOLDER_PANE_WIDTH, loadPinned } from "../prefs";
+import { clampWidth, FOLDER_PANE_WIDTH, loadFolderSorts, loadPinned } from "../prefs";
 import { makeSelectListMessages, selectFlatFolders } from "../selectors";
 import type { RootState } from "../../../store";
 import type { ExtendedMailFolder } from "../../../types/messages";
@@ -29,8 +29,33 @@ describe("mail helpers", () => {
     expect(filterToOData("unread")).toBe("isRead eq false");
     expect(filterToOData("flagged")).toBe("flag/flagStatus eq 'flagged'");
     expect(filterToOData("tome")).toBeUndefined();
+    expect(filterToOData(categoryFilter("Bob's"))).toBe("categories/any(c:c eq 'Bob''s')");
+    expect(filterToOData(categoryFilter("Work"), "focused")).toBe("inferenceClassification eq 'focused' and categories/any(c:c eq 'Work')");
     expect(sortToOData({ field: "from", direction: "asc" })).toBe("from/emailAddress/name asc");
     expect(sortToOData({ field: "receivedDateTime", direction: "desc" })).toBe("receivedDateTime desc");
+  });
+
+  it("checks filters locally", () => {
+    expect(filterCategory(categoryFilter("Work"))).toBe("Work");
+    expect(filterCategory("unread")).toBeUndefined();
+    expect(matchesFilter("unread", { isRead: false })).toBe(true);
+    expect(matchesFilter("unread", { isRead: true })).toBe(false);
+    expect(matchesFilter("flagged", { flag: { flagStatus: "complete" } })).toBe(false);
+    expect(matchesFilter("flagged", { flag: { flagStatus: "flagged" } })).toBe(true);
+    expect(matchesFilter("attachments", { hasAttachments: true })).toBe(true);
+    expect(matchesFilter(categoryFilter("Work"), { categories: ["Home", "Work"] })).toBe(true);
+    expect(matchesFilter(categoryFilter("Work"), { categories: [] })).toBe(false);
+  });
+
+  it("knows what lies in Deleted Items", () => {
+    const tree: ExtendedMailFolder[] = [...folders, { id: "del", wellKnownName: "deleteditems", childFolders: [
+      { id: "old", wellKnownName: "custom", parentFolderId: "del", childFolders: [{ id: "older", wellKnownName: "custom", parentFolderId: "old", childFolders: [] }] },
+    ] }];
+    expect(isInDeletedItems(tree, "del")).toBe(true);
+    expect(isInDeletedItems(tree, "older")).toBe(true);
+    expect(isInDeletedItems(tree, "sub")).toBe(false);
+    expect(isInDeletedItems(tree, undefined)).toBe(false);
+    expect(isInDeletedItems(folders, "sub")).toBe(false);
   });
 
   it("finds folders recursively", () => {
@@ -129,6 +154,37 @@ describe("list paging, filters and sorts", () => {
     expect(buildListParams({ filter: "tome", inference: "focused", sort: asc }, "me@x.org"))
       .toEqual({ search: "to:me@x.org", filter: undefined, orderby: undefined });
     expect(effectiveSort({ filter: "tome", sort: asc })).toEqual({ field: "receivedDateTime", direction: "desc" });
+  });
+
+  it("keeps check marks of other lists and of rows that are still there on a reload", () => {
+    let state = reducer(initial, loadMessages.pending("r", arg));
+    state = reducer(state, loadMessages.fulfilled({ key: "folder:inbox-id", messages: [{ id: "a" }, { id: "b" }, { id: "c" }] }, "r", arg));
+    state = reducer(state, setSelection(["a", "b"]));
+    const other = { folderId: "custom-id" };
+    state = reducer(state, loadMessages.pending("o", other));
+    state = reducer(state, loadMessages.fulfilled({ key: "folder:custom-id", messages: [{ id: "x" }] }, "o", other));
+    expect(state.selection).toEqual(["a", "b"]);
+    state = reducer(state, loadMessages.pending("r2", { ...arg, force: true }));
+    state = reducer(state, loadMessages.fulfilled({ key: "folder:inbox-id", messages: [{ id: "b" }, { id: "c" }] }, "r2", arg));
+    expect(state.selection).toEqual(["b"]);
+  });
+
+  it("remembers the sort of a folder", () => {
+    const sort = { field: "subject", direction: "asc" } as const;
+    let state = reducer(initial, loadMessages.pending("r", arg));
+    state = reducer(state, setListSort({ key: "folder:inbox-id", sort }));
+    expect(state.folderSorts).toEqual({ "inbox-id": sort });
+    expect(loadFolderSorts()).toEqual({ "inbox-id": sort });
+    // A list opened later starts with it, unless the view can't be sorted that way
+    const fresh = { ...initial, folderSorts: state.folderSorts };
+    expect(reducer(fresh, loadMessages.pending("r", arg)).lists["folder:inbox-id"].sort).toEqual(sort);
+    expect(reducer(fresh, loadMessages.pending("r", { ...arg, inference: "focused" })).lists["folder:inbox-id"].sort.field).toBe("receivedDateTime");
+    expect(reducer(fresh, loadMessages.pending("r", { ...arg, search: "x" })).lists["search:inbox-id:x"].sort.field).toBe("receivedDateTime");
+    state = reducer(state, setListSort({ key: "folder:inbox-id", sort: { field: "receivedDateTime", direction: "desc" } }));
+    expect(state.folderSorts).toEqual({});
+    window.localStorage.setItem("mail.folderSorts", JSON.stringify({ a: { field: "bogus", direction: "asc" }, b: sort, c: null }));
+    expect(loadFolderSorts()).toEqual({ b: sort });
+    window.localStorage.removeItem("mail.folderSorts");
   });
 
   it("drops the shown rows when the view changes, keeps them for a refresh", () => {

@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import DOMPurify from "dompurify";
-import { dateGroup, emlFileName, formatListDate, formatRecipient, isValidEmail, normalizeCid, prepareMailHtml, previewText, recipientsSummary, splitAddresses, toRecipient } from "../utils";
+import { dateGroup, emlFileName, flagDueDate, flagForPreset, formatListDate, formatRecipient, isValidEmail, normalizeCid, prepareMailHtml, previewText, recipientsSummary, splitAddresses, toRecipient } from "../utils";
+import { needsOutline } from "../categories";
 import { purify, replaceInlineImageSources, tinymceLanguage } from "../utils-compose";
 
 const now = new Date("2024-09-11T15:00:00"); // Wednesday
@@ -154,5 +155,52 @@ describe("emlFileName", () => {
     expect(emlFileName("  ...  ")).toBe("message.eml");
     expect(emlFileName(null)).toBe("message.eml");
     expect(emlFileName("x".repeat(300))).toHaveLength(104);
+  });
+});
+
+describe("follow-up flags", () => {
+  const local = (flag: ReturnType<typeof flagForPreset>, key: "startDateTime" | "dueDateTime") => new Date(flag[key]!.dateTime + "Z");
+
+  it("sets start and due dates for the presets", () => {
+    // now is a Wednesday
+    const today = flagForPreset("today", now);
+    expect(today.flagStatus).toBe("flagged");
+    expect(today.dueDateTime!.timeZone).toBe("UTC");
+    expect(local(today, "startDateTime")).toEqual(new Date(2024, 8, 11));
+    expect(local(today, "dueDateTime")).toEqual(new Date(2024, 8, 11));
+    expect(local(flagForPreset("tomorrow", now), "dueDateTime")).toEqual(new Date(2024, 8, 12));
+    const thisWeek = flagForPreset("thisWeek", now);
+    expect(local(thisWeek, "startDateTime")).toEqual(new Date(2024, 8, 11));
+    expect(local(thisWeek, "dueDateTime")).toEqual(new Date(2024, 8, 13));
+    const nextWeek = flagForPreset("nextWeek", now);
+    expect(local(nextWeek, "startDateTime")).toEqual(new Date(2024, 8, 16));
+    expect(local(nextWeek, "dueDateTime")).toEqual(new Date(2024, 8, 20));
+  });
+
+  it("is due the same day when the working week is over", () => {
+    const sunday = new Date("2024-09-15T12:00:00");
+    expect(local(flagForPreset("thisWeek", sunday), "dueDateTime")).toEqual(new Date(2024, 8, 15));
+    expect(local(flagForPreset("nextWeek", sunday), "startDateTime")).toEqual(new Date(2024, 8, 16));
+  });
+
+  it("sends no dates for the other presets", () => {
+    expect(flagForPreset("noDate")).toEqual({ flagStatus: "flagged" });
+    expect(flagForPreset("complete")).toEqual({ flagStatus: "complete" });
+    expect(flagForPreset("clear")).toEqual({ flagStatus: "notFlagged" });
+  });
+
+  it("shows a due date only for open flags", () => {
+    const flag = flagForPreset("today", now);
+    expect(flagDueDate({ flag })).toContain("2024");
+    expect(flagDueDate({ flag: { ...flag, flagStatus: "complete" } })).toBe("");
+    expect(flagDueDate({ flag: { flagStatus: "flagged" } })).toBe("");
+  });
+});
+
+describe("category colors", () => {
+  it("outlines presets that have no contrast on the surface", () => {
+    expect(needsOutline("#1f1f1f", "#1b1e22")).toBe(true);
+    expect(needsOutline("#605e5c", "#1b1e22")).toBe(true);
+    expect(needsOutline("#ff8c00", "#1b1e22")).toBe(false);
   });
 });

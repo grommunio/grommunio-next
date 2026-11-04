@@ -7,14 +7,14 @@ import { useTranslation } from "react-i18next";
 import type { Message, OutlookCategory } from "microsoft-graph";
 import { useTypeDispatch, useTypeSelector } from "../../store";
 import {
-  classifyMessages, copyMessages, createFolder, findFolder, moveMessages, requestDelete, startCompose, togglePinned, updateMessages,
-  findWellKnownFolder,
+  classifyMessages, copyMessages, createFolder, findFolder, isInDeletedItems, moveMessages, requestDelete, startCompose, togglePinned,
+  updateMessages, findWellKnownFolder,
 } from "./mailSlice";
 import { pushAlertStack } from "../../features/alerts/alertsSlice";
 import { getMessageMime, getMessageSource } from "../../api/messages";
 import { createMessageRule } from "../../api/rules";
-import { buildPrintDocument, downloadBlob, emlFileName, printHtml } from "./utils";
-import type { Inference } from "./types";
+import { buildPrintDocument, downloadBlob, emlFileName, flagForPreset, isFlagSet, printHtml } from "./utils";
+import type { FlagPreset, Inference } from "./types";
 import { groupByCategories } from "./categories";
 
 // Shared by toolbar, context menu and shortcuts
@@ -28,6 +28,8 @@ export default function useMailActions(ids: string[]) {
 
   const allRead = targets.length > 0 && targets.every(m => m.isRead);
   const allFlagged = targets.length > 0 && targets.every(m => m.flag?.flagStatus === "flagged");
+  const allComplete = targets.length > 0 && targets.every(m => m.flag?.flagStatus === "complete");
+  const anyFlagSet = targets.some(isFlagSet);
   const appliedCategories = useMemo(() => {
     if (targets.length === 0) return [];
     return (targets[0].categories || []).filter(c => targets.every(m => m.categories?.includes(c)));
@@ -77,11 +79,11 @@ export default function useMailActions(ids: string[]) {
 
   const toggleRead = useCallback(() => setRead(!allRead), [setRead, allRead]);
 
-  const setFlag = useCallback((flagged: boolean) => {
-    if (ids.length) dispatch(updateMessages({ ids, props: { flag: { flagStatus: flagged ? "flagged" : "notFlagged" } } }));
+  const setFlag = useCallback((preset: FlagPreset) => {
+    if (ids.length) dispatch(updateMessages({ ids, props: { flag: flagForPreset(preset) } }));
   }, [dispatch, ids]);
 
-  const toggleFlag = useCallback(() => setFlag(!allFlagged), [setFlag, allFlagged]);
+  const toggleFlag = useCallback(() => setFlag(allFlagged || allComplete ? "clear" : "noDate"), [setFlag, allFlagged, allComplete]);
 
   const toggleCategory = useCallback((category: OutlookCategory) => {
     const name = category.displayName || "";
@@ -173,12 +175,12 @@ export default function useMailActions(ids: string[]) {
     [moveFromSender, sender, t]);
 
   return {
-    targets, first, allRead, allFlagged, appliedCategories,
+    targets, first, allRead, allFlagged, allComplete, anyFlagSet, appliedCategories,
     remove, archive, junk, move, copy, moveToNewFolder, setRead, toggleRead, setFlag, toggleFlag,
     toggleCategory, clearCategories, togglePin, setImportance, reply, replyAll, forward, print, viewSource,
     download, classify, blockSender, alwaysMoveFromSender,
     isInbox: Boolean(first?.parentFolderId && first.parentFolderId === wellKnown("inbox")),
     isJunkFolder: Boolean(first?.parentFolderId && first.parentFolderId === wellKnown("junkemail")),
-    isDeletedFolder: Boolean(first?.parentFolderId && first.parentFolderId === wellKnown("deleteditems")),
+    isDeletedFolder: isInDeletedItems(folders, first?.parentFolderId),
   };
 }

@@ -4,7 +4,7 @@
 import { Box, Checkbox, IconButton, Tooltip, Typography } from "@mui/material";
 import { alpha } from "@mui/material/styles";
 import {
-  ArchiveOutlined, AttachFile, ChevronRight, DeleteOutline, DraftsOutlined, ExpandMore, Flag, FlagOutlined, MailOutline,
+  ArchiveOutlined, AttachFile, Check, ChevronRight, DeleteOutline, DraftsOutlined, ExpandMore, Flag, FlagOutlined, MailOutline,
   PriorityHigh, PushPin,
 } from "@mui/icons-material";
 import { memo, MouseEvent, useMemo } from "react";
@@ -13,6 +13,7 @@ import type { OutlookCategory } from "microsoft-graph";
 import PersonAvatar from "../../../components/common/PersonAvatar";
 import { formatListDate, previewText, senderAddress } from "../utils";
 import { categoryColor } from "../categories";
+import CategoryDot from "./CategoryDot";
 import type { ConversationGroup } from "../conversations";
 import { conversationRowId } from "../conversations";
 
@@ -126,6 +127,7 @@ const ConversationListItem = memo(function ConversationListItem({
             {group.hasAttachments && <AttachFile fontSize="inherit" />}
             {group.pinned && <PushPin fontSize="inherit" color="primary" />}
             {group.flagged && <Flag fontSize="inherit" color="error" />}
+            {group.completed && <Tooltip title={t("Completed")}><Check fontSize="inherit" color="success" /></Tooltip>}
           </Box>
           <Typography className="list-date" variant="caption" sx={{ color: unread ? "primary.main" : "text.secondary", fontWeight: unread ? 600 : 400, whiteSpace: "nowrap", minWidth: 48, textAlign: "right" }}>
             {date}
@@ -150,7 +152,7 @@ const ConversationListItem = memo(function ConversationListItem({
           <Box sx={{ display: "flex", gap: 0.5, mt: 0.25, flexWrap: "wrap" }}>
             {allCategories.map(cat => (
               <Box key={cat} sx={{ display: "inline-flex", alignItems: "center", gap: 0.5, px: 0.75, borderRadius: 1, bgcolor: "action.hover", fontSize: 11, lineHeight: "18px", maxWidth: 140 }}>
-                <Box sx={{ width: 8, height: 8, borderRadius: "50%", bgcolor: categoryColor(cat, categories), flexShrink: 0 }} />
+                <CategoryDot color={categoryColor(cat, categories)} size={8} />
                 <Box component="span" sx={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{cat}</Box>
               </Box>
             ))}
@@ -172,9 +174,9 @@ const ConversationListItem = memo(function ConversationListItem({
             {unread ? <DraftsOutlined fontSize="small" /> : <MailOutline fontSize="small" />}
           </IconButton>
         </Tooltip>
-        <Tooltip title={group.flagged ? t("Clear flag") : t("Flag")}>
-          <IconButton size="small" tabIndex={innerTab} onClick={stop(() => onAction(group, "flag"))} aria-label={group.flagged ? t("Clear flag") : t("Flag")}>
-            {group.flagged ? <Flag fontSize="small" color="error" /> : <FlagOutlined fontSize="small" />}
+        <Tooltip title={group.flagged || group.completed ? t("Clear flag") : t("Flag")}>
+          <IconButton size="small" tabIndex={innerTab} onClick={stop(() => onAction(group, "flag"))} aria-label={group.flagged || group.completed ? t("Clear flag") : t("Flag")}>
+            {group.flagged ? <Flag fontSize="small" color="error" /> : group.completed ? <Check fontSize="small" color="success" /> : <FlagOutlined fontSize="small" />}
           </IconButton>
         </Tooltip>
       </Box>

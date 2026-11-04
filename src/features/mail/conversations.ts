@@ -16,6 +16,8 @@ export type ConversationGroup = {
   unread: number;
   hasAttachments: boolean;
   flagged: boolean;
+  // Nothing left to follow up, at least one message is marked complete
+  completed: boolean;
   highImportance: boolean;
   pinned: boolean;
   // most recent first
@@ -68,6 +70,7 @@ export function groupConversations(messages: Message[], options: { sort?: MailSo
       unread: sorted.filter(m => !m.isRead).length,
       hasAttachments: sorted.some(m => Boolean(m.hasAttachments)),
       flagged: sorted.some(m => m.flag?.flagStatus === "flagged"),
+      completed: sorted.some(m => m.flag?.flagStatus === "complete") && !sorted.some(m => m.flag?.flagStatus === "flagged"),
       highImportance: sorted.some(m => m.importance === "high"),
       pinned: sorted.some(m => pinnedSet.has(m.id!)),
       senders,

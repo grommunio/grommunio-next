@@ -2,14 +2,15 @@
 // SPDX-FileCopyrightText: 2024 grommunio GmbH
 
 import { Box, Button, Dialog, DialogActions, DialogContent, DialogTitle, Divider, IconButton, InputBase, ListItemIcon, ListItemText, Menu, MenuItem, TextField, Tooltip, Typography } from "@mui/material";
-import { Add, Check, DeleteOutline, Label, LabelOutlined, Settings } from "@mui/icons-material";
+import { Add, Check, DeleteOutline, LabelOutlined, Settings } from "@mui/icons-material";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { OutlookCategory } from "microsoft-graph";
 import { useTypeDispatch, useTypeSelector } from "../../../store";
 import { createCategory, deleteCategory, updateCategory } from "../mailSlice";
-import { CATEGORY_PRESETS, presetColor } from "../categories";
+import { CATEGORY_PRESETS, needsOutline, presetColor } from "../categories";
 import { focusFirstItem } from "./MoveToMenu";
+import CategoryDot from "./CategoryDot";
 
 type CategoryMenuProps = {
   anchorEl: HTMLElement | null;
@@ -21,10 +22,6 @@ type CategoryMenuProps = {
   onToggle: (category: OutlookCategory) => void;
   onClear: () => void;
 };
-
-const ColorDot = ({ color, size = 12 }: { color: string; size?: number }) => (
-  <Box sx={{ width: size, height: size, borderRadius: "50%", bgcolor: color, flexShrink: 0 }} />
-);
 
 const CategoryMenu = ({ anchorEl, anchorPosition, open, onClose, applied, onToggle, onClear }: CategoryMenuProps) => {
   const { t } = useTranslation();
@@ -75,7 +72,7 @@ const CategoryMenu = ({ anchorEl, anchorPosition, open, onClose, applied, onTogg
         const active = applied.includes(category.displayName || "");
         return (
           <MenuItem key={category.id} onClick={() => onToggle(category)} aria-checked={active} role="menuitemcheckbox">
-            <ListItemIcon><ColorDot color={presetColor(category.color)} /></ListItemIcon>
+            <ListItemIcon><CategoryDot color={presetColor(category.color)} /></ListItemIcon>
             <ListItemText primaryTypographyProps={{ noWrap: true }}>{category.displayName}</ListItemText>
             {active && <Check fontSize="small" />}
           </MenuItem>
@@ -85,7 +82,7 @@ const CategoryMenu = ({ anchorEl, anchorPosition, open, onClose, applied, onTogg
       <Divider />
       <Box sx={{ display: "flex", alignItems: "center", gap: 0.5, px: 1.5, py: 0.5 }} onKeyDown={e => e.stopPropagation()}>
         <IconButton size="small" onClick={() => setNewColor(CATEGORY_PRESETS[(CATEGORY_PRESETS.findIndex(p => p.preset === newColor) + 1) % CATEGORY_PRESETS.length].preset)} aria-label={t("Change color")}>
-          <ColorDot color={presetColor(newColor)} size={14} />
+          <CategoryDot color={presetColor(newColor)} size={14} />
         </IconButton>
         <InputBase
           placeholder={t("New category")}
@@ -121,27 +118,28 @@ const CategoryMenu = ({ anchorEl, anchorPosition, open, onClose, applied, onTogg
           {CATEGORY_PRESETS.map(p => (
             <Tooltip key={p.preset} title={t(p.label)}>
               <Box component="button" type="button" onClick={() => setNewColor(p.preset)} aria-label={t(p.label)} aria-pressed={newColor === p.preset}
-                sx={{ width: 22, height: 22, borderRadius: "50%", bgcolor: p.color, border: "2px solid", borderColor: newColor === p.preset ? "text.primary" : "transparent", cursor: "pointer", p: 0 }} />
+                sx={{ width: 22, height: 22, borderRadius: "50%", bgcolor: p.color, border: "2px solid", borderColor: newColor === p.preset ? "text.primary" : "transparent", cursor: "pointer", p: 0,
+                  boxShadow: theme => theme.palette.mode === "dark" && needsOutline(p.color, theme.palette.background.paper) ? `inset 0 0 0 1px ${theme.palette.text.secondary}` : "none" }} />
             </Tooltip>
           ))}
         </Box>
         {categories.map(category => (
           <Box key={category.id} sx={{ display: "flex", alignItems: "center", gap: 1, py: 0.5, borderBottom: 1, borderColor: "divider" }}>
-            <Label sx={{ color: presetColor(category.color) }} />
+            <CategoryDot color={presetColor(category.color)} size={16} sx={{ mx: 0.5 }} />
             <Typography sx={{ flex: 1 }} noWrap>{category.displayName}</Typography>
             <TextField
               select
               size="small"
               value={category.color || "none"}
               onChange={e => dispatch(updateCategory({ id: category.id!, color: e.target.value }))}
-              SelectProps={{ renderValue: (v: unknown) => <ColorDot color={presetColor(String(v))} /> }}
+              SelectProps={{ renderValue: (v: unknown) => <CategoryDot color={presetColor(String(v))} /> }}
               sx={{ width: 72 }}
               inputProps={{ "aria-label": t("Color") }}
             >
               {/* Graph reports uncoloured categories as "none" */}
-              <MenuItem value="none"><ColorDot color={presetColor("none")} /><Box component="span" sx={{ ml: 1 }}>{t("No color")}</Box></MenuItem>
+              <MenuItem value="none"><CategoryDot color={presetColor("none")} /><Box component="span" sx={{ ml: 1 }}>{t("No color")}</Box></MenuItem>
               {CATEGORY_PRESETS.map(p => (
-                <MenuItem key={p.preset} value={p.preset}><ColorDot color={p.color} /><Box component="span" sx={{ ml: 1 }}>{t(p.label)}</Box></MenuItem>
+                <MenuItem key={p.preset} value={p.preset}><CategoryDot color={p.color} /><Box component="span" sx={{ ml: 1 }}>{t(p.label)}</Box></MenuItem>
               ))}
             </TextField>
             <Tooltip title={t("Delete")}>

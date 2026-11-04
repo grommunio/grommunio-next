@@ -12,6 +12,7 @@ import { useTranslation } from "react-i18next";
 import useMailActions from "../useMailActions";
 import MoveToMenu from "./MoveToMenu";
 import CategoryMenu from "./CategoryMenu";
+import FlagMenu from "./FlagMenu";
 import ConfirmDialog from "../../../components/common/ConfirmDialog";
 import { useTypeSelector } from "../../../store";
 import { selectOwnAddress } from "../mailSlice";
@@ -29,7 +30,7 @@ type MessageActionsMenuProps = {
   onFindFromSender?: (address: string) => void;
 };
 
-type SubMenu = "move" | "copy" | "categories" | "rule";
+type SubMenu = "move" | "copy" | "categories" | "rule" | "flag";
 
 const MessageActionsMenu = ({ ids, anchorEl, anchorPosition, open, onClose, bodyHtml, compact, onFindFromSender }: MessageActionsMenuProps) => {
   const { t } = useTranslation();
@@ -112,9 +113,9 @@ const MessageActionsMenu = ({ ids, anchorEl, anchorPosition, open, onClose, body
         <ListItemIcon>{actions.allRead ? <MailOutline fontSize="small" /> : <DraftsOutlined fontSize="small" />}</ListItemIcon>
         <ListItemText>{actions.allRead ? t("Mark as unread") : t("Mark as read")}</ListItemText>
       </MenuItem>
-      <MenuItem onClick={run(actions.toggleFlag)}>
+      <MenuItem onClick={openSub("flag")}>
         <ListItemIcon>{actions.allFlagged ? <Flag fontSize="small" color="error" /> : <FlagOutlined fontSize="small" />}</ListItemIcon>
-        <ListItemText>{actions.allFlagged ? t("Clear flag") : t("Flag")}</ListItemText>
+        <ListItemText>{t("Flag")}</ListItemText>
       </MenuItem>
       <MenuItem onClick={openSub("categories")}><ListItemIcon><LabelOutlined fontSize="small" /></ListItemIcon><ListItemText>{t("Categorize")}</ListItemText></MenuItem>
       {single && (
@@ -169,6 +170,14 @@ const MessageActionsMenu = ({ ids, anchorEl, anchorPosition, open, onClose, body
       applied={subActions.appliedCategories}
       onToggle={subActions.toggleCategory}
       onClear={subActions.clearCategories}
+    />
+    <FlagMenu
+      anchorEl={null}
+      anchorPosition={subAnchor}
+      open={sub === "flag"}
+      onClose={() => setSub(null)}
+      active={subActions.anyFlagSet}
+      onSelect={subActions.setFlag}
     />
     <ConfirmDialog
       open={blocking}

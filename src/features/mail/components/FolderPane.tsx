@@ -1,14 +1,14 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // SPDX-FileCopyrightText: 2024 grommunio GmbH
 
-import { Box, Button, Divider, IconButton, InputBase, ListItemIcon, ListItemText, Menu, MenuItem, Skeleton, Typography } from "@mui/material";
+import { Box, Button, CircularProgress, Divider, IconButton, InputBase, ListItemIcon, ListItemText, Menu, MenuItem, Skeleton, Typography } from "@mui/material";
 import { alpha } from "@mui/material/styles";
 import {
   Add, ArchiveOutlined, ChevronRight, CreateNewFolderOutlined, DeleteOutline, DeleteSweepOutlined, DraftsOutlined,
   DriveFileMoveOutlined, DriveFileRenameOutline, ExpandMore, FolderOutlined, InboxOutlined, MarkEmailReadOutlined, OutboxOutlined,
   ReportGmailerrorredOutlined, SendOutlined, StarBorder, Star,
 } from "@mui/icons-material";
-import { KeyboardEvent, MouseEvent, useRef, useState } from "react";
+import { KeyboardEvent, MouseEvent, useEffect, useRef, useState } from "react";
 import { useStore } from "react-redux";
 import { useTranslation } from "react-i18next";
 import type { ExtendedMailFolder, WellKnownFolderName } from "../../../types/messages";
@@ -64,6 +64,7 @@ type MenuState = { anchor: { top: number; left: number }; folder: ExtendedMailFo
 const MESSAGE_DRAG = "application/x-message-ids";
 const FOLDER_DRAG = "application/x-folder-id";
 const FAVORITE_DRAG = "application/x-favorite-id";
+const EXPAND_DELAY = 700;
 
 const FolderPane = ({ selectedId, onSelect }: FolderPaneProps) => {
   const { t } = useTranslation();
@@ -75,6 +76,7 @@ const FolderPane = ({ selectedId, onSelect }: FolderPaneProps) => {
   const detachedFolders = useTypeSelector(state => state.mail.detachedFolders);
   const foldersLoaded = useTypeSelector(state => state.mail.foldersLoaded);
   const foldersError = useTypeSelector(state => state.mail.foldersError);
+  const busyFolders = useTypeSelector(state => state.mail.busyFolders);
   const [menu, setMenu] = useState<MenuState>(null);
   const [editing, setEditing] = useState<{ type: "rename" | "create"; folderId?: string; parentId?: string; value: string } | null>(null);
   const [confirm, setConfirm] = useState<{ type: "delete" | "empty"; folder: ExtendedMailFolder } | null>(null);
@@ -82,6 +84,7 @@ const FolderPane = ({ selectedId, onSelect }: FolderPaneProps) => {
   const [dragOver, setDragOver] = useState<string | null>(null);
   // dataTransfer can't be read while dragging over a row
   const draggedFolder = useRef<string | null>(null);
+  const expandTimer = useRef<number | undefined>(undefined);
   // roving tabindex
   const [focusKey, setFocusKey] = useState<string | null>(null);
 
@@ -180,6 +183,7 @@ const FolderPane = ({ selectedId, onSelect }: FolderPaneProps) => {
 
   const menuFolder = menu?.folder;
   const isWellKnown = menuFolder && menuFolder.wellKnownName !== "custom";
+  const menuBusy = Boolean(menuFolder && busyFolders.includes(menuFolder.id!));
 
   const hasDragType = (e: React.DragEvent, type: string) => Array.from(e.dataTransfer.types).includes(type);
 
@@ -202,9 +206,38 @@ const FolderPane = ({ selectedId, onSelect }: FolderPaneProps) => {
     e.dataTransfer.effectAllowed = "move";
   };
 
+  const stopDragOver = () => {
+    window.clearTimeout(expandTimer.current);
+    setDragOver(null);
+  };
+
+  useEffect(() => () => window.clearTimeout(expandTimer.current), []);
+
+  const handleDragOver = (folder: ExtendedMailFolder, prefix: string) => (e: React.DragEvent) => {
+    if (!acceptsDrag(e, folder, prefix)) return;
+    e.preventDefault();
+    e.dataTransfer.dropEffect = "move";
+    if (dragOver === folder.id) return;
+    setDragOver(folder.id!);
+    window.clearTimeout(expandTimer.current);
+    // Resting on a collapsed folder opens it, so its subfolders can be reached
+    if (prefix !== "tree:" || !(folder.childFolderCount || folder.childFolders?.length)) return;
+    expandTimer.current = window.setTimeout(() => {
+      if (store.getState().mail.expandedFolders.includes(folder.id!)) return;
+      ensureChildren(folder);
+      dispatch(toggleFolderExpanded(folder.id!));
+    }, EXPAND_DELAY);
+  };
+
+  // Also fires when the pointer moves onto the icon, label or count of the same row
+  const handleDragLeave = (e: React.DragEvent) => {
+    if (e.currentTarget.contains(e.relatedTarget as Node | null)) return;
+    stopDragOver();
+  };
+
   const handleDrop = (folder: ExtendedMailFolder, prefix: string) => (e: React.DragEvent) => {
     e.preventDefault();
-    setDragOver(null);
+    stopDragOver();
     const favoriteId = e.dataTransfer.getData(FAVORITE_DRAG);
     if (favoriteId) {
       if (prefix === "fav:") dispatch(moveFavoriteFolder({ id: favoriteId, beforeId: folder.id! }));
@@ -270,6 +303,7 @@ const FolderPane = ({ selectedId, onSelect }: FolderPaneProps) => {
     const isEditing = editing?.type === "rename" && editing.folderId === folder.id;
     const itemKey = prefix + folder.id;
     const tabStop = itemKey === tabKey;
+    const busy = busyFolders.includes(folder.id!);
 
     return (
       <Box
@@ -278,6 +312,7 @@ const FolderPane = ({ selectedId, onSelect }: FolderPaneProps) => {
         aria-selected={selected}
         aria-expanded={hasChildren ? expanded : undefined}
         aria-label={folderLabel(folder, t) + (count ? ` (${count})` : "")}
+        aria-busy={busy || undefined}
         tabIndex={tabStop ? 0 : -1}
         onFocus={e => { if (e.target === e.currentTarget) setFocusKey(itemKey); }}
         onKeyDown={handleTreeKey(folder, itemKey, hasChildren, expanded)}
@@ -289,13 +324,9 @@ const FolderPane = ({ selectedId, onSelect }: FolderPaneProps) => {
           onContextMenu={handleContextMenu(folder)}
           draggable={!isEditing && (prefix === "fav:" || folder.wellKnownName === "custom")}
           onDragStart={handleDragStart(folder, prefix)}
-          onDragEnd={() => { draggedFolder.current = null; }}
-          onDragOver={e => {
-            if (!acceptsDrag(e, folder, prefix)) return;
-            e.preventDefault();
-            if (dragOver !== folder.id) setDragOver(folder.id!);
-          }}
-          onDragLeave={() => setDragOver(null)}
+          onDragEnd={() => { draggedFolder.current = null; stopDragOver(); }}
+          onDragOver={handleDragOver(folder, prefix)}
+          onDragLeave={handleDragLeave}
           onDrop={handleDrop(folder, prefix)}
           sx={{
             display: "flex",
@@ -339,7 +370,8 @@ const FolderPane = ({ selectedId, onSelect }: FolderPaneProps) => {
               {folderLabel(folder, t)}
             </Typography>
           )}
-          {!isEditing && Boolean(count) && (
+          {busy && <CircularProgress size={14} aria-label={t("Working…")} sx={{ ml: 1, flexShrink: 0 }} />}
+          {!isEditing && !busy && Boolean(count) && (
             <Typography variant="caption" sx={{ ml: 1, fontWeight: 600, color: selected ? "primary.main" : "text.secondary" }}>
               {count}
             </Typography>
@@ -448,20 +480,20 @@ const FolderPane = ({ selectedId, onSelect }: FolderPaneProps) => {
           <ListItemIcon><DriveFileRenameOutline fontSize="small" /></ListItemIcon>
           <ListItemText>{t("Rename")}</ListItemText>
         </MenuItem>
-        <MenuItem disabled={isWellKnown} onClick={() => { closeMenu(); if (menu) setMoving(menu); }}>
+        <MenuItem disabled={isWellKnown || menuBusy} onClick={() => { closeMenu(); if (menu) setMoving(menu); }}>
           <ListItemIcon><DriveFileMoveOutlined fontSize="small" /></ListItemIcon>
           <ListItemText>{t("Move")}</ListItemText>
         </MenuItem>
-        <MenuItem disabled={isWellKnown} onClick={() => { closeMenu(); if (menuFolder) setConfirm({ type: "delete", folder: menuFolder }); }}>
+        <MenuItem disabled={isWellKnown || menuBusy} onClick={() => { closeMenu(); if (menuFolder) setConfirm({ type: "delete", folder: menuFolder }); }}>
           <ListItemIcon><DeleteOutline fontSize="small" /></ListItemIcon>
           <ListItemText>{t("Delete folder")}</ListItemText>
         </MenuItem>
         <Divider />
-        <MenuItem onClick={() => { closeMenu(); if (menuFolder) dispatch(markFolderRead(menuFolder.id!)); }}>
+        <MenuItem disabled={menuBusy} onClick={() => { closeMenu(); if (menuFolder) dispatch(markFolderRead(menuFolder.id!)); }}>
           <ListItemIcon><MarkEmailReadOutlined fontSize="small" /></ListItemIcon>
           <ListItemText>{t("Mark all as read")}</ListItemText>
         </MenuItem>
-        <MenuItem onClick={() => { closeMenu(); if (menuFolder) setConfirm({ type: "empty", folder: menuFolder }); }}>
+        <MenuItem disabled={menuBusy} onClick={() => { closeMenu(); if (menuFolder) setConfirm({ type: "empty", folder: menuFolder }); }}>
           <ListItemIcon><DeleteSweepOutlined fontSize="small" /></ListItemIcon>
           <ListItemText>{t("Empty folder")}</ListItemText>
         </MenuItem>

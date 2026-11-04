@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // SPDX-FileCopyrightText: 2024 grommunio GmbH
 
-import type { MailPrefs, PinnedMessage } from "./types";
+import type { MailPrefs, MailSort, PinnedMessage } from "./types";
 
 const PREFS_KEY = "mail.prefs";
 const PINNED_KEY = "pinnedMsgs";
 const EXPANDED_KEY = "mail.expandedFolders";
 const FAVORITES_KEY = "mail.favoriteFolders";
+const SORTS_KEY = "mail.folderSorts";
 
 export const DEFAULT_MAIL_PREFS: MailPrefs = {
   readingPane: "right",
@@ -76,3 +77,19 @@ export const loadExpanded = () => readArray(EXPANDED_KEY);
 export const saveExpanded = (ids: string[]) => window.localStorage.setItem(EXPANDED_KEY, JSON.stringify(ids));
 export const loadFavorites = () => readArray(FAVORITES_KEY);
 export const saveFavorites = (ids: string[]) => window.localStorage.setItem(FAVORITES_KEY, JSON.stringify(ids));
+
+const SORT_FIELDS = ["receivedDateTime", "from", "subject", "importance", "hasAttachments"];
+
+export function loadFolderSorts(): Record<string, MailSort> {
+  try {
+    const parsed = JSON.parse(window.localStorage.getItem(SORTS_KEY) || "{}");
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return {};
+    const valid = Object.entries(parsed as Record<string, MailSort>)
+      .filter(([, sort]) => sort && SORT_FIELDS.includes(sort.field) && (sort.direction === "asc" || sort.direction === "desc"))
+      .map(([id, sort]) => [id, { field: sort.field, direction: sort.direction }]);
+    return Object.fromEntries(valid);
+  } catch {
+    return {};
+  }
+}
+export const saveFolderSorts = (sorts: Record<string, MailSort>) => window.localStorage.setItem(SORTS_KEY, JSON.stringify(sorts));

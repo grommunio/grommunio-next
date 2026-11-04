@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // SPDX-FileCopyrightText: 2024 grommunio GmbH
 
+import { getContrastRatio } from "@mui/material/styles";
 import type { Message, OutlookCategory } from "microsoft-graph";
 
 // Outlook's 25 preset colors, keyed by Graph preset name
@@ -68,6 +69,9 @@ export function categoryColor(name: string, categories: OutlookCategory[]): stri
   const category = categories.find(c => c.displayName === name);
   return presetColor(category?.color || undefined);
 }
+
+// Black, the dark grays and other dark presets vanish on a dark surface
+export const needsOutline = (color: string, background: string) => getContrastRatio(color, background) < 3;
 
 type CategoryGroup = { ids: string[]; categories: string[] };
 

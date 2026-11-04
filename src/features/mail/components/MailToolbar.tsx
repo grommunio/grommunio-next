@@ -3,7 +3,7 @@
 
 import { Box, Button, Divider, IconButton, Tooltip } from "@mui/material";
 import {
-  ArchiveOutlined, DeleteOutline, DraftsOutlined, DriveFileMoveOutlined, Edit, Flag, FlagOutlined, Forward, LabelOutlined,
+  ArchiveOutlined, Check, DeleteOutline, DraftsOutlined, DriveFileMoveOutlined, Edit, Flag, FlagOutlined, Forward, LabelOutlined,
   MailOutline, MenuOpen, MoreHoriz, Reply, ReplyAll, ReportGmailerrorredOutlined, Inbox, PushPinOutlined, PushPin,
 } from "@mui/icons-material";
 import { MouseEvent, useState } from "react";
@@ -72,7 +72,11 @@ const MailToolbar = ({ ids, replyIds = ids, onNewMessage, onToggleFolders, bodyH
       {action(t("Forward"), <Forward />, replyActions.forward, !singleReply, "sm")}
       <Divider orientation="vertical" flexItem sx={{ my: 1, display: { xs: "none", sm: "block" } }} />
       {action(actions.allRead ? t("Mark as unread") : t("Mark as read"), actions.allRead ? <MailOutline /> : <DraftsOutlined />, actions.toggleRead, !enabled, "sm")}
-      {action(actions.allFlagged ? t("Clear flag") : t("Flag"), actions.allFlagged ? <Flag color="error" /> : <FlagOutlined />, actions.toggleFlag, !enabled, "sm")}
+      {action(
+        actions.allFlagged || actions.allComplete ? t("Clear flag") : t("Flag"),
+        actions.allFlagged ? <Flag color="error" /> : actions.allComplete ? <Check color="success" /> : <FlagOutlined />,
+        actions.toggleFlag, !enabled, "sm",
+      )}
       {action(t("Categorize"), <LabelOutlined />, e => setCatAnchor(e.currentTarget), !enabled, "md")}
       {action(isPinned ? t("Unpin") : t("Pin"), isPinned ? <PushPin color="primary" /> : <PushPinOutlined />, actions.togglePin, !single, "lg")}
       <Box sx={{ flex: 1, minWidth: 0 }} />

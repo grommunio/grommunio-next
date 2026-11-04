@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: 2024 grommunio GmbH
 
 import { Alert, Box, Button, Chip, CircularProgress, Collapse, IconButton, Link, Tooltip, Typography } from "@mui/material";
-import { ArrowBack, ExpandLess, ExpandMore, Flag, Forward, MoreHoriz, PriorityHigh, Reply, ReplyAll } from "@mui/icons-material";
+import { ArrowBack, Check, ExpandLess, ExpandMore, Flag, Forward, MoreHoriz, PriorityHigh, Reply, ReplyAll } from "@mui/icons-material";
 import { MouseEvent, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { Attachment, EventMessage, FileAttachment, Message, Recipient } from "microsoft-graph";
@@ -14,8 +14,9 @@ import { useTypeDispatch, useTypeSelector } from "../../../store";
 import { loadMessageDetails } from "../mailSlice";
 import { getAttachment, getAttachments } from "../../../api/messages";
 import { getAttachmentRaw } from "../attachments";
-import { formatFullDate, formatRecipient, inlineCandidates, isMeetingMessage, recipientName, senderAddress, senderName } from "../utils";
+import { formatFullDate, formatRecipient, inlineCandidates, isMeetingMessage, recipientName, senderAddress, senderName, flagDueDate } from "../utils";
 import { categoryColor } from "../categories";
+import CategoryDot from "./CategoryDot";
 
 type MessageActionsProps = {
   onReply: () => void;
@@ -48,6 +49,7 @@ export const MessageSubject = ({ message, onBack }: { message: Message; onBack?:
   const { t } = useTranslation();
   const categories = useTypeSelector(state => state.mail.categories);
   const flagged = message.flag?.flagStatus === "flagged";
+  const due = flagDueDate(message);
   return <>
     <Box sx={{ display: "flex", alignItems: "flex-start", gap: 1 }}>
       {onBack && <IconButton onClick={onBack} aria-label={t("Back")} sx={{ ml: -1 }}><ArrowBack /></IconButton>}
@@ -55,12 +57,13 @@ export const MessageSubject = ({ message, onBack }: { message: Message; onBack?:
         {message.importance === "high" && <Tooltip title={t("High importance")}><PriorityHigh color="error" sx={{ verticalAlign: "middle", mr: 0.5 }} /></Tooltip>}
         {message.subject || t("(No subject)")}
       </Typography>
-      {flagged && <Flag color="error" sx={{ mt: 0.5 }} />}
+      {flagged && <Tooltip title={due ? t("Due {{date}}", { date: due }) : t("Flagged")}><Flag color="error" sx={{ mt: 0.5 }} /></Tooltip>}
+      {message.flag?.flagStatus === "complete" && <Tooltip title={t("Completed")}><Check color="success" sx={{ mt: 0.5 }} /></Tooltip>}
     </Box>
     {Boolean(message.categories?.length) && (
       <Box sx={{ display: "flex", gap: 0.5, mt: 1, flexWrap: "wrap" }}>
         {message.categories!.map(cat => (
-          <Chip key={cat} size="small" label={cat} icon={<Box sx={{ width: 10, height: 10, borderRadius: "50%", bgcolor: categoryColor(cat, categories), ml: 1 }} />} />
+          <Chip key={cat} size="small" label={cat} icon={<CategoryDot color={categoryColor(cat, categories)} size={10} sx={{ ml: 1 }} />} />
         ))}
       </Box>
     )}

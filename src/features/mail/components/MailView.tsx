@@ -29,7 +29,7 @@ import {
   buildRows, ConversationGroup, conversationRowId, conversationViewApplies, flatRows, ListRow, rowIds, rowMessage,
   selectedRowId as findSelectedRow,
 } from "../conversations";
-import { folderSlug } from "../utils";
+import { flagForPreset, folderSlug, isFlagSet } from "../utils";
 import { clampWidth, FOLDER_PANE_WIDTH, LIST_WIDTH } from "../prefs";
 import { makeSelectConversationGroups, makeSelectListMessages } from "../selectors";
 import {
@@ -402,7 +402,7 @@ const MailView = () => {
     // t("This mailbox has no archive folder")
     else dispatch(pushAlertStack({ message: "This mailbox has no archive folder", severity: "warning" }));
   }, []);
-  const itemToggleFlag = useCallback((m: Message) => dispatch(updateMessages({ ids: [m.id!], props: { flag: { flagStatus: m.flag?.flagStatus === "flagged" ? "notFlagged" : "flagged" } } })), []);
+  const itemToggleFlag = useCallback((m: Message) => dispatch(updateMessages({ ids: [m.id!], props: { flag: flagForPreset(isFlagSet(m) ? "clear" : "noDate") } })), []);
   const itemToggleRead = useCallback((m: Message) => dispatch(updateMessages({ ids: [m.id!], props: { isRead: !m.isRead } })), []);
   const itemTogglePin = useCallback((m: Message) => dispatch(togglePinned(m.id!)), []);
 
@@ -418,7 +418,7 @@ const MailView = () => {
       break;
     }
     case "flag":
-      dispatch(updateMessages({ ids, props: { flag: { flagStatus: group.flagged ? "notFlagged" : "flagged" } } }));
+      dispatch(updateMessages({ ids, props: { flag: flagForPreset(group.flagged || group.completed ? "clear" : "noDate") } }));
       break;
     case "read": {
       const isRead = group.unread > 0;

@@ -2,9 +2,10 @@
 // SPDX-FileCopyrightText: 2024 grommunio GmbH
 
 import DOMPurify, { type DOMPurify as DOMPurifyInstance } from "dompurify";
-import type { Attachment, EventMessage, FileAttachment, Message, Recipient } from "microsoft-graph";
+import type { Attachment, EventMessage, FileAttachment, FollowupFlag, Message, Recipient } from "microsoft-graph";
 import i18n from "../../i18n";
 import type { ExtendedMailFolder } from "../../types/messages";
+import type { FlagPreset } from "./types";
 import { convertHtmlMailToDarkmode } from "../../htmlUtils";
 
 const DAY = 24 * 60 * 60 * 1000;
@@ -35,6 +36,39 @@ export function formatFullDate(iso?: string | null): string {
   const date = new Date(iso);
   if (isNaN(date.getTime())) return "";
   return new Intl.DateTimeFormat(i18n.language, { weekday: "short", day: "numeric", month: "short", year: "numeric", hour: "numeric", minute: "2-digit" }).format(date);
+}
+
+// Local midnight, sent as UTC so no time zone name has to match the server's list
+const flagDate = (date: Date) => ({ dateTime: date.toISOString().slice(0, 19), timeZone: "UTC" });
+
+// Start and due dates like Outlook's follow-up presets, weeks end on Friday
+export function flagForPreset(preset: FlagPreset, now: Date = new Date()): FollowupFlag {
+  if (preset === "clear") return { flagStatus: "notFlagged" };
+  if (preset === "complete") return { flagStatus: "complete" };
+  if (preset === "noDate") return { flagStatus: "flagged" };
+  const day = (offset: number) => {
+    const d = startOfDay(now);
+    d.setDate(d.getDate() + offset);
+    return d;
+  };
+  // Monday is 0
+  const weekday = (now.getDay() + 6) % 7;
+  const [start, due] =
+    preset === "today" ? [0, 0] :
+      preset === "tomorrow" ? [1, 1] :
+        preset === "thisWeek" ? [0, Math.max(0, 4 - weekday)] :
+          [7 - weekday, 11 - weekday];
+  return { flagStatus: "flagged", startDateTime: flagDate(day(start)), dueDateTime: flagDate(day(due)) };
+}
+
+export const isFlagSet = (message: Message) => message.flag?.flagStatus === "flagged" || message.flag?.flagStatus === "complete";
+
+export function flagDueDate(message: Message): string {
+  const due = message.flag?.flagStatus === "flagged" ? message.flag.dueDateTime : undefined;
+  if (!due?.dateTime) return "";
+  const date = new Date(/Z$|[+-]\d\d:\d\d$/.test(due.dateTime) || (due.timeZone && due.timeZone !== "UTC") ? due.dateTime : due.dateTime + "Z");
+  if (isNaN(date.getTime())) return "";
+  return new Intl.DateTimeFormat(i18n.language, { weekday: "short", day: "numeric", month: "short", year: "numeric" }).format(date);
 }
 
 // Dynamic translation keys, picked up by scripts/extractTranslations.py:

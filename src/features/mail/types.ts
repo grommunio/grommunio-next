@@ -4,7 +4,9 @@
 import type { Attachment, Importance, Message, OutlookCategory, Recipient } from "microsoft-graph";
 import type { ExtendedMailFolder } from "../../types/messages";
 
-export type MailFilter = "all" | "unread" | "flagged" | "attachments" | "tome";
+export type MailFilter = "all" | "unread" | "flagged" | "attachments" | "tome" | `category:${string}`;
+
+export type FlagPreset = "today" | "tomorrow" | "thisWeek" | "nextWeek" | "noDate" | "complete" | "clear";
 
 export type Inference = "focused" | "other";
 
@@ -140,6 +142,10 @@ export type MailState = {
   pinned: string[];
   pinFolders: Record<string, string>;
   selection: string[];
+  // Sort the user picked per folder, kept across reloads
+  folderSorts: Record<string, MailSort>;
+  // Folders being emptied or marked as read
+  busyFolders: string[];
   compose: ComposeState | null;
   prefs: MailPrefs;
   lastSync: number;

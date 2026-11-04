@@ -72,7 +72,11 @@ const MoveToMenu = ({ anchorEl, anchorPosition, open, onClose, onSelect, onNewFo
           onChange={e => setQuery(e.target.value)}
           startAdornment={<Search fontSize="small" sx={{ mr: 1, color: "text.secondary" }} />}
           onKeyDown={e => {
-            if (e.key === "Enter" && filtered[0]) { onSelect(filtered[0]); handleClose(); }
+            // Without a query Enter must not pick whatever happens to be listed first
+            if (e.key === "Enter") {
+              if (searching && filtered[0]) { onSelect(filtered[0]); handleClose(); }
+              else if (!searching) focusFirstItem(e.currentTarget);
+            }
             if (e.key === "Escape") handleClose();
             if (e.key === "ArrowDown") { e.preventDefault(); focusFirstItem(e.currentTarget); }
           }}
