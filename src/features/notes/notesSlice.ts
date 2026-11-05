@@ -80,7 +80,11 @@ export const updateNote = createAsyncThunk<NoteSaved, { id: string; content: str
     try {
       await api.deleteNote(id);
     } catch (err) {
-      dispatch(pushAlertStack({ message: errorMessage(err), severity: "error" }));
+      if (!(err instanceof ApiError && err.status === 404)) {
+        // Keep the original rather than two copies of the note
+        if (note.id) await api.deleteNote(note.id).catch(() => undefined);
+        throw err;
+      }
     }
     return { note, replacedId: id };
   } catch (err) { dispatch(pushAlertStack({ message: errorMessage(err), severity: "error" })); return rejectWithValue(errorMessage(err)); }

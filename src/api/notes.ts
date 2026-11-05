@@ -50,8 +50,29 @@ export async function getNotes(): Promise<Message[]> {
   });
 }
 
+// PidTagMessageClass. Outlook only treats IPM.StickyNote items as notes,
+// a plain message in the Notes folder shows up there as a draft mail.
+const MESSAGE_CLASS = "String 0x001A";
+export const NOTE_CLASS = "IPM.StickyNote";
+let classRefused = false;
+
+export function resetNoteClassSupport() {
+  classRefused = false;
+}
+
 export async function postNote(note: Message): Promise<Message> {
-  return post<Message>(await notesPath(), note);
+  const path = await notesPath();
+  if (!classRefused) {
+    try {
+      return await post<Message>(path, { ...note, singleValueExtendedProperties: [{ id: MESSAGE_CLASS, value: NOTE_CLASS }] });
+    } catch (err) {
+      if (!(err instanceof ApiError) || ![400, 403, 501].includes(err.status)) throw err;
+    }
+  }
+  // Not every server lets a client pick the class, the note is then a plain message
+  const created = await post<Message>(path, note);
+  classRefused = true;
+  return created;
 }
 
 export async function deleteNote(noteId: string): Promise<void> {

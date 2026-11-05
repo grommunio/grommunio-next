@@ -80,6 +80,24 @@ describe("updateNote", () => {
     expect(mocked.postNote).toHaveBeenCalled();
   });
 
+  it("drops the copy again when the original cannot be deleted", async () => {
+    mocked.postNote.mockResolvedValue({ id: "b" });
+    mocked.deleteNote.mockRejectedValueOnce(new ApiError("Busy", 503, "ServiceUnavailable")).mockResolvedValue();
+    const { result, state } = await run([{ id: "a", isDraft: false }], { id: "a", content: "<p>x</p>" });
+    expect(mocked.deleteNote.mock.calls).toEqual([["a"], ["b"]]);
+    expect(result.type).toBe("notes/update/rejected");
+    expect(state.notes.map((n: any) => n.id)).toEqual(["a"]);
+  });
+
+  it("treats an original that is already gone as replaced", async () => {
+    mocked.postNote.mockResolvedValue({ id: "b" });
+    mocked.deleteNote.mockRejectedValue(new ApiError("Not found", 404, "ErrorItemNotFound"));
+    const { result, state } = await run([{ id: "a", isDraft: false }], { id: "a", content: "<p>x</p>" });
+    expect(mocked.deleteNote).toHaveBeenCalledTimes(1);
+    expect(result.payload).toEqual({ note: { id: "b" }, replacedId: "a" });
+    expect(state.notes.map((n: any) => n.id)).toEqual(["b"]);
+  });
+
   it("does not replace notes on other errors", async () => {
     mocked.patchNote.mockRejectedValue(new ApiError("Server error", 500, "InternalServerError"));
     const { result } = await run([{ id: "a" }], { id: "a", content: "<p>x</p>" });
