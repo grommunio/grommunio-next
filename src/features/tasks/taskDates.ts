@@ -26,31 +26,61 @@ export function formatDateOnly(date: string | null, locale?: string, options: In
   return new Intl.DateTimeFormat(locale, { ...options, timeZone: "UTC" }).format(new Date(date + "T00:00:00Z"));
 }
 
-export type RepeatKey = "none" | "daily" | "weekdays" | "weekly" | "monthly" | "yearly";
+// Half-typed years such as 0002 are valid dates for the pickers
+export const isSavableDate = (value: { isValid(): boolean; year(): number } | null): boolean =>
+  !value || (value.isValid() && value.year() >= 1900 && value.year() <= 9999);
+
+export type RepeatPreset = "none" | "daily" | "weekdays" | "weekly" | "monthly" | "yearly";
+export type RepeatKey = RepeatPreset | "custom";
 
 const WEEKDAYS: DayOfWeek[] = ["sunday", "monday", "tuesday", "wednesday", "thursday", "friday", "saturday"];
+const WORKDAYS = WEEKDAYS.slice(1, 6);
+
+const dateParts = (date: string) => {
+  const [year, month, day] = date.split("-").map(Number);
+  return { month, day, weekday: WEEKDAYS[new Date(Date.UTC(year, month - 1, day)).getUTCDay()] };
+};
 
 // Anchored on the due date
-export function buildRecurrence(key: RepeatKey, dueDate: string): PatternedRecurrence | null {
+export function buildRecurrence(key: RepeatPreset, dueDate: string): PatternedRecurrence | null {
   if (key === "none") return null;
-  const [y, m, d] = dueDate.split("-").map(Number);
-  const weekday = WEEKDAYS[new Date(Date.UTC(y, m - 1, d)).getUTCDay()];
+  const { month, day, weekday } = dateParts(dueDate);
   const range = { type: "noEnd" as const, startDate: dueDate };
   switch (key) {
   case "daily": return { pattern: { type: "daily", interval: 1 }, range };
-  case "weekdays": return { pattern: { type: "weekly", interval: 1, daysOfWeek: ["monday", "tuesday", "wednesday", "thursday", "friday"], firstDayOfWeek: "sunday" }, range };
+  case "weekdays": return { pattern: { type: "weekly", interval: 1, daysOfWeek: WORKDAYS, firstDayOfWeek: "sunday" }, range };
   case "weekly": return { pattern: { type: "weekly", interval: 1, daysOfWeek: [weekday], firstDayOfWeek: "sunday" }, range };
-  case "monthly": return { pattern: { type: "absoluteMonthly", interval: 1, dayOfMonth: d }, range };
-  case "yearly": return { pattern: { type: "absoluteYearly", interval: 1, dayOfMonth: d, month: m }, range };
+  case "monthly": return { pattern: { type: "absoluteMonthly", interval: 1, dayOfMonth: day }, range };
+  case "yearly": return { pattern: { type: "absoluteYearly", interval: 1, dayOfMonth: day, month }, range };
   }
 }
 
+// Only exactly what buildRecurrence writes is a preset, the rest is custom
 export function repeatKey(recurrence?: NullableOption<PatternedRecurrence>): RepeatKey {
   if (!recurrence?.pattern) return "none";
-  const p = recurrence.pattern;
-  if (p.type === "daily") return "daily";
-  if (p.type === "weekly") return (p.daysOfWeek?.length || 0) >= 5 && !p.daysOfWeek?.includes("saturday") ? "weekdays" : "weekly";
-  if (p.type?.includes("Monthly")) return "monthly";
-  if (p.type?.includes("Yearly")) return "yearly";
-  return "none";
+  const { pattern, range } = recurrence;
+  if ((pattern.interval || 1) !== 1 || (range?.type && range.type !== "noEnd")) return "custom";
+  const days = pattern.daysOfWeek || [];
+  switch (pattern.type) {
+  case "daily": return "daily";
+  case "weekly":
+    if (days.length === 1) return "weekly";
+    return days.length === 5 && WORKDAYS.every(d => days.includes(d)) ? "weekdays" : "custom";
+  case "absoluteMonthly": return "monthly";
+  case "absoluteYearly": return "yearly";
+  default: return "custom";
+  }
+}
+
+// A new due date moves the start of the series. Presets follow the date,
+// custom patterns from other clients are kept as they are.
+export function moveRecurrence(recurrence: PatternedRecurrence, dueDate: string): PatternedRecurrence {
+  const { month, day, weekday } = dateParts(dueDate);
+  const pattern = { ...recurrence.pattern };
+  switch (repeatKey(recurrence)) {
+  case "weekly": pattern.daysOfWeek = [weekday]; break;
+  case "monthly": pattern.dayOfMonth = day; break;
+  case "yearly": pattern.dayOfMonth = day; pattern.month = month; break;
+  }
+  return { pattern, range: { ...recurrence.range, startDate: dueDate } };
 }

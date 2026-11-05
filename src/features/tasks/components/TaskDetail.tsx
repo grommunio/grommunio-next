@@ -9,11 +9,12 @@ import { LocalizationProvider } from "@mui/x-date-pickers/LocalizationProvider";
 import { AdapterDayjs } from "@mui/x-date-pickers/AdapterDayjs";
 import { KeyboardEvent, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import type { ChecklistItem, TodoTask } from "microsoft-graph";
+import type { ChecklistItem, PatternedRecurrence, TodoTask } from "microsoft-graph";
 import { useTypeDispatch, useTypeSelector } from "../../../store";
 import { addChecklistItem, deleteChecklistItem, deleteTask, updateChecklistItem, updateTask } from "../tasksSlice";
-import { dayjs, graphDateToDate } from "../../calendar/dates";
-import { buildRecurrence, dueDateValue, formatDateOnly, repeatKey, RepeatKey, taskCompletedDate, taskDueDate } from "../taskDates";
+import { dayjs, Dayjs, graphDateToDate } from "../../calendar/dates";
+import RecurrenceEditor, { describeRecurrence } from "../../calendar/components/RecurrenceEditor";
+import { buildRecurrence, dueDateValue, formatDateOnly, isSavableDate, moveRecurrence, repeatKey, RepeatPreset, taskCompletedDate, taskDueDate } from "../taskDates";
 import { taskNotesText } from "../taskNotes";
 import { presetColor } from "../../mail/categories";
 import ConfirmDialog from "../../../components/common/ConfirmDialog";
@@ -32,7 +33,7 @@ type TaskDetailProps = {
 // t("Weekly")
 // t("Monthly")
 // t("Yearly")
-const REPEAT_OPTIONS: Array<{ key: RepeatKey; label: string }> = [
+const REPEAT_OPTIONS: Array<{ key: RepeatPreset; label: string }> = [
   { key: "none", label: "Never" },
   { key: "daily", label: "Daily" },
   { key: "weekdays", label: "Weekdays" },
@@ -40,6 +41,30 @@ const REPEAT_OPTIONS: Array<{ key: RepeatKey; label: string }> = [
   { key: "monthly", label: "Monthly" },
   { key: "yearly", label: "Yearly" },
 ];
+
+// The pickers report every keystroke and view step. Edits stay in a draft until
+// they are accepted, the field is left or Enter is pressed.
+function usePickerDraft(value: Dayjs | null, save: (value: Dayjs | null) => void) {
+  const stamp = value ? value.valueOf() : null;
+  const [draft, setDraft] = useState(value);
+  const saved = useRef(stamp);
+  useEffect(() => { saved.current = stamp; setDraft(value); }, [stamp]);
+  const commit = (next: Dayjs | null) => {
+    if (!isSavableDate(next)) { setDraft(value); return; }
+    const nextStamp = next ? next.valueOf() : null;
+    if (nextStamp === saved.current) return;
+    saved.current = nextStamp;
+    save(next);
+  };
+  return {
+    value: draft,
+    onChange: setDraft,
+    onAccept: commit,
+    onClear: () => commit(null),
+    onBlur: () => commit(draft),
+    onKeyDown: (e: KeyboardEvent) => { if (e.key === "Enter") commit(draft); },
+  };
+}
 
 const TaskDetail = ({ listId, task, onClose, onDeleted }: TaskDetailProps) => {
   const { t, i18n } = useTranslation();
@@ -56,20 +81,25 @@ const TaskDetail = ({ listId, task, onClose, onDeleted }: TaskDetailProps) => {
   const [repeatAnchor, setRepeatAnchor] = useState<HTMLElement | null>(null);
   const [catAnchor, setCatAnchor] = useState<HTMLElement | null>(null);
   const [confirmDelete, setConfirmDelete] = useState(false);
+  const [customRepeat, setCustomRepeat] = useState(false);
+  const focused = useRef<"title" | "notes" | null>(null);
 
   useEffect(() => {
     setTitle(task.title || "");
     setNotes(savedNotes);
-  }, [task.id, task.title, savedNotes]);
+  }, [task.id]);
+  // A late response to an earlier edit must not replace what is being typed
+  useEffect(() => { if (focused.current !== "title") setTitle(task.title || ""); }, [task.title]);
+  useEffect(() => { if (focused.current !== "notes") setNotes(savedNotes); }, [savedNotes]);
 
   const patch = (props: Partial<TodoTask>) => dispatch(updateTask({ listId, task: { id: task.id, ...props } }));
   const completed = task.status === "completed";
   const steps = task.checklistItems || [];
   const doneSteps = steps.filter(s => s.isChecked).length;
 
-  const commitTitle = () => { if (title.trim() && title.trim() !== task.title) patch({ title: title.trim() }); else setTitle(task.title || ""); };
+  const commitTitle = () => { focused.current = null; if (title.trim() && title.trim() !== task.title) patch({ title: title.trim() }); else setTitle(task.title || ""); };
   // HTML bodies are edited as their text; only an actual edit replaces them
-  const commitNotes = () => { if (notes !== savedNotes) patch({ body: { contentType: "text", content: notes } }); };
+  const commitNotes = () => { focused.current = null; if (notes !== savedNotes) patch({ body: { contentType: "text", content: notes } }); };
 
   const addStep = () => {
     if (!newStep.trim()) return;
@@ -102,15 +132,20 @@ const TaskDetail = ({ listId, task, onClose, onDeleted }: TaskDetailProps) => {
   const currentRepeat = repeatKey(task.recurrence);
 
   const setDue = (date: string | null) => {
-    // Keep a repeat anchored on the due date; a repeat needs a due date
-    const recurrence = currentRepeat !== "none" ? { recurrence: date ? buildRecurrence(currentRepeat, date) : null } : {};
+    // The series moves with the due date; a repeat needs a due date
+    const recurrence = task.recurrence ? { recurrence: date ? moveRecurrence(task.recurrence, date) : null } : {};
     patch({ dueDateTime: dueDateValue(date), ...recurrence });
   };
 
-  const setRepeat = (key: RepeatKey) => {
-    const date = dueDate || dayjs().format("YYYY-MM-DD");
-    patch({ recurrence: buildRecurrence(key, date), ...(key !== "none" && !dueDate ? { dueDateTime: dueDateValue(date) } : {}) });
-  };
+  const repeatStart = dueDate || dayjs().format("YYYY-MM-DD");
+  const setRecurrence = (recurrence: PatternedRecurrence | null) => patch({ recurrence, ...(recurrence && !dueDate ? { dueDateTime: dueDateValue(repeatStart) } : {}) });
+  const setRepeat = (key: RepeatPreset) => setRecurrence(buildRecurrence(key, repeatStart));
+
+  const duePicker = usePickerDraft(due, value => setDue(value ? value.format("YYYY-MM-DD") : null));
+  const reminderPicker = usePickerDraft(reminder, value => patch({
+    reminderDateTime: value ? { dateTime: value.utc().format("YYYY-MM-DDTHH:mm:ss"), timeZone: "UTC" } : null,
+    isReminderOn: Boolean(value),
+  }));
 
   // Enter commits by blurring, so the onBlur handler is the only commit path
   const onKey = (cancel?: () => void) => (e: KeyboardEvent<HTMLInputElement | HTMLTextAreaElement>) => {
@@ -132,6 +167,7 @@ const TaskDetail = ({ listId, task, onClose, onDeleted }: TaskDetailProps) => {
           multiline
           value={title}
           onChange={e => setTitle(e.target.value)}
+          onFocus={() => { focused.current = "title"; }}
           onBlur={commitTitle}
           onKeyDown={onKey(() => setTitle(task.title || ""))}
           sx={{ fontSize: 18, fontWeight: 600, mt: 0.5, textDecoration: completed ? "line-through" : "none", color: completed ? "text.secondary" : "text.primary" }}
@@ -171,23 +207,25 @@ const TaskDetail = ({ listId, task, onClose, onDeleted }: TaskDetailProps) => {
           <Box sx={{ display: "flex", alignItems: "center", gap: 1.5, minHeight: 44 }}>
             <CalendarTodayOutlined fontSize="small" color={due ? "primary" : "action"} />
             <DatePicker
-              value={due}
-              onChange={v => setDue(v && v.isValid() ? v.format("YYYY-MM-DD") : null)}
-              slotProps={{ textField: { size: "small", variant: "standard", placeholder: t("Add due date"), InputProps: { disableUnderline: true }, sx: { flex: 1 } }, field: { clearable: true } }}
+              value={duePicker.value}
+              onChange={duePicker.onChange}
+              onAccept={duePicker.onAccept}
+              slotProps={{ textField: { size: "small", variant: "standard", placeholder: t("Add due date"), InputProps: { disableUnderline: true }, sx: { flex: 1 }, onBlur: duePicker.onBlur, onKeyDown: duePicker.onKeyDown }, field: { clearable: true, onClear: duePicker.onClear } }}
             />
           </Box>
           <Box sx={{ display: "flex", alignItems: "center", gap: 1.5, minHeight: 44 }}>
             <NotificationsOutlined fontSize="small" color={reminder ? "primary" : "action"} />
             <DateTimePicker
-              value={reminder}
-              onChange={v => patch({ reminderDateTime: v && v.isValid() ? { dateTime: v.utc().format("YYYY-MM-DDTHH:mm:ss"), timeZone: "UTC" } : null, isReminderOn: Boolean(v) })}
-              slotProps={{ textField: { size: "small", variant: "standard", placeholder: t("Remind me"), InputProps: { disableUnderline: true }, sx: { flex: 1 } }, field: { clearable: true } }}
+              value={reminderPicker.value}
+              onChange={reminderPicker.onChange}
+              onAccept={reminderPicker.onAccept}
+              slotProps={{ textField: { size: "small", variant: "standard", placeholder: t("Remind me"), InputProps: { disableUnderline: true }, sx: { flex: 1 }, onBlur: reminderPicker.onBlur, onKeyDown: reminderPicker.onKeyDown }, field: { clearable: true, onClear: reminderPicker.onClear } }}
             />
           </Box>
           <Box sx={{ display: "flex", alignItems: "center", gap: 1.5, minHeight: 44 }}>
             <Repeat fontSize="small" color={task.recurrence ? "primary" : "action"} />
             <Button size="small" color={task.recurrence ? "primary" : "inherit"} onClick={e => setRepeatAnchor(e.currentTarget)} sx={{ justifyContent: "flex-start", flex: 1, textTransform: "none", fontWeight: 400 }}>
-              {task.recurrence ? t(REPEAT_OPTIONS.find(o => o.key === currentRepeat)?.label || "Repeats") : t("Repeat")}
+              {!task.recurrence ? t("Repeat") : currentRepeat === "custom" ? describeRecurrence(task.recurrence, t) : t(REPEAT_OPTIONS.find(o => o.key === currentRepeat)?.label || "Repeats")}
             </Button>
             <Menu anchorEl={repeatAnchor} open={Boolean(repeatAnchor)} onClose={() => setRepeatAnchor(null)}>
               {REPEAT_OPTIONS.map(o => (
@@ -195,7 +233,10 @@ const TaskDetail = ({ listId, task, onClose, onDeleted }: TaskDetailProps) => {
                   {t(o.label)}
                 </MenuItem>
               ))}
+              <Divider />
+              <MenuItem selected={currentRepeat === "custom"} onClick={() => { setRepeatAnchor(null); setCustomRepeat(true); }}>{t("Custom")}</MenuItem>
             </Menu>
+            <RecurrenceEditor open={customRepeat} start={dayjs(repeatStart)} value={task.recurrence} onChange={setRecurrence} onClose={() => setCustomRepeat(false)} />
           </Box>
           <Box sx={{ display: "flex", alignItems: "center", gap: 1.5, minHeight: 44, flexWrap: "wrap" }}>
             <LabelOutlined fontSize="small" color={task.categories?.length ? "primary" : "action"} />
@@ -224,6 +265,7 @@ const TaskDetail = ({ listId, task, onClose, onDeleted }: TaskDetailProps) => {
           placeholder={t("Add note")}
           value={notes}
           onChange={e => setNotes(e.target.value)}
+          onFocus={() => { focused.current = "notes"; }}
           onBlur={commitNotes}
           InputProps={{ disableUnderline: true }}
           inputProps={{ "aria-label": t("Notes") }}

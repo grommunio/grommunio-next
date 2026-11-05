@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { buildRecurrence, dueDateValue, formatDateOnly, graphCalendarDate, repeatKey } from "../taskDates";
+import dayjs from "dayjs";
+import { buildRecurrence, dueDateValue, formatDateOnly, graphCalendarDate, isSavableDate, moveRecurrence, repeatKey } from "../taskDates";
 
 describe("task dates", () => {
   it("reads midnight values as date-only in every zone", () => {
@@ -43,5 +44,42 @@ describe("buildRecurrence", () => {
   it("maps recurrences back to presets", () => {
     (["daily", "weekdays", "weekly", "monthly", "yearly"] as const).forEach(key => expect(repeatKey(buildRecurrence(key, "2024-05-04"))).toBe(key));
     expect(repeatKey(null)).toBe("none");
+  });
+
+  it("treats everything else as custom", () => {
+    expect(repeatKey({ pattern: { type: "weekly", interval: 2, daysOfWeek: ["monday"] } })).toBe("custom");
+    expect(repeatKey({ pattern: { type: "weekly", interval: 1, daysOfWeek: ["monday", "wednesday"] } })).toBe("custom");
+    expect(repeatKey({ pattern: { type: "weekly", interval: 1, daysOfWeek: ["sunday", "monday", "tuesday", "wednesday", "thursday"] } })).toBe("custom");
+    expect(repeatKey({ pattern: { type: "relativeMonthly", interval: 1, daysOfWeek: ["monday"], index: "first" } })).toBe("custom");
+    expect(repeatKey({ pattern: { type: "daily", interval: 1 }, range: { type: "numbered", numberOfOccurrences: 5 } })).toBe("custom");
+  });
+});
+
+describe("moveRecurrence", () => {
+  it("keeps custom patterns and their end when the due date moves", () => {
+    const custom = {
+      pattern: { type: "weekly" as const, interval: 2, daysOfWeek: ["monday" as const, "wednesday" as const], firstDayOfWeek: "monday" as const },
+      range: { type: "endDate" as const, startDate: "2024-05-01", endDate: "2024-12-31" },
+    };
+    expect(moveRecurrence(custom, "2024-05-04")).toEqual({ pattern: custom.pattern, range: { type: "endDate", startDate: "2024-05-04", endDate: "2024-12-31" } });
+    const relative = { pattern: { type: "relativeMonthly" as const, interval: 1, daysOfWeek: ["monday" as const], index: "first" as const }, range: { type: "noEnd" as const, startDate: "2024-05-06" } };
+    expect(moveRecurrence(relative, "2024-06-03").pattern).toEqual(relative.pattern);
+  });
+
+  it("re-anchors presets on the new date", () => {
+    // 2024-05-05 is a Sunday
+    expect(moveRecurrence(buildRecurrence("weekly", "2024-05-04")!, "2024-05-05")).toEqual(buildRecurrence("weekly", "2024-05-05"));
+    expect(moveRecurrence(buildRecurrence("monthly", "2024-05-04")!, "2024-06-17")).toEqual(buildRecurrence("monthly", "2024-06-17"));
+    expect(moveRecurrence(buildRecurrence("yearly", "2024-05-04")!, "2024-06-17")).toEqual(buildRecurrence("yearly", "2024-06-17"));
+    expect(moveRecurrence(buildRecurrence("weekdays", "2024-05-04")!, "2024-05-05")).toEqual(buildRecurrence("weekdays", "2024-05-05"));
+  });
+});
+
+describe("isSavableDate", () => {
+  it("accepts a cleared value and rejects half-typed dates", () => {
+    expect(isSavableDate(null)).toBe(true);
+    expect(isSavableDate(dayjs("2026-12-01"))).toBe(true);
+    expect(isSavableDate(dayjs("2026-12-01").year(2))).toBe(false);
+    expect(isSavableDate(dayjs("nope"))).toBe(false);
   });
 });
