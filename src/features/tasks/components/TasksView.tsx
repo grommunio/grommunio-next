@@ -2,9 +2,9 @@
 // SPDX-FileCopyrightText: 2024 grommunio GmbH
 
 import { Box, Button, Checkbox, Chip, Collapse, Divider, Drawer, IconButton, InputBase, ListItemIcon, ListItemText, Menu, MenuItem, Skeleton, Tooltip, Typography, useMediaQuery } from "@mui/material";
-import { Add, ErrorOutline, CalendarTodayOutlined, Check, CheckCircle, ChevronRight, DeleteOutline, DriveFileRenameOutline, ExpandMore, FlagOutlined, FormatListBulleted, HomeOutlined, MenuOpen, NotificationsOutlined, RadioButtonUnchecked, Repeat, Star, StarBorder, SwapVert, TaskAltOutlined, VisibilityOffOutlined, VisibilityOutlined } from "@mui/icons-material";
+import { Add, ErrorOutline, CalendarTodayOutlined, Check, CheckCircle, ChevronRight, DeleteOutline, DriveFileRenameOutline, ExpandMore, FlagOutlined, FormatListBulleted, HomeOutlined, MenuOpen, MoreHoriz, NotificationsOutlined, RadioButtonUnchecked, Repeat, Star, StarBorder, SwapVert, TaskAltOutlined, VisibilityOffOutlined, VisibilityOutlined } from "@mui/icons-material";
 import { useTheme } from "@mui/material/styles";
-import { KeyboardEvent, MouseEvent, useEffect, useMemo, useState } from "react";
+import { KeyboardEvent, MouseEvent, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useNavigate, useParams } from "react-router-dom";
 import type { TodoTask, TodoTaskList } from "microsoft-graph";
@@ -14,7 +14,7 @@ import useKeyboardShortcuts from "../../../hooks/useKeyboardShortcuts";
 import EmptyState from "../../../components/common/EmptyState";
 import ConfirmDialog from "../../../components/common/ConfirmDialog";
 import TaskDetail from "./TaskDetail";
-import { createTask, createTaskList, deleteTaskList, loadTaskLists, loadTasks, renameTaskList, setShowCompleted, setTaskSort, TaskSort, updateTask } from "../tasksSlice";
+import { createTask, createTaskList, deleteTaskList, loadCompletedTasks, loadTaskLists, loadTasks, renameTaskList, setShowCompleted, setTaskSort, TaskSort, updateTask } from "../tasksSlice";
 import { loadCategories } from "../../mail/mailSlice";
 import { dayjs } from "../../calendar/dates";
 import { taskDueDate } from "../taskDates";
@@ -38,6 +38,12 @@ const SMART_LISTS: Array<{ id: string; label: string; icon: typeof Star; match: 
   { id: "important", label: "Important", icon: StarBorder, match: task => task.importance === "high", defaults: () => ({ importance: "high" }) },
   { id: "planned", label: "Planned", icon: CalendarTodayOutlined, match: task => Boolean(task.dueDateTime?.dateTime), defaults: () => ({ dueDateTime: { dateTime: dayjs().format("YYYY-MM-DD") + "T00:00:00", timeZone: "UTC" } }) },
 ];
+
+// Reloads on list switch and on return to the window skip anything fresher
+const SWITCH_MAX_AGE = 30 * 1000;
+const FOCUS_MAX_AGE = 60 * 1000;
+
+const isUserList = (list: TodoTaskList) => !list.wellknownListName || list.wellknownListName === "none";
 
 function sortTasks(tasks: TodoTask[], sort: TaskSort): TodoTask[] {
   const copy = [...tasks];
@@ -79,13 +85,14 @@ const TasksView = () => {
   const navigate = useNavigate();
   const params = useParams<{ listId?: string; taskId?: string }>();
   const isMobile = useMediaQuery(theme.breakpoints.down("md"));
-  const { lists, listsLoaded, listsError, tasks, loading, loaded, errors, sort, showCompleted } = useTypeSelector(state => state.tasks);
+  const { lists, listsLoaded, listsError, tasks, loading, loaded, completedLoaded, completedLoading, completedNext, errors, sort, showCompleted } = useTypeSelector(state => state.tasks);
   const categories = useTypeSelector(state => state.mail.categories);
   const [search, setSearch] = useState("");
   const [newTitle, setNewTitle] = useState("");
   const [sortAnchor, setSortAnchor] = useState<HTMLElement | null>(null);
-  const [listMenu, setListMenu] = useState<{ anchor: { top: number; left: number }; list: TodoTaskList } | null>(null);
-  const [editingList, setEditingList] = useState<{ id?: string; value: string } | null>(null);
+  const [listMenu, setListMenu] = useState<{ anchor: { top: number; left: number }; list: TodoTaskList; header?: boolean } | null>(null);
+  // header: renamed in the title above the tasks instead of the list pane
+  const [editingList, setEditingList] = useState<{ id?: string; value: string; header?: boolean } | null>(null);
   const [confirmDeleteList, setConfirmDeleteList] = useState<TodoTaskList | null>(null);
   const [completedOpen, setCompletedOpen] = useState(true);
   const [listsVisible, setListsVisible] = useState(true);
@@ -111,11 +118,43 @@ const TasksView = () => {
   const realListId = (task?: TodoTask) => (smart ? (task?.id && ownerOf.get(task.id)) : listId) || undefined;
   const selectedTask = listTasks.find(t => t.id === taskId);
   const listLoading = smart ? lists.some(l => loading[l.id!]) && !lists.every(l => loaded[l.id!]) : Boolean(listId && loading[listId] && !loaded[listId]);
-  const listLoaded = smart ? lists.length > 0 && lists.every(l => loaded[l.id!] || errors[l.id!]) : Boolean(listId && loaded[listId]);
+  const listLoaded = smart ? listsLoaded && lists.every(l => loaded[l.id!] || errors[l.id!]) : Boolean(listId && loaded[listId]);
+  const listError = Boolean(listsError || (listId && !smart && errors[listId]));
+  // Smart lists only show what is still open
+  const wantCompleted = Boolean(listId) && !smart && showCompleted && completedOpen;
+  // A task from the URL is only gone once everything it could be in has arrived
+  const taskMissing = Boolean(taskId) && !selectedTask && listLoaded && (!wantCompleted || completedLoaded[listId!] !== undefined);
+  const taskPending = Boolean(taskId) && !selectedTask && !taskMissing && !listError;
+
+  const fetchedAt = useRef<Record<string, number>>({});
+  const listsFetchedAt = useRef(0);
+  const listsRef = useRef(lists);
+  listsRef.current = lists;
+  // Other clients change tasks too, so loaded lists are renewed in the background
+  const reload = (ids: string[], maxAge: number) => ids.forEach(id => {
+    if (Date.now() - (fetchedAt.current[id] || 0) < maxAge) return;
+    fetchedAt.current[id] = Date.now();
+    dispatch(loadTasks({ listId: id, force: true }));
+  });
 
   useEffect(() => {
+    listsFetchedAt.current = Date.now();
     dispatch(loadTaskLists());
     dispatch(loadCategories());
+    const onVisible = () => {
+      if (document.visibilityState !== "visible") return;
+      if (Date.now() - listsFetchedAt.current >= FOCUS_MAX_AGE) {
+        listsFetchedAt.current = Date.now();
+        dispatch(loadTaskLists());
+      }
+      reload(listsRef.current.map(l => l.id!), FOCUS_MAX_AGE);
+    };
+    document.addEventListener("visibilitychange", onVisible);
+    window.addEventListener("focus", onVisible);
+    return () => {
+      document.removeEventListener("visibilitychange", onVisible);
+      window.removeEventListener("focus", onVisible);
+    };
   }, []);
 
   useEffect(() => {
@@ -126,14 +165,21 @@ const TasksView = () => {
   }, [listsLoaded, listId, lists.length]);
 
   useEffect(() => {
-    if (smart) return;
-    if (listId) dispatch(loadTasks({ listId }));
+    if (listId && !smart) reload([listId], SWITCH_MAX_AGE);
   }, [listId, smart]);
 
-  // Load all lists once for the smart list counts
+  // The open tasks of all lists feed the counters and the smart lists
   useEffect(() => {
-    lists.forEach(l => l.id && dispatch(loadTasks({ listId: l.id })));
+    reload(lists.map(l => l.id!), SWITCH_MAX_AGE);
   }, [lists.length]);
+
+  useEffect(() => {
+    if (listId && wantCompleted) dispatch(loadCompletedTasks({ listId }));
+  }, [listId, wantCompleted]);
+
+  useEffect(() => {
+    if (taskMissing && listId) navigate(`/tasks/${encodeURIComponent(listId)}`, { replace: true });
+  }, [taskMissing, listId]);
 
   useEffect(() => { setListDrawer(false); }, [listId]);
 
@@ -177,6 +223,17 @@ const TasksView = () => {
   const onListKey = (e: KeyboardEvent<HTMLInputElement>) => {
     if (e.key === "Enter") commitList();
     if (e.key === "Escape") setEditingList(null);
+  };
+
+  const newList = () => {
+    setEditingList({ value: "" });
+    setListsVisible(true);
+    if (isMobile) setListDrawer(true);
+  };
+
+  const openListMenu = (target: HTMLElement, l: TodoTaskList, header?: boolean) => {
+    const rect = target.getBoundingClientRect();
+    setListMenu({ anchor: { top: rect.bottom, left: rect.left }, list: l, header });
   };
 
   useKeyboardShortcuts([
@@ -224,6 +281,7 @@ const TasksView = () => {
     );
   };
 
+  const moreCompleted = wantCompleted && Boolean(completedNext[listId!]);
   const goList = (id: string) => { navigate(`/tasks/${encodeURIComponent(id)}`); setListDrawer(false); };
   const listPane = (
     <Box sx={{ width: isMobile ? "100%" : 240, height: isMobile ? "100%" : undefined, flexShrink: 0, borderRight: isMobile ? 0 : 1, borderColor: "divider", bgcolor: "background.paper", py: 1, display: "flex", flexDirection: "column", overflowY: "auto" }} role="navigation" aria-label={t("Task lists")}>
@@ -243,20 +301,30 @@ const TasksView = () => {
         );
       })}
       <Divider sx={{ my: 0.5, mx: 2 }} />
+      {!listsLoaded && !listsError && Array.from({ length: 3 }).map((_, i) => <Skeleton key={i} variant="rounded" height={26} sx={{ mx: 2, my: 0.5 }} />)}
       {lists.map(l => {
         const active = l.id === listId;
-        const isEditing = editingList?.id === l.id;
+        const isEditing = editingList?.id === l.id && !editingList?.header;
         const count = (tasks[l.id!] || []).filter(x => x.status !== "completed").length;
         return (
           <Box key={l.id} role="link" tabIndex={isEditing ? -1 : 0} aria-current={active ? "page" : undefined}
             onClick={() => goList(l.id!)}
-            onKeyDown={e => { if (e.target === e.currentTarget && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); goList(l.id!); } }}
-            onContextMenu={e => { if (l.wellknownListName && l.wellknownListName !== "none") return; e.preventDefault(); setListMenu({ anchor: { top: e.clientY, left: e.clientX }, list: l }); }}
-            sx={{ display: "flex", alignItems: "center", gap: 1, height: 34, mx: 1, px: 1.5, borderRadius: 1.5, cursor: "pointer", color: active ? "primary.main" : "text.primary", bgcolor: active ? (theme.palette.mode === "dark" ? "rgba(255,255,255,0.1)" : "primary.main" + "1a") : "transparent", "&:hover": { bgcolor: active ? undefined : "action.hover" } }}>
+            onKeyDown={e => {
+              if (e.target !== e.currentTarget) return;
+              if (e.key === "Enter" || e.key === " ") { e.preventDefault(); goList(l.id!); }
+              if (e.key === "F2" && isUserList(l)) { e.preventDefault(); setEditingList({ id: l.id!, value: l.displayName || "" }); }
+            }}
+            onContextMenu={e => { if (!isUserList(l)) return; e.preventDefault(); setListMenu({ anchor: { top: e.clientY, left: e.clientX }, list: l }); }}
+            sx={{ display: "flex", alignItems: "center", gap: 1, height: 34, mx: 1, px: 1.5, borderRadius: 1.5, cursor: "pointer", color: active ? "primary.main" : "text.primary", bgcolor: active ? (theme.palette.mode === "dark" ? "rgba(255,255,255,0.1)" : "primary.main" + "1a") : "transparent", "&:hover": { bgcolor: active ? undefined : "action.hover" }, "&:hover .list-more, &:focus-within .list-more": { opacity: 1 } }}>
             <Box sx={{ color: active ? "primary.main" : "text.secondary", display: "flex" }}>{listIcon(l)}</Box>
             {isEditing ? <InputBase autoFocus value={editingList!.value} onChange={e => setEditingList({ id: l.id!, value: e.target.value })} onKeyDown={onListKey} onBlur={commitList} onClick={e => e.stopPropagation()} sx={{ flex: 1, fontSize: 14, px: 0.5, border: 1, borderColor: "primary.main", borderRadius: 1 }} /> :
               <Typography variant="body2" noWrap sx={{ flex: 1 }}>{listName(l)}</Typography>}
             {!isEditing && loaded[l.id!] && count > 0 && <Typography variant="caption" color="text.secondary">{count}</Typography>}
+            {!isEditing && isUserList(l) && (
+              <IconButton className="list-more" size="small" onClick={e => { e.stopPropagation(); openListMenu(e.currentTarget, l); }} aria-label={t("More actions")} aria-haspopup="menu" sx={{ p: 0.25, mr: -0.75, opacity: active ? 1 : 0, "@media (hover: none)": { opacity: 1 } }}>
+                <MoreHoriz fontSize="small" />
+              </IconButton>
+            )}
           </Box>
         );
       })}
@@ -268,18 +336,19 @@ const TasksView = () => {
       )}
       <Box sx={{ flex: 1 }} />
       <Divider />
-      <Button startIcon={<Add />} onClick={() => setEditingList({ value: "" })} sx={{ m: 1, justifyContent: "flex-start", color: "text.secondary" }}>{t("New list")}</Button>
+      <Button startIcon={<Add />} onClick={newList} sx={{ m: 1, justifyContent: "flex-start", color: "text.secondary" }}>{t("New list")}</Button>
     </Box>
   );
 
-  const showMain = !isMobile || !taskId;
-  const showDetail = Boolean(selectedTask) && (!isMobile || Boolean(taskId));
+  const showMain = !isMobile || !(selectedTask || taskPending);
+  const headerEditing = Boolean(list && editingList?.header && editingList.id === list.id);
+  const detailSx = { width: isMobile ? "100%" : 360, flexShrink: 0, borderLeft: isMobile ? 0 : 1, borderColor: "divider", bgcolor: "background.paper" };
 
   return (
     <Box sx={{ display: "flex", flexDirection: "column", height: "100%", overflow: "hidden" }}>
       <Box role="toolbar" aria-label={t("Task actions")} sx={{ display: "flex", alignItems: "center", gap: 0.5, px: 1, minHeight: 48, borderBottom: 1, borderColor: "divider", bgcolor: "background.paper" }}>
         <Tooltip title={t("Toggle lists")}><IconButton size="small" onClick={() => isMobile ? setListDrawer(true) : setListsVisible(!listsVisible)} aria-label={t("Toggle lists")}><MenuOpen /></IconButton></Tooltip>
-        <Button variant="contained" startIcon={<Add />} onClick={() => { setEditingList({ value: "" }); if (isMobile) setListDrawer(true); }} sx={{ mx: 1 }}>{t("New list")}</Button>
+        <Button variant="contained" startIcon={<Add />} onClick={newList} sx={{ mx: 1 }}>{t("New list")}</Button>
         <Box sx={{ flex: 1 }} />
         <Tooltip title={showCompleted ? t("Hide completed tasks") : t("Show completed tasks")}>
           <IconButton size="small" onClick={() => dispatch(setShowCompleted(!showCompleted))} aria-label={showCompleted ? t("Hide completed tasks") : t("Show completed tasks")}>{showCompleted ? <VisibilityOutlined /> : <VisibilityOffOutlined />}</IconButton>
@@ -294,13 +363,31 @@ const TasksView = () => {
         {isMobile && <Drawer open={listDrawer} onClose={() => setListDrawer(false)} PaperProps={{ sx: { width: 280 } }}>{listPane}</Drawer>}
         {showMain && (
           <Box sx={{ flex: 1, minWidth: 0, display: "flex", flexDirection: "column", bgcolor: "background.default" }}>
-            {(list || smart) && (
+            {(list || smart || (!listsLoaded && !listsError)) && (
               <Box sx={{ px: 2, pt: 2 }}>
-                <Typography variant="h5" sx={{ fontWeight: 600, mb: 1.5 }}>{list ? listName(list) : t(smart!.label)}</Typography>
+                <Box sx={{ display: "flex", alignItems: "center", gap: 0.5, minHeight: 36, mb: 1.5 }}>
+                  {headerEditing ? (
+                    <InputBase autoFocus value={editingList!.value} onChange={e => setEditingList({ id: list!.id!, value: e.target.value, header: true })} onKeyDown={onListKey} onBlur={commitList} inputProps={{ "aria-label": t("List name") }} sx={{ flex: 1, typography: "h5", fontWeight: 600, px: 0.5, border: 1, borderColor: "primary.main", borderRadius: 1 }} />
+                  ) : list && isUserList(list) ? (
+                    <Tooltip title={t("Rename")}>
+                      <Typography variant="h5" noWrap role="button" tabIndex={0}
+                        onClick={() => setEditingList({ id: list.id!, value: list.displayName || "", header: true })}
+                        onKeyDown={e => { if (e.key === "Enter" || e.key === " " || e.key === "F2") { e.preventDefault(); setEditingList({ id: list.id!, value: list.displayName || "", header: true }); } }}
+                        sx={{ fontWeight: 600, cursor: "text", minWidth: 0 }}>
+                        {listName(list)}
+                      </Typography>
+                    </Tooltip>
+                  ) : (
+                    <Typography variant="h5" noWrap sx={{ fontWeight: 600 }}>{list ? listName(list) : smart ? t(smart.label) : <Skeleton width={180} />}</Typography>
+                  )}
+                  {list && isUserList(list) && !headerEditing && (
+                    <IconButton size="small" onClick={e => openListMenu(e.currentTarget, list, true)} aria-label={t("More actions")} aria-haspopup="menu"><MoreHoriz /></IconButton>
+                  )}
+                </Box>
                 {list?.wellknownListName !== "flaggedEmails" && (
                   <Box sx={{ display: "flex", alignItems: "center", gap: 1, px: 1.5, py: 0.5, mb: 2, borderRadius: 1.5, bgcolor: "background.paper", border: 1, borderColor: "divider" }}>
                     <Add color="primary" />
-                    <InputBase id="new-task-input" fullWidth placeholder={t("Add a task")} value={newTitle} onChange={e => setNewTitle(e.target.value)} onKeyDown={e => { if (e.key === "Enter") handleAdd(); }} inputProps={{ "aria-label": t("Add a task") }} />
+                    <InputBase id="new-task-input" fullWidth disabled={!list && !smart} placeholder={t("Add a task")} value={newTitle} onChange={e => setNewTitle(e.target.value)} onKeyDown={e => { if (e.key === "Enter") handleAdd(); }} inputProps={{ "aria-label": t("Add a task") }} />
                     <Button size="small" onClick={handleAdd} disabled={!newTitle.trim()}>{t("Add")}</Button>
                   </Box>
                 )}
@@ -320,22 +407,31 @@ const TasksView = () => {
               {filtered.open.map(renderTask)}
               {showCompleted && filtered.done.length > 0 && (
                 <Box sx={{ mt: 2 }}>
-                  <Button size="small" color="inherit" onClick={() => setCompletedOpen(!completedOpen)} startIcon={completedOpen ? <ExpandMore /> : <ChevronRight />} sx={{ mb: 0.5 }}>{t("Completed")} ({filtered.done.length})</Button>
-                  <Collapse in={completedOpen}>{filtered.done.map(renderTask)}</Collapse>
+                  <Button size="small" color="inherit" onClick={() => setCompletedOpen(!completedOpen)} startIcon={completedOpen ? <ExpandMore /> : <ChevronRight />} sx={{ mb: 0.5 }}>{t("Completed")} ({filtered.done.length}{moreCompleted ? "+" : ""})</Button>
+                  <Collapse in={completedOpen}>
+                    {filtered.done.map(renderTask)}
+                    {moreCompleted && <Button size="small" disabled={Boolean(completedLoading[listId!])} onClick={() => dispatch(loadCompletedTasks({ listId: listId!, more: true }))}>{t("Load more")}</Button>}
+                  </Collapse>
                 </Box>
               )}
               {!listId && listsLoaded && lists.length === 0 && <EmptyState icon={<TaskAltOutlined />} title={t("No task lists")} />}
             </Box>
           </Box>
         )}
-        {showDetail && selectedTask && listId && realListId(selectedTask) && (
-          <Box sx={{ width: isMobile ? "100%" : 360, flexShrink: 0, borderLeft: isMobile ? 0 : 1, borderColor: "divider", bgcolor: "background.paper" }}>
+        {!selectedTask && taskPending && (
+          <Box sx={{ ...detailSx, p: 2 }} aria-busy="true">
+            <Skeleton variant="rounded" height={36} sx={{ mb: 2 }} />
+            {Array.from({ length: 4 }).map((_, i) => <Skeleton key={i} variant="rounded" height={28} sx={{ mb: 1 }} />)}
+          </Box>
+        )}
+        {selectedTask && listId && realListId(selectedTask) && (
+          <Box sx={detailSx}>
             <TaskDetail listId={realListId(selectedTask)!} task={selectedTask} onClose={() => navigate(`/tasks/${encodeURIComponent(listId)}`)} onDeleted={() => navigate(`/tasks/${encodeURIComponent(listId)}`)} />
           </Box>
         )}
       </Box>
       <Menu open={Boolean(listMenu)} onClose={() => setListMenu(null)} anchorReference="anchorPosition" anchorPosition={listMenu?.anchor} MenuListProps={{ dense: true }}>
-        <MenuItem onClick={() => { setEditingList({ id: listMenu!.list.id!, value: listMenu!.list.displayName || "" }); setListMenu(null); }}><ListItemIcon><DriveFileRenameOutline fontSize="small" /></ListItemIcon><ListItemText>{t("Rename")}</ListItemText></MenuItem>
+        <MenuItem onClick={() => { setEditingList({ id: listMenu!.list.id!, value: listMenu!.list.displayName || "", header: listMenu!.header || (!isMobile && !listsVisible) }); setListMenu(null); }}><ListItemIcon><DriveFileRenameOutline fontSize="small" /></ListItemIcon><ListItemText>{t("Rename")}</ListItemText></MenuItem>
         <MenuItem onClick={() => { setConfirmDeleteList(listMenu!.list); setListMenu(null); }}><ListItemIcon><DeleteOutline fontSize="small" /></ListItemIcon><ListItemText>{t("Delete list")}</ListItemText></MenuItem>
       </Menu>
       <ConfirmDialog

@@ -1,9 +1,9 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import * as api from "../../../api/tasks";
 import { taskNotesText } from "../taskNotes";
-import reducer, { addChecklistItem, createTask, deleteTask, loadTaskLists, loadTasks, setTaskSort, updateTask } from "../tasksSlice";
+import reducer, { addChecklistItem, createTask, deleteTask, loadCompletedTasks, loadTaskLists, loadTasks, setTaskSort, updateChecklistItem, updateTask } from "../tasksSlice";
 
-vi.mock("../../../api/tasks", () => ({ patchTask: vi.fn(), getUserTasks: vi.fn(async () => []) }));
+vi.mock("../../../api/tasks", () => ({ patchTask: vi.fn(), patchChecklistItem: vi.fn(), getUserTasks: vi.fn(async () => []), getCompletedTasks: vi.fn() }));
 const mocked = vi.mocked(api);
 
 describe("tasks reducer", () => {
@@ -43,6 +43,37 @@ describe("tasks reducer", () => {
     expect(state.errors.L).toBeUndefined();
     state = reducer(state, loadTaskLists.rejected(null, "req", undefined, "nope"));
     expect(state.listsError).toBe("nope");
+  });
+
+  it("keeps a failed background reload quiet", () => {
+    let state = reducer(initial, loadTasks.fulfilled({ listId: "L", tasks: [{ id: "t1" }] }, "req", { listId: "L" }));
+    state = reducer(state, loadTasks.rejected(null, "req", { listId: "L", force: true }, "offline"));
+    expect(state.errors.L).toBeUndefined();
+    expect(state.tasks.L).toHaveLength(1);
+  });
+
+  it("adds completed tasks page by page and keeps them across reloads of the open ones", () => {
+    let state = reducer(initial, loadTasks.fulfilled({ listId: "L", tasks: [{ id: "t1" }, { id: "t2" }] }, "req", { listId: "L" }));
+    expect(state.completedLoaded.L).toBeUndefined();
+    state = reducer(state, loadCompletedTasks.fulfilled({ listId: "L", tasks: [{ id: "c1", status: "completed" }], next: "next" }, "req", { listId: "L" }));
+    expect(state.completedLoaded.L).toBe(true);
+    expect(state.completedNext.L).toBe("next");
+    state = reducer(state, loadCompletedTasks.fulfilled({ listId: "L", tasks: [{ id: "c2", status: "completed" }] }, "req", { listId: "L", more: true }));
+    expect(state.completedNext.L).toBeUndefined();
+    expect(state.tasks.L.map(t => t.id)).toEqual(["t1", "t2", "c1", "c2"]);
+    // c1 was reopened and t2 completed elsewhere
+    state = reducer(state, loadTasks.fulfilled({ listId: "L", tasks: [{ id: "t1" }, { id: "c1", status: "notStarted" }] }, "req", { listId: "L", force: true }));
+    expect(state.tasks.L.map(t => t.id)).toEqual(["t1", "c1", "c2"]);
+    state = reducer(state, loadTasks.fulfilled({ listId: "L", tasks: [{ id: "t1" }], completed: { tasks: [{ id: "t2", status: "completed" }] } }, "req", { listId: "L", force: true }));
+    expect(state.tasks.L.map(t => t.id)).toEqual(["t1", "t2"]);
+  });
+
+  it("remembers a failed first load of completed tasks", () => {
+    let state = reducer(initial, loadCompletedTasks.pending("req", { listId: "L" }));
+    expect(state.completedLoading.L).toBe(true);
+    state = reducer(state, loadCompletedTasks.rejected(null, "req", { listId: "L" }, "boom"));
+    expect(state.completedLoading.L).toBeUndefined();
+    expect(state.completedLoaded.L).toBe(false);
   });
 
   it("persists the sort preference", () => {
@@ -85,6 +116,43 @@ describe("updateTask", () => {
     await pending;
     expect(getState().tasks.tasks.L[0].importance).toBe("normal");
     expect(getState().tasks.tasks.L[0].checklistItems).toHaveLength(1);
+  });
+
+  it("does not let an older response overwrite newer edits", async () => {
+    const { dispatch, getState } = setup({ id: "t1", title: "a", importance: "normal", body: { contentType: "text", content: "" } });
+    const resolvers: Array<(t: any) => void> = [];
+    mocked.patchTask.mockImplementation(() => new Promise(r => { resolvers.push(r); }));
+    const first = updateTask({ listId: "L", task: { id: "t1", importance: "high" } })(dispatch as any, getState, undefined);
+    const second = updateTask({ listId: "L", task: { id: "t1", importance: "normal" } })(dispatch as any, getState, undefined);
+    const third = updateTask({ listId: "L", task: { id: "t1", title: "b" } })(dispatch as any, getState, undefined);
+    // Out of order, each response carries the whole task as of its request
+    resolvers[1]({ id: "t1", title: "a", importance: "normal", lastModifiedDateTime: "2" });
+    resolvers[0]({ id: "t1", title: "a", importance: "high", lastModifiedDateTime: "1" });
+    await Promise.all([first, second]);
+    expect(getState().tasks.tasks.L[0]).toMatchObject({ title: "b", importance: "normal" });
+    resolvers[2]({ id: "t1", title: "b", importance: "normal", lastModifiedDateTime: "3" });
+    await third;
+    expect(getState().tasks.tasks.L[0]).toMatchObject({ title: "b", importance: "normal", lastModifiedDateTime: "3" });
+  });
+
+  it("leaves a field alone when an older update of it fails", async () => {
+    const { dispatch, getState } = setup({ id: "t1", importance: "normal" });
+    let reject: (e: Error) => void = () => {};
+    mocked.patchTask.mockReturnValueOnce(new Promise((_r, rej) => { reject = rej; })).mockResolvedValueOnce({ id: "t1", importance: "low" });
+    const first = updateTask({ listId: "L", task: { id: "t1", importance: "high" } })(dispatch as any, getState, undefined);
+    await updateTask({ listId: "L", task: { id: "t1", importance: "low" } })(dispatch as any, getState, undefined);
+    reject(new Error("boom"));
+    await first;
+    expect(getState().tasks.tasks.L[0].importance).toBe("low");
+  });
+
+  it("rolls a step back when its update fails", async () => {
+    const { dispatch, getState } = setup({ id: "t1", checklistItems: [{ id: "s1", displayName: "step", isChecked: false }] });
+    mocked.patchChecklistItem.mockRejectedValue(new Error("boom"));
+    const pending = updateChecklistItem({ listId: "L", taskId: "t1", item: { id: "s1", isChecked: true } })(dispatch as any, getState, undefined);
+    expect(getState().tasks.tasks.L[0].checklistItems[0].isChecked).toBe(true);
+    await pending;
+    expect(getState().tasks.tasks.L[0].checklistItems[0]).toEqual({ id: "s1", displayName: "step", isChecked: false });
   });
 
   it("reloads the list after completing a recurring task", async () => {

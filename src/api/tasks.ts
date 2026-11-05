@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: 2020-2024 grommunio GmbH
 
 import { ChecklistItem, TodoTask, TodoTaskList } from "microsoft-graph";
-import { del, getAll, patch, post } from "./graph";
+import { del, getAll, getNextPage, getPage, Page, patch, post } from "./graph";
 
 const tasksBase = (listId: string) => `/me/todo/lists/${listId}/tasks`;
 
@@ -10,8 +10,14 @@ export async function getUserTaskLists(): Promise<TodoTaskList[]> {
   return getAll<TodoTaskList>('/me/todo/lists', { top: 100 });
 }
 
+// Open tasks only; years of completed ones are paged in on demand
 export async function getUserTasks(tasklistID: string): Promise<TodoTask[]> {
-  return getAll<TodoTask>(tasksBase(tasklistID), { expand: "checklistItems", top: 200, orderby: "createdDateTime desc" });
+  return getAll<TodoTask>(tasksBase(tasklistID), { expand: "checklistItems", top: 200, filter: "status ne 'completed'" });
+}
+
+export async function getCompletedTasks(tasklistID: string, nextLink?: string): Promise<Page<TodoTask>> {
+  if (nextLink) return getNextPage<TodoTask>(nextLink);
+  return getPage<TodoTask>(tasksBase(tasklistID), { expand: "checklistItems", top: 100, filter: "status eq 'completed'" });
 }
 
 export async function postTaskList(taskList: TodoTaskList): Promise<TodoTaskList> {
