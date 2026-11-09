@@ -2,12 +2,12 @@
 // SPDX-FileCopyrightText: 2024 grommunio GmbH
 
 import {
-  Box, Button, Checkbox, Chip, CircularProgress, Dialog, DialogActions, DialogContent, FormControlLabel, IconButton, InputBase,
-  Link, ListItemIcon, ListItemText, Menu, MenuItem, Switch, TextField, Tooltip, Typography,
+  Autocomplete, Box, Button, Checkbox, Chip, CircularProgress, Dialog, DialogActions, DialogContent, FormControlLabel, IconButton, InputBase,
+  Link, ListItemIcon, ListItemText, Menu, MenuItem, Switch, TextField, Tooltip, Typography, useMediaQuery,
 } from "@mui/material";
 import {
-  AccessTime, AttachFile, Check, Close, EventAvailable, EventBusy, HelpOutline, KeyboardArrowDown, LabelOutlined, LocationOnOutlined,
-  LockOutlined, NotificationsOutlined, PendingOutlined, PeopleAltOutlined, Repeat, Subject, Videocam,
+  AccessTime, AttachFile, Check, Close, EventAvailable, EventBusy, Forward, HelpOutline, KeyboardArrowDown, LabelOutlined, LocationOnOutlined,
+  LockOutlined, NotificationsOutlined, PendingOutlined, PeopleAltOutlined, Public, Repeat, Subject, Videocam,
 } from "@mui/icons-material";
 import { DatePicker } from "@mui/x-date-pickers/DatePicker";
 import { TimePicker } from "@mui/x-date-pickers/TimePicker";
@@ -19,28 +19,35 @@ import { ChangeEvent, useEffect, useId, useMemo, useRef, useState } from "react"
 import { useTranslation } from "react-i18next";
 import type { Attachment, Attendee, Event, FileAttachment, PatternedRecurrence, Recipient, Sensitivity } from "microsoft-graph";
 import { useTypeDispatch, useTypeSelector } from "../../../store";
-import { createEvent, deleteEvent, DeleteMode, loadEventDetails, refreshEvents, updateEvent } from "../calendarSlice";
+import { createEvent, deleteEvent, DeleteMode, loadEventDetails, refreshEvents, splitSeries, updateEvent } from "../calendarSlice";
 import {
-  ALL_DAY_REMINDER, alignRecurrence, attendeePatch, deleteModeFor, eventChanges, isWritableCalendar, onlineMeetingProviderOf, reminderLabel, reminderValues,
+  ALL_DAY_REMINDER, alignRecurrence, attendeePatch, deleteModeFor, eventChanges, followingRecurrence, isWritableCalendar, onlineMeetingProviderOf, reminderLabel, reminderValues,
   safeHttpUrl, shiftEnd, showAsOptions, toExclusiveAllDayEnd, toInclusiveAllDayEnd,
 } from "../eventUtils";
-import { dateToGraphDate, dayjs, Dayjs, graphEventRange, roundToStep } from "../dates";
+import { browserTimeZone, dateToGraphDate, dayjs, Dayjs, fromZoneWallTime, graphEventRange, ianaTimeZone, roundToStep, timeZoneOptions, toZoneWallTime, utcOffsetLabel } from "../dates";
 import RecipientField from "../../mail/components/RecipientField";
 import AttachmentList from "../../mail/components/AttachmentList";
 import RecurrenceEditor, { describeRecurrence } from "./RecurrenceEditor";
 import SchedulingAssistant from "./SchedulingAssistant";
+import RsvpBar from "./RsvpBar";
+import ForwardEventDialog from "./ForwardEventDialog";
 import { TINYMCE_SCRIPT_SRC } from "../../../constants";
 import { purify, tinymceLanguage } from "../../mail/utils-compose";
-import { deleteEventAttachment, eventAttachments, getEventAttachmentContent } from "../../../api/calendar";
+import { deleteEventAttachment, eventAttachments, getEventAttachmentContent, getEventInstanceIds } from "../../../api/calendar";
+import { pushAlertStack } from "../../../features/alerts/alertsSlice";
+import { fileToBase64 } from "../../../utils";
 import { presetColor } from "../../mail/categories";
 import ConfirmDialog from "../../../components/common/ConfirmDialog";
 import DeclineDeleteDialog from "./DeclineDeleteDialog";
 import type { CalendarEvent } from "../types";
 
+// following: the occurrence and everything after it become a series of their own
+export type EditScope = "occurrence" | "series" | "following";
+
 // All-day end is exclusive, like in Graph
 export type EventEditorTarget =
   | { mode: "create"; start: Date; end: Date; allDay?: boolean; calendarId?: string; attendees?: Recipient[] }
-  | { mode: "edit"; event: CalendarEvent; scope: "occurrence" | "series" };
+  | { mode: "edit"; event: CalendarEvent; scope: EditScope };
 
 type EventEditorProps = {
   target: EventEditorTarget;
@@ -60,8 +67,13 @@ const EventEditor = ({ target, onClose }: EventEditorProps) => {
   const { t, i18n } = useTranslation();
   const theme = useTheme();
   const dispatch = useTypeDispatch();
+  const small = useMediaQuery(theme.breakpoints.down("sm"));
+  const editing = target.mode === "edit";
+  const following = target.mode === "edit" && target.scope === "following" && Boolean(target.event.seriesMasterId);
+  // The event the form is filled from: the series master unless a single occurrence is edited
+  const loadId = target.mode === "edit" ? (target.scope !== "occurrence" && target.event.seriesMasterId ? target.event.seriesMasterId : target.event.id!) : undefined;
   const allCalendars = useTypeSelector(state => state.calendar.calendars);
-  const details = useTypeSelector(state => target.mode === "edit" ? state.calendar.details[target.scope === "series" && target.event.seriesMasterId ? target.event.seriesMasterId : target.event.id!] : undefined);
+  const details = useTypeSelector(state => loadId ? state.calendar.details[loadId] : undefined);
   const categories = useTypeSelector(state => state.mail.categories);
   const me = useTypeSelector(state => state.session.me);
   const prefs = useTypeSelector(state => state.calendar.prefs);
@@ -73,14 +85,17 @@ const EventEditor = ({ target, onClose }: EventEditorProps) => {
   const defaultCalendarId = (target.mode === "create" && target.calendarId && calendars.some(c => c.id === target.calendarId) ? target.calendarId : undefined) ||
     calendars.find(c => c.isDefaultCalendar)?.id || calendars[0]?.id || "";
 
-  const editing = target.mode === "edit";
-  const editId = editing ? (target.scope === "series" && target.event.seriesMasterId ? target.event.seriesMasterId : target.event.id!) : undefined;
+  // The rest of a series is saved as a new event
+  const editId = following ? undefined : loadId;
   const source: Event | undefined = editing ? (details || target.event) : undefined;
 
   const [subject, setSubject] = useState("");
   const [calendarId, setCalendarId] = useState("");
+  // Wall clock times of the event's time zone
   const [start, setStart] = useState<Dayjs>(dayjs());
   const [end, setEnd] = useState<Dayjs>(dayjs().add(30, "minute"));
+  const [timeZone, setTimeZone] = useState(browserTimeZone());
+  const [showZone, setShowZone] = useState(false);
   const [allDay, setAllDay] = useState(false);
   const [location, setLocation] = useState("");
   const [attendees, setAttendees] = useState<Recipient[]>([]);
@@ -97,6 +112,9 @@ const EventEditor = ({ target, onClose }: EventEditorProps) => {
   const [onlineMeeting, setOnlineMeeting] = useState(false);
   const [files, setFiles] = useState<File[]>([]);
   const [attachments, setAttachments] = useState<Attachment[]>([]);
+  // Ids of saved attachments that go away with the next save
+  const [removed, setRemoved] = useState<string[]>([]);
+  const [forwarding, setForwarding] = useState(false);
   const [busy, setBusy] = useState(false);
   const [showAssistant, setShowAssistant] = useState(false);
   const [catAnchor, setCatAnchor] = useState<HTMLElement | null>(null);
@@ -122,7 +140,7 @@ const EventEditor = ({ target, onClose }: EventEditorProps) => {
   const titleId = useId();
 
   // Single occurrences/exceptions cannot carry their own recurrence
-  const recurrenceEditable = target.mode === "create" || target.scope === "series" ||
+  const recurrenceEditable = target.mode === "create" || target.scope !== "occurrence" ||
     (target.event.type !== "occurrence" && target.event.type !== "exception");
 
   const savedId = editId || createdId;
@@ -154,46 +172,61 @@ const EventEditor = ({ target, onClose }: EventEditorProps) => {
       setInitialised(true);
       return;
     }
-    if (!editId) return;
+    if (!loadId) return;
     let cancelled = false;
     setLoadFailed(false);
-    dispatch(loadEventDetails(editId)).then(result => {
+    dispatch(loadEventDetails(loadId)).then(async result => {
       if (cancelled || initRef.current) return;
       // The list payload has no body, saving it would wipe the description
       if (!loadEventDetails.fulfilled.match(result)) {
         setLoadFailed(true);
         return;
       }
+      let before = 0;
+      const range = result.payload.recurrence?.range;
+      if (following && range?.type === "numbered" && range.startDate) {
+        // The occurrences that stay with the old series no longer count for the new one
+        const from = dayjs(range.startDate).subtract(1, "day").toISOString();
+        const to = dayjs(target.event.start_).subtract(1, "minute").toISOString();
+        before = await getEventInstanceIds(loadId, from, to).then(ids => ids.length).catch(() => 0);
+        if (cancelled || initRef.current) return;
+      }
       initRef.current = true;
-      applyEvent(result.payload);
+      applyEvent(result.payload, before);
     });
     return () => { cancelled = true; };
-  }, [target, editId, dispatch, prefs.defaultDuration, defaultCalendarId, loadAttempt]);
+  }, [target, loadId, dispatch, prefs.defaultDuration, defaultCalendarId, loadAttempt]);
 
   // Default calendar for new events, also when calendars arrive late
   useEffect(() => {
     if (target.mode === "create" && !calendarId && defaultCalendarId) setCalendarId(defaultCalendarId);
   }, [target.mode, calendarId, defaultCalendarId]);
 
-  const applyEvent = (ev: Event) => {
+  const applyEvent = (ev: Event, before = 0) => {
     if (target.mode !== "edit") return;
-    const range = graphEventRange(ev);
-    const s = dayjs(range.start);
-    const e = dayjs(range.end);
+    // The occurrence gives the dates of the new series, the old series everything else
+    const dated = following ? target.event : ev;
+    const range = graphEventRange(dated);
+    // All-day events are floating dates, their zone does not matter
+    const zone = (!dated.isAllDay && ianaTimeZone(ev.originalStartTimeZone)) || browserTimeZone();
+    const s = dated.isAllDay ? dayjs(range.start) : toZoneWallTime(range.start, zone);
+    const e = dated.isAllDay ? dayjs(range.end) : toZoneWallTime(range.end, zone);
+    const repeats = ev.recurrence && following ? followingRecurrence(ev.recurrence, s, before) : ev.recurrence || null;
     setSubject(ev.subject || "");
     setCalendarId(target.event.calendarId);
     setStart(s);
-    setEnd(ev.isAllDay ? toInclusiveAllDayEnd(s, e) : e);
-    setAllDay(Boolean(ev.isAllDay));
+    setEnd(dated.isAllDay ? toInclusiveAllDayEnd(s, e) : e);
+    setAllDay(Boolean(dated.isAllDay));
+    setTimeZone(zone);
     setLocation(ev.location?.displayName || "");
-    recurrenceAnchor.current = ev.recurrence ? { recurrence: ev.recurrence, start: s } : null;
+    recurrenceAnchor.current = repeats ? { recurrence: repeats, start: s } : null;
     setSavedAttendees((ev.attendees?.length || 0) > 0);
     const required = (ev.attendees || []).filter(a => a.type !== "optional").map(a => ({ emailAddress: a.emailAddress }));
     const opt = (ev.attendees || []).filter(a => a.type === "optional").map(a => ({ emailAddress: a.emailAddress }));
     setAttendees(required);
     setOptional(opt);
     setShowOptional(opt.length > 0);
-    setRecurrence(ev.recurrence || null);
+    setRecurrence(repeats);
     setReminder(ev.isReminderOn ? (ev.reminderMinutesBeforeStart ?? 15) : -1);
     setShowAs(ev.showAs || "busy");
     setSensitivity(ev.sensitivity || "normal");
@@ -269,8 +302,8 @@ const EventEditor = ({ target, onClose }: EventEditorProps) => {
     const e = allDay ? toExclusiveAllDayEnd(end) : end;
     return {
       subject,
-      start: dateToGraphDate(s, allDay),
-      end: dateToGraphDate(e, allDay),
+      start: dateToGraphDate(s, allDay, timeZone),
+      end: dateToGraphDate(e, allDay, timeZone),
       isAllDay: allDay,
       // null clears a value on PATCH, undefined would be dropped
       location: location ? { displayName: location } : (savedId ? null : undefined),
@@ -284,7 +317,7 @@ const EventEditor = ({ target, onClose }: EventEditorProps) => {
       responseRequested,
       hideAttendees,
       isOnlineMeeting: online || undefined,
-      onlineMeetingProvider: online && !wasOnline ? provider : undefined,
+      onlineMeetingProvider: online && (!wasOnline || (following && !savedId)) ? provider : undefined,
     };
   };
 
@@ -298,19 +331,24 @@ const EventEditor = ({ target, onClose }: EventEditorProps) => {
       // Attendees may only change their own properties
       if (!isOrganizer) changes = attendeePatch(changes);
       else if (body && editorRef.current.isDirty?.()) changes.body = body;
-      if (!Object.keys(changes).length && !files.length) {
+      if (!Object.keys(changes).length && !files.length && !removed.length) {
         onClose();
         return;
       }
     }
     setBusy(true);
-    const result = savedId ?
-      await dispatch(updateEvent({ event: { ...changes, id: savedId }, files })) :
-      await dispatch(createEvent({ event: { ...current, body }, calendarId: calendarId || undefined, files }));
+    if (savedId && removed.length && !(await removeAttachments(savedId))) {
+      setBusy(false);
+      return;
+    }
+    const created = { event: { ...current, body }, calendarId: calendarId || undefined, files };
+    const result = savedId ? await dispatch(updateEvent({ event: { ...changes, id: savedId }, files })) :
+      target.mode === "edit" && following ? await dispatch(splitSeries({ ...created, occurrenceId: target.event.id!, masterId: target.event.seriesMasterId! })) :
+        await dispatch(createEvent(created));
     setBusy(false);
-    if (!createEvent.fulfilled.match(result) && !updateEvent.fulfilled.match(result)) return;
-    // Occurrences of a series are only expanded by the server
-    const seriesChanged = savedId ? "recurrence" in changes || (target.mode === "edit" && target.scope === "series" && Object.keys(changes).length > 0) : Boolean(current.recurrence);
+    if (!createEvent.fulfilled.match(result) && !updateEvent.fulfilled.match(result) && !splitSeries.fulfilled.match(result)) return;
+    // Occurrences of a series are only expanded by the server; a split series reloads by itself
+    const seriesChanged = savedId ? "recurrence" in changes || (target.mode === "edit" && target.scope === "series" && Object.keys(changes).length > 0) : !following && Boolean(current.recurrence);
     if (isOrganizer && seriesChanged) dispatch(refreshEvents());
     const { event: saved, failed, attendeesPending } = result.payload;
     if (!failed.length && !attendeesPending) {
@@ -341,21 +379,53 @@ const EventEditor = ({ target, onClose }: EventEditorProps) => {
     e.target.value = "";
   };
 
-  const removeAttachment = async (attachment: Attachment) => {
-    if (!savedId) return;
-    await deleteEventAttachment(savedId, attachment.id!);
-    setAttachments(attachments.filter(a => a.id !== attachment.id));
+  // Saved files are only deleted with the save; the ones that fail come back into the list
+  const removeAttachments = async (id: string): Promise<boolean> => {
+    const failed: string[] = [];
+    for (const attachmentId of removed) {
+      try {
+        await deleteEventAttachment(id, attachmentId);
+      } catch {
+        failed.push(attachmentId);
+      }
+    }
+    setAttachments(attachments.filter(a => failed.includes(a.id!) || !removed.includes(a.id!)));
+    setRemoved([]);
+    if (!failed.length) return true;
+    const names = attachments.filter(a => failed.includes(a.id!)).map(a => a.name).join(", ");
+    dispatch(pushAlertStack({ message: "These attachments could not be removed: {{files}}", params: { files: names }, severity: "error" }));
+    return false;
+  };
+  // t("These attachments could not be removed: {{files}}")
+
+  const pendingAttachments: Attachment[] = useMemo(() => files.map((f, i) => ({ id: `pending-${i}`, name: f.name, size: f.size, contentType: f.type })), [files]);
+  const shownAttachments = [...attachments.filter(a => !removed.includes(a.id!)), ...pendingAttachments];
+
+  const removeAttachment = (attachment: Attachment) => {
+    if (attachment.id?.startsWith("pending-")) setFiles(files.filter((_f, i) => `pending-${i}` !== attachment.id));
+    else setRemoved([...removed, attachment.id!]);
   };
 
-  const fetchContent = async (attachment: Attachment) => {
+  const fetchContent = async (attachment: Attachment): Promise<FileAttachment> => {
+    // Files that are not uploaded yet are read from disk
+    const pending = pendingAttachments.findIndex(a => a.id === attachment.id);
+    if (pending !== -1) return { ...attachment, contentBytes: (await fileToBase64(files[pending])).split("base64,")[1] };
     return (attachment as FileAttachment).contentBytes ? attachment as FileAttachment : getEventAttachmentContent(savedId!, attachment.id!);
   };
 
-  const pendingAttachments: Attachment[] = useMemo(() => files.map((f, i) => ({ id: `pending-${i}`, name: f.name, size: f.size, contentType: f.type })), [files]);
+  // What the wall clock times of the form are as moments
+  const startMoment = allDay ? start : fromZoneWallTime(start, timeZone);
+  const endMoment = allDay ? toExclusiveAllDayEnd(end) : fromZoneWallTime(end, timeZone);
+  // Another name for the zone of the browser is not worth showing
+  const foreignZone = timeZone !== browserTimeZone() && utcOffsetLabel(timeZone, startMoment) !== utcOffsetLabel(browserTimeZone(), startMoment);
+  const zoneShown = !allDay && (showZone || foreignZone);
+  const zones = useMemo(() => zoneShown ? timeZoneOptions(timeZone) : [timeZone], [zoneShown, timeZone]);
 
-  const title = editing ? (target.scope === "series" ? t("Edit series") : t("Edit event")) : t("New event");
+  const title = !editing ? t("New event") : following ? t("Edit this and all following events") : target.scope === "series" ? t("Edit series") : t("Edit event");
+  const canRespond = editing && !isOrganizer && initialised && !source?.isCancelled;
+  const canForward = Boolean(editId) && initialised && !source?.isCancelled;
 
-  const formSnapshot = JSON.stringify([subject, start.valueOf(), end.valueOf(), allDay, location, attendees, optional, recurrence, reminder,
+  const formSnapshot = JSON.stringify([subject, start.valueOf(), end.valueOf(), allDay, timeZone, removed.length, location, attendees, optional, recurrence, reminder,
     showAs, sensitivity, selectedCategories, responseRequested, hideAttendees, onlineMeeting]);
   const snapshot = `${formSnapshot}|${files.length}`;
   useEffect(() => {
@@ -372,19 +442,37 @@ const EventEditor = ({ target, onClose }: EventEditorProps) => {
   };
 
   return (
-    <Dialog open onClose={requestClose} aria-labelledby={titleId} maxWidth="md" fullWidth PaperProps={{ sx: { height: "min(860px, 95vh)" } }}>
-      <Box sx={{ display: "flex", alignItems: "center", gap: 1, px: 2, py: 1, borderBottom: 1, borderColor: "divider" }}>
-        <Typography id={titleId} component="h2" variant="subtitle1" sx={{ fontWeight: 600, mr: 1 }}>{title}</Typography>
+    <Dialog open onClose={requestClose} aria-labelledby={titleId} maxWidth="md" fullWidth fullScreen={small} PaperProps={{ sx: small ? undefined : { height: "min(860px, 95vh)" } }}>
+      <Box sx={{ display: "flex", alignItems: "center", flexWrap: "wrap", gap: { xs: 0.5, sm: 1 }, px: { xs: 1, sm: 2 }, py: 1, borderBottom: 1, borderColor: "divider" }}>
+        <Typography id={titleId} component="h2" variant="subtitle1" noWrap sx={{ fontWeight: 600, mr: 1, minWidth: 0, flexBasis: { xs: "100%", sm: "auto" } }}>{title}</Typography>
         <Button variant="contained" startIcon={busy ? <CircularProgress size={16} color="inherit" /> : <Check />} onClick={handleSave} disabled={busy || !initialised || (isOrganizer && (!subject.trim() || endInvalid || incomplete.start || incomplete.end))}>
           {isOrganizer && hasAttendees ? t("Send") : t("Save")}
         </Button>
-        {savedId && (
+        {savedId && !small && (
           <Button color="error" startIcon={<EventBusy />} onClick={() => setConfirmDelete(true)} disabled={busy}>
             {cancelsMeeting ? t("Cancel meeting") : t("Delete")}
           </Button>
         )}
+        {savedId && small && (
+          <Tooltip title={cancelsMeeting ? t("Cancel meeting") : t("Delete")}>
+            <span>
+              <IconButton color="error" onClick={() => setConfirmDelete(true)} disabled={busy} aria-label={cancelsMeeting ? t("Cancel meeting") : t("Delete")}><EventBusy /></IconButton>
+            </span>
+          </Tooltip>
+        )}
         <Box sx={{ flex: 1 }} />
-        <Button size="small" color="inherit" startIcon={<LabelOutlined />} endIcon={<KeyboardArrowDown />} onClick={e => setCatAnchor(e.currentTarget)}>{t("Categorize")}</Button>
+        {canForward && (
+          <Tooltip title={t("Forward")}>
+            <IconButton onClick={() => setForwarding(true)} aria-label={t("Forward")}><Forward /></IconButton>
+          </Tooltip>
+        )}
+        {small ? (
+          <Tooltip title={t("Categorize")}>
+            <IconButton onClick={e => setCatAnchor(e.currentTarget)} aria-label={t("Categorize")} aria-haspopup="menu"><LabelOutlined /></IconButton>
+          </Tooltip>
+        ) : (
+          <Button size="small" color="inherit" startIcon={<LabelOutlined />} endIcon={<KeyboardArrowDown />} onClick={e => setCatAnchor(e.currentTarget)}>{t("Categorize")}</Button>
+        )}
         <Menu anchorEl={catAnchor} open={Boolean(catAnchor)} onClose={() => setCatAnchor(null)}>
           {categories.length === 0 && <MenuItem disabled>{t("No categories yet")}</MenuItem>}
           {categories.map(c => (
@@ -402,6 +490,11 @@ const EventEditor = ({ target, onClose }: EventEditorProps) => {
         </Tooltip>
         <IconButton onClick={requestClose} aria-label={t("Close")}><Close /></IconButton>
       </Box>
+      {canRespond && source && (
+        <Box sx={{ borderBottom: 1, borderColor: "divider" }}>
+          <RsvpBar event={source} onDeclined={onClose} />
+        </Box>
+      )}
 
       <DialogContent sx={{ p: 0, display: "flex", flexDirection: "column" }}>
         {loadFailed ? (
@@ -411,15 +504,15 @@ const EventEditor = ({ target, onClose }: EventEditorProps) => {
           </Box>
         ) : !initialised ? <Box sx={{ p: 4, textAlign: "center" }}><CircularProgress /></Box> : (
           <Box sx={{ display: "flex", flexDirection: "column", flex: 1 }}>
-            <Box sx={{ px: 3, pt: 2 }}>
-              <Box sx={{ display: "flex", alignItems: "center", gap: 2 }}>
+            <Box sx={{ px: { xs: 2, sm: 3 }, pt: 2 }}>
+              <Box sx={{ display: "flex", alignItems: "center", flexWrap: "wrap", gap: 1 }}>
                 <TextField
                   select
                   size="small"
                   value={calendarId}
                   onChange={e => setCalendarId(e.target.value)}
-                  disabled={Boolean(savedId)}
-                  sx={{ minWidth: 180 }}
+                  disabled={editing || Boolean(savedId)}
+                  sx={{ minWidth: 180, mr: 1 }}
                   inputProps={{ "aria-label": t("Calendar") }}
                 >
                   {calendars.map(c => <MenuItem key={c.id} value={c.id!}>{c.name}</MenuItem>)}
@@ -440,18 +533,27 @@ const EventEditor = ({ target, onClose }: EventEditorProps) => {
               />
             </Box>
 
-            <Box sx={{ px: 3, display: "flex", flexDirection: "column", gap: 1.5 }}>
+            <Box sx={{ px: { xs: 2, sm: 3 }, display: "flex", flexDirection: "column", gap: 1.5 }}>
               <Box sx={{ display: "flex", alignItems: "flex-start", gap: 2 }}>
                 <PeopleAltOutlined sx={{ color: "text.secondary", mt: 1 }} />
                 <Box sx={{ flex: 1 }}>
-                  <Box sx={{ borderBottom: 1, borderColor: "divider" }}>
-                    <RecipientField label={t("Invite")} value={attendees} onChange={setAttendees} endAdornment={
-                      !showOptional ? <Button size="small" onClick={() => setShowOptional(true)} sx={{ whiteSpace: "nowrap" }}>{t("Optional")}</Button> : undefined
-                    } />
-                  </Box>
-                  {showOptional && (
-                    <Box sx={{ borderBottom: 1, borderColor: "divider" }}>
-                      <RecipientField label={t("Optional")} value={optional} onChange={setOptional} />
+                  {isOrganizer ? (
+                    <>
+                      <Box sx={{ borderBottom: 1, borderColor: "divider" }}>
+                        <RecipientField label={t("Invite")} value={attendees} onChange={setAttendees} endAdornment={
+                          !showOptional ? <Button size="small" onClick={() => setShowOptional(true)} sx={{ whiteSpace: "nowrap" }}>{t("Optional")}</Button> : undefined
+                        } />
+                      </Box>
+                      {showOptional && (
+                        <Box sx={{ borderBottom: 1, borderColor: "divider" }}>
+                          <RecipientField label={t("Optional")} value={optional} onChange={setOptional} />
+                        </Box>
+                      )}
+                    </>
+                  ) : (
+                    <Box sx={{ display: "flex", flexWrap: "wrap", gap: 0.5, py: 0.5 }}>
+                      {attendees.map((a, i) => <Chip key={`r${i}`} size="small" label={a.emailAddress?.name || a.emailAddress?.address} title={a.emailAddress?.address || ""} />)}
+                      {optional.map((a, i) => <Chip key={`o${i}`} size="small" variant="outlined" label={`${a.emailAddress?.name || a.emailAddress?.address} (${t("Optional")})`} title={a.emailAddress?.address || ""} />)}
                     </Box>
                   )}
                   {hasAttendees && (
@@ -459,7 +561,15 @@ const EventEditor = ({ target, onClose }: EventEditorProps) => {
                       {showAssistant ? t("Hide availability") : t("Show availability")}
                     </Button>
                   )}
-                  {showAssistant && hasAttendees && <SchedulingAssistant attendees={[...attendees, ...optional]} ownAddress={me.mail || undefined} start={start} end={allDay ? toExclusiveAllDayEnd(end) : end} />}
+                  {showAssistant && hasAttendees && (
+                    <SchedulingAssistant
+                      attendees={[...attendees, ...optional]}
+                      ownAddress={me.mail || me.userPrincipalName || undefined}
+                      start={startMoment}
+                      end={endMoment}
+                      onSelect={isOrganizer && !allDay ? value => handleStart(toZoneWallTime(value, timeZone)) : undefined}
+                    />
+                  )}
                 </Box>
               </Box>
 
@@ -471,7 +581,31 @@ const EventEditor = ({ target, onClose }: EventEditorProps) => {
                   <Typography color="text.secondary">–</Typography>
                   <DatePicker value={end} onChange={handleEnd} minDate={start} disabled={!isOrganizer} slotProps={{ textField: { size: "small", sx: { width: 160 }, ...(endInvalid ? { error: true } : {}) } }} />
                   {!allDay && <TimePicker value={end} onChange={handleEnd} disabled={!isOrganizer} minutesStep={5} slotProps={{ textField: { size: "small", sx: { width: 130 }, ...(endInvalid ? { error: true } : {}) } }} />}
-                  <FormControlLabel control={<Switch size="small" checked={allDay} onChange={e => handleAllDay(e.target.checked)} disabled={!isOrganizer} />} label={t("All day")} />
+                  <FormControlLabel control={<Switch size="small" checked={allDay} onChange={e => handleAllDay(e.target.checked)} disabled={!isOrganizer} />} label={t("All day")} sx={{ mr: 0 }} />
+                  {!allDay && !foreignZone && (
+                    <Tooltip title={t("Time zone")}>
+                      <IconButton size="small" color={showZone ? "primary" : "default"} onClick={() => setShowZone(!showZone)} aria-pressed={showZone} aria-label={t("Time zone")}><Public fontSize="small" /></IconButton>
+                    </Tooltip>
+                  )}
+                  {zoneShown && (
+                    <Box sx={{ flexBasis: "100%", pl: 5, display: "flex", alignItems: "center", flexWrap: "wrap", gap: 1.5 }}>
+                      <Autocomplete
+                        size="small"
+                        disableClearable
+                        options={zones}
+                        value={timeZone}
+                        onChange={(_e, value) => setTimeZone(value)}
+                        getOptionLabel={zone => zone.replace(/_/g, " ")}
+                        disabled={!isOrganizer}
+                        sx={{ width: 280, maxWidth: "100%" }}
+                        renderInput={params => <TextField {...params} inputProps={{ ...params.inputProps, "aria-label": t("Time zone") }} />}
+                      />
+                      <Typography variant="caption" color="text.secondary">
+                        {utcOffsetLabel(timeZone, startMoment)}
+                        {foreignZone && ` · ${t("{{time}} your time", { time: startMoment.format("ddd LT") })}`}
+                      </Typography>
+                    </Box>
+                  )}
                   {endInvalid && <Typography variant="caption" color="error" role="alert" sx={{ flexBasis: "100%", pl: 5 }}>{t("The end must be after the start")}</Typography>}
                 </Box>
               </LocalizationProvider>
@@ -483,6 +617,12 @@ const EventEditor = ({ target, onClose }: EventEditorProps) => {
                 </Button>
                 {editing && target.scope === "occurrence" && target.event.type === "occurrence" && (
                   <Typography variant="caption" color="text.secondary">{t("You are editing a single occurrence")}</Typography>
+                )}
+                {editing && following && (
+                  <Typography variant="caption" color="text.secondary">{t("Your changes apply to this and all following events")}</Typography>
+                )}
+                {editing && target.scope === "series" && Boolean(target.event.seriesMasterId) && (
+                  <Typography variant="caption" color="text.secondary">{t("You are editing the whole series, the dates are those of its first event")}</Typography>
                 )}
                 <NotificationsOutlined sx={{ color: "text.secondary", ml: 2 }} />
                 <TextField select size="small" value={reminder} onChange={e => { reminderTouched.current = true; setReminder(Number(e.target.value)); }} sx={{ width: 170 }} inputProps={{ "aria-label": t("Reminder") }}>
@@ -522,36 +662,37 @@ const EventEditor = ({ target, onClose }: EventEditorProps) => {
                 <Button size="small" onClick={() => fileInputRef.current?.click()} disabled={!isOrganizer}>{t("Attach file")}</Button>
                 <input ref={fileInputRef} type="file" hidden multiple onChange={handleFiles} />
                 <Box sx={{ flex: 1 }}>
-                  <AttachmentList dense attachments={[...attachments, ...pendingAttachments]} fetchContent={fetchContent}
-                    onRemove={isOrganizer ? (a => a.id?.startsWith("pending-") ? setFiles(files.filter((_f, i) => `pending-${i}` !== a.id)) : removeAttachment(a)) : undefined} />
+                  <AttachmentList dense attachments={shownAttachments} fetchContent={fetchContent} onRemove={isOrganizer && !busy ? removeAttachment : undefined} />
                 </Box>
               </Box>
             </Box>
 
-            <Box sx={{ display: "flex", gap: 2, px: 3, py: 2, flex: 1, minHeight: 240 }}>
-              <Subject sx={{ color: "text.secondary", mt: 1 }} />
-              <Box sx={{ flex: 1, display: "flex", flexDirection: "column", "& .tox-tinymce": { flex: 1, borderRadius: 1 } }}>
-                <Editor
-                  tinymceScriptSrc={TINYMCE_SCRIPT_SRC}
-                  onInit={(_e, editor) => { editorRef.current = editor; }}
-                  initialValue={source?.body?.content || ""}
-                  disabled={!isOrganizer}
-                  init={{
-                    language: tinymceLanguage(i18n.language),
-                    menubar: false, statusbar: false, branding: false, promotion: false,
-                    skin: theme.palette.mode === "dark" ? "oxide-dark" : "oxide",
-                    content_css: theme.palette.mode === "dark" ? "dark" : "default",
-                    plugins: "lists link autolink autoresize",
-                    toolbar: "bold italic underline | bullist numlist | link | removeformat",
-                    min_height: 200,
-                    autoresize_bottom_margin: 8,
-                    placeholder: t("Add a description"),
-                    content_style: 'body { font-family: "Segoe UI", Roboto, Helvetica, Arial, sans-serif; font-size: 14px; }',
-                  }}
-                />
+            <Box sx={{ display: "flex", flexDirection: { xs: "column", sm: "row" }, gap: 2, px: { xs: 2, sm: 3 }, py: 2, flex: 1, minHeight: 240 }}>
+              <Box sx={{ display: "flex", gap: 2, flex: 1, minWidth: 0, minHeight: 240 }}>
+                <Subject sx={{ color: "text.secondary", mt: 1 }} />
+                <Box sx={{ flex: 1, minWidth: 0, display: "flex", flexDirection: "column", "& .tox-tinymce": { flex: 1, borderRadius: 1 } }}>
+                  <Editor
+                    tinymceScriptSrc={TINYMCE_SCRIPT_SRC}
+                    onInit={(_e, editor) => { editorRef.current = editor; }}
+                    initialValue={source?.body?.content || ""}
+                    disabled={!isOrganizer}
+                    init={{
+                      language: tinymceLanguage(i18n.language),
+                      menubar: false, statusbar: false, branding: false, promotion: false,
+                      skin: theme.palette.mode === "dark" ? "oxide-dark" : "oxide",
+                      content_css: theme.palette.mode === "dark" ? "dark" : "default",
+                      plugins: "lists link autolink autoresize",
+                      toolbar: "bold italic underline | bullist numlist | link | removeformat",
+                      min_height: 200,
+                      autoresize_bottom_margin: 8,
+                      placeholder: t("Add a description"),
+                      content_style: 'body { font-family: "Segoe UI", Roboto, Helvetica, Arial, sans-serif; font-size: 14px; }',
+                    }}
+                  />
+                </Box>
               </Box>
               {editing && (source?.attendees?.length || 0) > 0 && (
-                <Box sx={{ width: 240, borderLeft: 1, borderColor: "divider", pl: 2 }}>
+                <Box sx={{ width: { xs: "auto", sm: 240 }, flexShrink: 0, borderLeft: { xs: 0, sm: 1 }, borderTop: { xs: 1, sm: 0 }, borderColor: "divider", pl: { xs: 0, sm: 2 }, pt: { xs: 1.5, sm: 0 } }}>
                   <Typography variant="subtitle2" gutterBottom>{t("Tracking")}</Typography>
                   <Typography variant="caption" color="text.secondary">{t("Organizer")}</Typography>
                   <Typography variant="body2" noWrap sx={{ mb: 1 }}>{source?.organizer?.emailAddress?.name || source?.organizer?.emailAddress?.address}</Typography>
@@ -569,6 +710,7 @@ const EventEditor = ({ target, onClose }: EventEditorProps) => {
         )}
       </DialogContent>
       <DialogActions sx={{ display: "none" }} />
+      {forwarding && editId && <ForwardEventDialog eventId={editId} onClose={() => setForwarding(false)} />}
       <RecurrenceEditor open={recurrenceOpen} start={start} value={recurrence} onChange={handleRecurrence} onClose={() => setRecurrenceOpen(false)} />
       <ConfirmDialog
         open={confirmDiscard}

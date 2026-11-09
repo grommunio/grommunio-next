@@ -1,20 +1,19 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // SPDX-FileCopyrightText: 2024 grommunio GmbH
 
-import { Box, Button, Dialog, DialogActions, DialogContent, DialogTitle, Divider, ListItemIcon, ListItemText, Menu, MenuItem, TextField } from "@mui/material";
+import { Box, Divider, ListItemIcon, ListItemText, Menu, MenuItem } from "@mui/material";
 import { Check, ChevronRight, ContentCopy, EventAvailable, Forward, LabelOutlined, LockOutlined, OpenInNew, Reply } from "@mui/icons-material";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useNavigate } from "react-router-dom";
-import type { Event, FreeBusyStatus, Recipient } from "microsoft-graph";
+import type { Event, FreeBusyStatus } from "microsoft-graph";
 import { useTypeDispatch, useTypeSelector } from "../../../store";
 import { createEvent, loadEventDetails, updateEvent } from "../calendarSlice";
 import { duplicatePayload, isWritableCalendar } from "../eventUtils";
 import { isSharedCalendarId } from "../prefs";
-import { forwardEvent } from "../../../api/calendar";
 import { FREEBUSY_TYPES } from "../../../constants";
 import { presetColor } from "../../mail/categories";
-import RecipientField from "../../mail/components/RecipientField";
+import ForwardEventDialog from "./ForwardEventDialog";
 import { pushAlertStack } from "../../../features/alerts/alertsSlice";
 import type { CalendarEvent } from "../types";
 
@@ -36,9 +35,6 @@ const EventActionsMenu = ({ event: snapshot, anchorEl, anchorPosition, onClose, 
   const categories = useTypeSelector(state => state.mail.categories);
   const [sub, setSub] = useState<{ anchor: HTMLElement; kind: "showAs" | "categories" } | null>(null);
   const [forwarding, setForwarding] = useState(false);
-  const [recipients, setRecipients] = useState<Recipient[]>([]);
-  const [comment, setComment] = useState("");
-  const [sending, setSending] = useState(false);
 
   const event: CalendarEvent = stored ? { ...snapshot, ...stored } : snapshot;
   const own = !isSharedCalendarId(event.calendarId);
@@ -69,19 +65,6 @@ const EventActionsMenu = ({ event: snapshot, anchorEl, anchorPosition, onClose, 
     dispatch(createEvent({ event: duplicatePayload(details.payload), calendarId: calendar && isWritableCalendar(calendar) ? calendar.id! : undefined }));
   };
   // t("The event could not be duplicated")
-
-  const forward = async () => {
-    setSending(true);
-    try {
-      await forwardEvent(event.id!, recipients.map(r => r.emailAddress?.address || "").filter(Boolean), comment.trim());
-      dispatch(pushAlertStack({ message: "Event forwarded", severity: "success" }));
-      onClose();
-    } catch (err) {
-      dispatch(pushAlertStack({ message: err instanceof Error ? err.message : String(err), severity: "error" }));
-      setSending(false);
-    }
-  };
-  // t("Event forwarded")
 
   return (
     <>
@@ -152,19 +135,7 @@ const EventActionsMenu = ({ event: snapshot, anchorEl, anchorPosition, onClose, 
         {sub?.kind === "categories" && selected.length > 0 && <Divider />}
         {sub?.kind === "categories" && selected.length > 0 && <MenuItem onClick={() => patch({ categories: [] })}><ListItemText inset>{t("Clear categories")}</ListItemText></MenuItem>}
       </Menu>
-      <Dialog open={forwarding} onClose={onClose} maxWidth="sm" fullWidth>
-        <DialogTitle>{t("Forward event")}</DialogTitle>
-        <DialogContent sx={{ display: "flex", flexDirection: "column", gap: 2 }}>
-          <Box sx={{ mt: 1 }}>
-            <RecipientField label={t("To")} value={recipients} onChange={setRecipients} autoFocus />
-          </Box>
-          <TextField multiline minRows={3} maxRows={8} label={t("Message")} value={comment} onChange={e => setComment(e.target.value)} />
-        </DialogContent>
-        <DialogActions>
-          <Button onClick={onClose} color="inherit">{t("Cancel")}</Button>
-          <Button onClick={forward} variant="contained" disabled={sending || recipients.length === 0}>{t("Send")}</Button>
-        </DialogActions>
-      </Dialog>
+      {forwarding && <ForwardEventDialog eventId={event.id!} onClose={onClose} />}
     </>
   );
 };

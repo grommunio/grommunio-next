@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: 2024 grommunio GmbH
 
 import { createAsyncThunk, createSelector, createSlice, PayloadAction } from "@reduxjs/toolkit";
-import type { Attachment, Calendar, Event } from "microsoft-graph";
+import type { Attachment, Calendar, Event, PatternedRecurrence } from "microsoft-graph";
 import type { RootState } from "../../store";
 import * as api from "../../api/calendar";
 import { ApiError } from "../../api/graph";
@@ -10,6 +10,7 @@ import { pushAlertStack } from "../../features/alerts/alertsSlice";
 import { CalendarEvent, CalendarGroupInfo, CalendarPrefs, CalendarState, CalendarViewName } from "./types";
 import { isSharedCalendarId, loadSharedCalendars, saveSharedCalendars, sharedCalendarId, SharedCalendarRef, loadCalendarPrefs, loadView, loadVisibleCalendars, saveCalendarPrefs, saveView, saveVisibleCalendars } from "./prefs";
 import { browserTimeZone, graphEventRange } from "./dates";
+import { occurrenceDate, truncateRecurrence } from "./eventUtils";
 import { EventReponseType } from "../../types/calendar";
 
 const errorMessage = (err: unknown) => err instanceof ApiError || err instanceof Error ? err.message : String(err);
@@ -207,20 +208,19 @@ export const ALREADY_OPEN = "This calendar is already open";
 
 export const addSharedCalendar = createAsyncThunk<SharedCalendarRef, { address: string; name?: string }, ThunkApi>(
   "calendar/addSharedCalendar",
-  async ({ address, name }, { dispatch, getState, rejectWithValue }) => {
+  async ({ address, name }, { getState, rejectWithValue }) => {
     const normalized = address.trim().toLowerCase();
     if (getState().calendar.shared.some(r => r.address === normalized)) return rejectWithValue(ALREADY_OPEN);
     try {
       await api.getSharedCalendar(normalized);
       return { address: normalized, name: name || normalized };
     } catch (err) {
-      dispatch(pushAlertStack({ message: "The calendar of {{name}} could not be opened. It may not be shared with you.", params: { name: name || normalized }, severity: "error" }));
+      // The dialog shows the failure next to the person
       return rejectWithValue(errorMessage(err));
     }
   },
 );
 // t("This calendar is already open")
-// t("The calendar of {{name}} could not be opened. It may not be shared with you.")
 
 // Search looks at a fixed window around today instead of the shown range
 export const loadSearchEvents = createAsyncThunk<Record<string, Event[]>, { start: string; end: string }, ThunkApi>(
@@ -376,12 +376,65 @@ export const deleteEvent = createAsyncThunk<string, { id: string; comment?: stri
   },
 );
 
-export const respondToEvent = createAsyncThunk<{ id: string; response: EventReponseType }, { id: string; response: EventReponseType; comment?: string; sendResponse?: boolean }, ThunkApi>(
-  "calendar/respondToEvent",
-  async ({ id, response, comment, sendResponse }, { dispatch, rejectWithValue }) => {
+// Where "this and all following events" cuts a series; rest is null when the cut takes all of it
+async function seriesCut(occurrenceId: string, masterId: string): Promise<{ master: Event; rest: PatternedRecurrence | null }> {
+  const [master, occurrence] = await Promise.all([api.getEvent(masterId, browserTimeZone()), api.getEvent(occurrenceId, browserTimeZone())]);
+  return { master, rest: master.recurrence ? truncateRecurrence(master.recurrence, occurrenceDate(occurrence, master)) : null };
+}
+
+type SeriesCutArg = { occurrenceId: string; masterId: string };
+
+// The series ends before the occurrence and the event starts a new one from there
+export const splitSeries = createAsyncThunk<SavedEvent, SeriesCutArg & { event: Event; calendarId?: string; files?: File[] }, ThunkApi>(
+  "calendar/splitSeries",
+  async ({ occurrenceId, masterId, event, calendarId, files }, { dispatch, rejectWithValue }) => {
+    let cut: Awaited<ReturnType<typeof seriesCut>>;
     try {
-      await api.respondToEvent(id, response, { comment, sendResponse });
-      dispatch(pushAlertStack({ message: sendResponse === false ? "Response saved" : "Response sent", severity: "success" }));
+      cut = await seriesCut(occurrenceId, masterId);
+      if (cut.rest) await api.patchEvent({ id: masterId, recurrence: cut.rest }, browserTimeZone());
+    } catch (err) {
+      dispatch(pushAlertStack({ message: errorMessage(err), severity: "error" }));
+      return rejectWithValue(errorMessage(err));
+    }
+    // From its first event on, the change is one to the whole series
+    const result = cut.rest ?
+      await dispatch(createEvent({ event, calendarId, files })) :
+      await dispatch(updateEvent({ event: { ...event, id: masterId }, files }));
+    if (createEvent.fulfilled.match(result) || updateEvent.fulfilled.match(result)) {
+      dispatch(refreshEvents());
+      return result.payload;
+    }
+    if (cut.rest) await api.patchEvent({ id: masterId, recurrence: cut.master.recurrence }, browserTimeZone()).catch(() => undefined);
+    return rejectWithValue(result.payload || "");
+  },
+);
+
+export const deleteFollowing = createAsyncThunk<string, SeriesCutArg, ThunkApi>(
+  "calendar/deleteFollowing",
+  async ({ occurrenceId, masterId }, { dispatch, rejectWithValue }) => {
+    try {
+      const { master, rest } = await seriesCut(occurrenceId, masterId);
+      if (rest) await api.patchEvent({ id: masterId, recurrence: rest }, browserTimeZone());
+      else if (master.attendees?.length) await api.cancelEvent(masterId);
+      else await api.deleteEvent(masterId);
+    } catch (err) {
+      dispatch(pushAlertStack({ message: errorMessage(err), severity: "error" }));
+      return rejectWithValue(errorMessage(err));
+    }
+    await dispatch(refreshEvents());
+    return masterId;
+  },
+);
+
+type RespondArg = { id: string; response: EventReponseType; comment?: string; sendResponse?: boolean; proposedNewTime?: api.RespondOptions["proposedNewTime"] };
+
+export const respondToEvent = createAsyncThunk<{ id: string; response: EventReponseType }, RespondArg, ThunkApi>(
+  "calendar/respondToEvent",
+  async ({ id, response, comment, sendResponse, proposedNewTime }, { dispatch, rejectWithValue }) => {
+    try {
+      await api.respondToEvent(id, response, { comment, sendResponse, proposedNewTime });
+      dispatch(pushAlertStack({ message: proposedNewTime ? "New time proposed" : sendResponse === false ? "Response saved" : "Response sent", severity: "success" }));
+      // t("New time proposed")
       // t("Response saved")
       // Declined meetings are removed from the calendar by the server
       if (response === EventReponseType.decline) dispatch(refreshEvents());
@@ -613,6 +666,9 @@ const calendarSlice = createSlice({
           state.events[calendarId] = state.events[calendarId].filter(e => e.id !== action.payload && e.seriesMasterId !== action.payload);
         });
         delete state.details[action.payload];
+      })
+      .addCase(deleteFollowing.fulfilled, state => {
+        state.changes++;
       })
       .addCase(respondToEvent.fulfilled, (state, action) => {
         state.changes++;

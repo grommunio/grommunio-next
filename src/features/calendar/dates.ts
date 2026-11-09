@@ -255,12 +255,47 @@ export function graphEventRange(event: Pick<Event, "start" | "end" | "isAllDay">
   return { start, end: end > start ? end : dayjs(start).add(1, "day").toDate() };
 }
 
-export function dateToGraphDate(date: Date | Dayjs, allDay = false): DateTimeTimeZone {
+// The date is read as wall clock time of the given zone
+export function dateToGraphDate(date: Date | Dayjs, allDay = false, timeZone = browserTimeZone()): DateTimeTimeZone {
   const d = dayjs(date);
   return {
     dateTime: allDay ? d.startOf("day").format("YYYY-MM-DDTHH:mm:ss") : d.format("YYYY-MM-DDTHH:mm:ss"),
-    timeZone: browserTimeZone(),
+    timeZone,
   };
+}
+
+const WALL_CLOCK = "YYYY-MM-DDTHH:mm:ss";
+
+// The wall clock a moment has in a zone, as a local date the pickers can show
+export function toZoneWallTime(date: Date | Dayjs, timeZone: string): Dayjs {
+  if (timeZone === browserTimeZone()) return dayjs(date);
+  return dayjs(dayjs(date).tz(timeZone).format(WALL_CLOCK));
+}
+
+// The moment at which a zone shows the wall clock of the given local date
+export function fromZoneWallTime(wall: Date | Dayjs, timeZone: string): Dayjs {
+  if (timeZone === browserTimeZone()) return dayjs(wall);
+  return dayjs(dayjs.tz(dayjs(wall).format(WALL_CLOCK), timeZone).toDate());
+}
+
+// Every zone the browser knows, always including the given ones
+export function timeZoneOptions(...include: Array<string | undefined>): string[] {
+  const supported = (Intl as unknown as { supportedValuesOf?: (key: string) => string[] }).supportedValuesOf;
+  let zones: string[] = [];
+  try {
+    zones = supported ? supported("timeZone") : [];
+  } catch {
+    zones = [];
+  }
+  const extra = ["UTC", browserTimeZone(), ...include].filter((z): z is string => Boolean(z) && !zones.includes(z as string));
+  return [...new Set([...zones, ...extra])].sort((a, b) => a.localeCompare(b));
+}
+
+// "UTC+02:00" at the given moment
+export function utcOffsetLabel(timeZone: string, date: Date | Dayjs = new Date()): string {
+  const minutes = timeZone === "UTC" ? 0 : dayjs(date).tz(timeZone).utcOffset();
+  const abs = Math.abs(minutes);
+  return `UTC${minutes < 0 ? "-" : "+"}${String(Math.floor(abs / 60)).padStart(2, "0")}:${String(abs % 60).padStart(2, "0")}`;
 }
 
 export function roundToStep(date: Dayjs, stepMinutes = 30): Dayjs {

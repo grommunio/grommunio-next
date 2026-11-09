@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { combineReducers, configureStore } from "@reduxjs/toolkit";
-import calendarReducer, { addSharedCalendar, ALREADY_OPEN, createEvent, deleteEvent, loadEvents, updateEvent } from "../calendarSlice";
+import calendarReducer, { addSharedCalendar, ALREADY_OPEN, createEvent, deleteEvent, deleteFollowing, loadEvents, respondToEvent, splitSeries, updateEvent } from "../calendarSlice";
 import alertsReducer from "../../alerts/alertsSlice";
 import * as calendarApi from "../../../api/calendar";
 import { EventReponseType } from "../../../types/calendar";
@@ -14,6 +14,7 @@ vi.mock("../../../api/calendar", () => ({
   respondToEvent: vi.fn(),
   getSharedCalendar: vi.fn(),
   getCalendarView: vi.fn(),
+  getEvent: vi.fn(),
 }));
 
 const api = vi.mocked(calendarApi);
@@ -137,6 +138,83 @@ describe("calendar thunks", () => {
     await store.dispatch(addSharedCalendar({ address: "bob@example.com" }) as any);
     const again = await store.dispatch(addSharedCalendar({ address: "Bob@example.com" }) as any);
     expect(again.payload).toBe(ALREADY_OPEN);
+  });
+
+  it("leaves the message of a shared calendar that cannot be opened to the dialog", async () => {
+    const store = makeStore();
+    api.getSharedCalendar.mockRejectedValue(new Error("Access denied"));
+    const result = await store.dispatch(addSharedCalendar({ address: "bob@example.com" }) as any);
+    expect(result.payload).toBe("Access denied");
+    expect(store.getState().alerts.stack).toEqual([]);
+  });
+
+  it("sends a proposed time with the response", async () => {
+    const store = makeStore();
+    api.respondToEvent.mockResolvedValue();
+    const proposedNewTime = { start: { dateTime: "2026-11-30T10:00:00", timeZone: "Europe/Berlin" }, end: { dateTime: "2026-11-30T11:00:00", timeZone: "Europe/Berlin" } };
+    await store.dispatch(respondToEvent({ id: "e1", response: EventReponseType.tentatively, proposedNewTime }) as any);
+    expect(api.respondToEvent).toHaveBeenCalledWith("e1", EventReponseType.tentatively, { comment: undefined, sendResponse: undefined, proposedNewTime });
+    expect(store.getState().alerts.stack.at(-1)).toMatchObject({ message: "New time proposed" });
+  });
+
+  describe("this and all following events", () => {
+    const recurrence = { pattern: { type: "daily" as const, interval: 1 }, range: { type: "noEnd" as const, startDate: "2026-11-02" } };
+    const cut = { occurrenceId: "o5", masterId: "m1" };
+    const series = (occurrenceDay: string, master = {}) => api.getEvent.mockImplementation(async id => id === "m1" ?
+      { id: "m1", recurrence, ...master } :
+      { id: "o5", start: { dateTime: `${occurrenceDay}T10:00:00`, timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone } });
+    const shortened = { id: "m1", recurrence: { pattern: recurrence.pattern, range: { type: "endDate", startDate: "2026-11-02", endDate: "2026-11-05" } } };
+
+    it("ends the old series and starts a new one with the changes", async () => {
+      const store = makeStore();
+      series("2026-11-06");
+      api.patchEvent.mockImplementation(async event => event);
+      api.postEvent.mockResolvedValue({ id: "n1", subject: "Changed" });
+      const result = await store.dispatch(splitSeries({ ...cut, event: { subject: "Changed" }, calendarId: "cal" }) as any);
+      expect(splitSeries.fulfilled.match(result)).toBe(true);
+      expect(api.patchEvent.mock.calls.map(c => c[0])).toEqual([shortened]);
+      expect(api.postEvent.mock.calls[0].slice(0, 2)).toEqual([{ subject: "Changed" }, "cal"]);
+      expect(result.payload.event.id).toBe("n1");
+    });
+
+    it("restores the old series when the new one cannot be created", async () => {
+      const store = makeStore();
+      series("2026-11-06");
+      api.patchEvent.mockImplementation(async event => event);
+      api.postEvent.mockRejectedValue(new Error("quota"));
+      const result = await store.dispatch(splitSeries({ ...cut, event: { subject: "Changed" } }) as any);
+      expect(splitSeries.rejected.match(result)).toBe(true);
+      expect(api.patchEvent.mock.calls.map(c => c[0])).toEqual([shortened, { id: "m1", recurrence }]);
+    });
+
+    it("changes the whole series from its first event on", async () => {
+      const store = makeStore();
+      series("2026-11-02");
+      api.patchEvent.mockImplementation(async event => event);
+      await store.dispatch(splitSeries({ ...cut, event: { subject: "Changed" } }) as any);
+      expect(api.postEvent).not.toHaveBeenCalled();
+      expect(api.patchEvent.mock.calls.map(c => c[0])).toEqual([{ id: "m1", subject: "Changed" }]);
+    });
+
+    it("deletes the rest of a series by ending it early", async () => {
+      const store = makeStore();
+      series("2026-11-06");
+      api.patchEvent.mockImplementation(async event => event);
+      const result = await store.dispatch(deleteFollowing(cut) as any);
+      expect(result.payload).toBe("m1");
+      expect(api.patchEvent.mock.calls.map(c => c[0])).toEqual([shortened]);
+      expect(api.deleteEvent).not.toHaveBeenCalled();
+    });
+
+    it("removes or cancels the series when nothing is left of it", async () => {
+      const store = makeStore();
+      series("2026-11-02");
+      await store.dispatch(deleteFollowing(cut) as any);
+      expect(api.deleteEvent).toHaveBeenCalledWith("m1");
+      series("2026-11-02", { attendees: [{ emailAddress: { address: "bob@example.com" } }] });
+      await store.dispatch(deleteFollowing(cut) as any);
+      expect(api.cancelEvent).toHaveBeenCalledWith("m1");
+    });
   });
 
   it("loads the remaining calendars when one of them fails", async () => {

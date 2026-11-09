@@ -23,7 +23,7 @@ import SearchResults from "./SearchResults";
 import EventEditor, { EventEditorTarget } from "./EventEditor";
 import { makeDaysView, makeWorkWeekView } from "./WorkWeekView";
 import { calendarColor, eventMoved, loadCalendarGroups, loadCalendars, loadEvents, makeSelectCalendarEvents, selectCalendarLoadFailed, selectCalendarLoading, setView, updateCalendarPrefs, updateEvent } from "../calendarSlice";
-import { AGENDA_DAYS, applyWeekStart, dateToGraphDate, dayjs, formatDayRange, roundToStep, setDayjsLocale, viewRange, weekNumber, workWeekRange } from "../dates";
+import { AGENDA_DAYS, applyWeekStart, browserTimeZone, dateToGraphDate, dayjs, formatDayRange, ianaTimeZone, roundToStep, setDayjsLocale, toZoneWallTime, viewRange, weekNumber, workWeekRange } from "../dates";
 import { isSharedCalendarId } from "../prefs";
 import { createLocalizer } from "../localizer";
 import { isAllDaySelection, isWorkingTime, timePattern, workingTime } from "../eventUtils";
@@ -286,8 +286,10 @@ const CalendarView = () => {
     let e = dayjs(end);
     if (allDay && e.isSame(s, "day")) e = s.add(1, "day").startOf("day");
     if (!allDay && event.isAllDay) e = s.add(prefs.defaultDuration, "minute");
-    const startGraph = dateToGraphDate(s, allDay);
-    const endGraph = dateToGraphDate(e, allDay);
+    // Timed events stay in the zone they were created in
+    const zone = (!allDay && ianaTimeZone(event.originalStartTimeZone)) || browserTimeZone();
+    const startGraph = dateToGraphDate(allDay ? s : toZoneWallTime(s, zone), allDay, zone);
+    const endGraph = dateToGraphDate(allDay ? e : toZoneWallTime(e, zone), allDay, zone);
     dispatch(eventMoved({ id: event.id!, start: startGraph, end: endGraph, isAllDay: allDay }));
     const result = await dispatch(updateEvent({ event: { id: event.id!, start: startGraph, end: endGraph, isAllDay: allDay }, silent: true }));
     if (updateEvent.rejected.match(result)) {

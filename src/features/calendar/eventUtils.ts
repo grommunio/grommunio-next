@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: 2024 grommunio GmbH
 
 import type { Calendar, CalendarPermission, CalendarRoleType, DayOfWeek, Event, OnlineMeetingProviderType, PatternedRecurrence, WeekIndex, WorkingHours } from "microsoft-graph";
-import { dayjs, Dayjs, ianaTimeZone } from "./dates";
+import { browserTimeZone, dayjs, Dayjs, graphDateToDate, ianaTimeZone } from "./dates";
 import { isSharedCalendarId } from "./prefs";
 import { toDayjsPattern } from "../settings/formats";
 import { parseTimeOfDay } from "../settings/workingHours";
@@ -163,11 +163,78 @@ export function availabilityRanges(view: string): Array<{ from: number; to: numb
   return ranges;
 }
 
+export const AVAILABILITY_INTERVAL = 30;
+
+// The part of the start day the availability grid shows: the working hours, widened to hold the event
+export function availabilityWindow(start: Dayjs, end: Dayjs, workDayStart: number, workDayEnd: number): { from: Dayjs; slots: number } {
+  const day = start.startOf("day");
+  const nextDay = day.add(1, "day");
+  const fromHour = Math.max(0, Math.min(workDayStart, start.hour() - 1));
+  const endsToday = end.isBefore(nextDay);
+  const endHour = endsToday ? Math.ceil((end.hour() * 60 + end.minute()) / 60) + 1 : 24;
+  const toHour = Math.min(24, Math.max(workDayEnd, endHour, fromHour + 1));
+  return { from: day.hour(fromHour), slots: (toHour - fromHour) * 60 / AVAILABILITY_INTERVAL };
+}
+
+// The selected time in slots of the window, never outside of it
+export function availabilitySelection(window: { from: Dayjs; slots: number }, start: Dayjs, end: Dayjs): { from: number; to: number } {
+  const slot = (d: Dayjs) => Math.min(window.slots, Math.max(0, d.diff(window.from, "minute") / AVAILABILITY_INTERVAL));
+  const from = slot(start);
+  return { from, to: Math.max(from, slot(end)) };
+}
+
+// Graph's availability codes; where events overlap the higher one wins
+const SHOW_AS_CODES: Record<string, string> = { free: "0", workingElsewhere: "4", tentative: "1", busy: "2", oof: "3" };
+const CODE_RANK = ["0", "4", "1", "2", "3"];
+
+// An availability view like getSchedule returns it, built from the events of a calendar
+export function availabilityFromEvents(events: Array<Pick<Event, "showAs" | "isCancelled"> & { start: Date; end: Date }>, window: { from: Dayjs; slots: number }): string {
+  const view: string[] = Array(window.slots).fill("0");
+  events.forEach(event => {
+    const code = SHOW_AS_CODES[event.showAs || "busy"] || "2";
+    if (event.isCancelled || code === "0") return;
+    const from = Math.max(0, Math.floor(dayjs(event.start).diff(window.from, "minute") / AVAILABILITY_INTERVAL));
+    const to = Math.min(window.slots, Math.ceil(dayjs(event.end).diff(window.from, "minute") / AVAILABILITY_INTERVAL));
+    for (let i = from; i < to; i++) {
+      if (CODE_RANK.indexOf(code) > CODE_RANK.indexOf(view[i])) view[i] = code;
+    }
+  });
+  return view.join("");
+}
+
+// The day of an occurrence as the series counts it, in the zone of the series
+export function occurrenceDate(occurrence: Event, master: Event): string {
+  const zone = ianaTimeZone(master.recurrence?.range?.recurrenceTimeZone) || ianaTimeZone(master.originalStartTimeZone) || browserTimeZone();
+  // A moved exception still takes the place of its original day
+  const original = (occurrence as Event & { originalStart?: string | null }).originalStart;
+  const moment = original ? dayjs(original) : dayjs(graphDateToDate(occurrence.start));
+  return occurrence.isAllDay && !original ? moment.format("YYYY-MM-DD") : moment.tz(zone).format("YYYY-MM-DD");
+}
+
+// The series up to the day before the given occurrence, null when nothing would be left of it
+export function truncateRecurrence(recurrence: PatternedRecurrence, occurrenceDate: string): PatternedRecurrence | null {
+  const startDate = recurrence.range?.startDate;
+  if (!startDate || occurrenceDate <= startDate) return null;
+  const endDate = dayjs(occurrenceDate).subtract(1, "day").format("YYYY-MM-DD");
+  const range = { ...recurrence.range, type: "endDate" as const, startDate, endDate };
+  delete range.numberOfOccurrences;
+  return { pattern: recurrence.pattern, range };
+}
+
+// The rest of a series from the given occurrence on; before counts the occurrences that stay behind
+export function followingRecurrence(recurrence: PatternedRecurrence, start: Dayjs, before = 0): PatternedRecurrence {
+  const range = { ...recurrence.range };
+  if (range.type === "numbered") range.numberOfOccurrences = Math.max(1, (range.numberOfOccurrences || 1) - before);
+  return alignRecurrence({ pattern: recurrence.pattern, range }, start);
+}
+
 export const isWritableCalendar = (calendar: Calendar) => Boolean(calendar.id) && !isSharedCalendarId(calendar.id) && calendar.canEdit !== false;
 
 // Organizers cancel, attendees decline, like Outlook
 export function deleteModeFor(event: Event, hasAttendees = (event.attendees?.length || 0) > 0): "cancel" | "decline" | "delete" {
   if (event.isOrganizer !== false) return hasAttendees ? "cancel" : "delete";
+  // Nothing is left to decline once the organizer cancelled
+  if (event.isCancelled) return "delete";
   return event.responseStatus?.response === "declined" ? "delete" : "decline";
 }
 
@@ -248,6 +315,23 @@ export const SHARE_ROLES: Array<{ value: CalendarRoleType; label: string }> = [
 ];
 
 export const INVITE_ROLES = SHARE_ROLES.filter(r => r.value !== "none" && r.value !== "custom");
+
+// Mail domains of personal Microsoft accounts, which belong to no organization
+const CONSUMER_DOMAIN = /^(outlook|hotmail|live|msn|windowslive|passport)\.[a-z]{2,3}(\.[a-z]{2})?$/;
+
+export function isConsumerAddress(address?: string | null): boolean {
+  return CONSUMER_DOMAIN.test(address?.trim().toLowerCase().split("@")[1] || "");
+}
+
+// Delegates need the default calendar of a work mailbox and a colleague; people outside can only read
+export function inviteRoles(options: { isDefaultCalendar?: boolean | null; personal: boolean; external: boolean }): Array<{ value: CalendarRoleType; label: string }> {
+  const { isDefaultCalendar, personal, external } = options;
+  return INVITE_ROLES.filter(r => {
+    if (r.value === "write") return personal || !external;
+    if (r.value === "delegateWithoutPrivateEventAccess" || r.value === "delegateWithPrivateEventAccess") return !personal && !external && Boolean(isDefaultCalendar);
+    return true;
+  });
+}
 
 // "custom" can be shown but never picked
 export function roleOptions(permission: CalendarPermission): Array<{ value: CalendarRoleType; label: string; disabled?: boolean }> {

@@ -5,7 +5,10 @@ import type { PatternedRecurrence } from "microsoft-graph";
 process.env.TZ = "Europe/Berlin";
 
 import { dayjs } from "../dates";
-import { alignRecurrence, eventChanges, onlineMeetingProviderOf, reminderLabel, reminderValues, shiftEnd, showAsOptions, weekIndexOf } from "../eventUtils";
+import {
+  alignRecurrence, availabilityFromEvents, availabilitySelection, availabilityWindow, eventChanges, followingRecurrence, occurrenceDate, onlineMeetingProviderOf,
+  reminderLabel, reminderValues, shiftEnd, showAsOptions, truncateRecurrence, weekIndexOf,
+} from "../eventUtils";
 import { describeRecurrence } from "../components/RecurrenceEditor";
 
 const t = (key: string, options?: Record<string, unknown>) => key.replace(/{{(\w+)}}/g, (_m, name) => String(options?.[name]));
@@ -58,6 +61,91 @@ describe("describeRecurrence", () => {
     const pattern = { type: "relativeMonthly" as const, interval: 1, index: "last" as const };
     expect(describeRecurrence({ pattern: { ...pattern, daysOfWeek: ["monday", "tuesday", "wednesday", "thursday", "friday"] } }, t)).toBe("Every month on the last weekday");
     expect(describeRecurrence({ pattern: { ...pattern, daysOfWeek: ["saturday", "sunday"] } }, t)).toBe("Every month on the last weekend day");
+  });
+});
+
+describe("describeRecurrence with intervals and an end", () => {
+  it("names the interval of relative and yearly patterns", () => {
+    expect(describeRecurrence({ pattern: { type: "relativeMonthly", interval: 3, index: "second", daysOfWeek: ["tuesday"] } }, t)).toBe("Every 3 months on the second Tuesday");
+    expect(describeRecurrence({ pattern: { type: "absoluteYearly", interval: 2, month: 3, dayOfMonth: 5 } }, t)).toBe("Every 2 years on 5 March");
+    expect(describeRecurrence({ pattern: { type: "relativeYearly", interval: 2, month: 3, index: "last", daysOfWeek: ["friday"] } }, t)).toBe("Every 2 years on the last Friday of March");
+    expect(describeRecurrence({ pattern: { type: "absoluteYearly", interval: 1, month: 3, dayOfMonth: 5 } }, t)).toBe("Every year on 5 March");
+  });
+
+  it("appends the end of the series", () => {
+    const pattern = { type: "daily" as const, interval: 1 };
+    expect(describeRecurrence({ pattern, range: { type: "endDate", startDate: "2026-01-01", endDate: "2027-03-31" } }, t)).toBe("Every day, until March 31, 2027");
+    expect(describeRecurrence({ pattern, range: { type: "numbered", startDate: "2026-01-01", numberOfOccurrences: 10 } }, t)).toBe("Every day, 10 times");
+    expect(describeRecurrence({ pattern, range: { type: "numbered", startDate: "2026-01-01", numberOfOccurrences: 1 } }, t)).toBe("Every day, once");
+    expect(describeRecurrence({ pattern, range: { type: "noEnd", startDate: "2026-01-01", endDate: "0001-01-01" } }, t)).toBe("Every day");
+  });
+});
+
+describe("availability grid", () => {
+  const at = (time: string) => dayjs(`2026-11-30T${time}:00`);
+
+  it("shows the working hours and widens them for the event", () => {
+    const day = availabilityWindow(at("10:00"), at("11:00"), 8, 17);
+    expect([day.from.hour(), day.slots]).toEqual([8, 18]);
+    const late = availabilityWindow(at("21:00"), at("22:00"), 8, 17);
+    expect([late.from.hour(), late.slots]).toEqual([8, 30]);
+    const early = availabilityWindow(at("05:30"), at("06:00"), 8, 17);
+    expect([early.from.hour(), early.slots]).toEqual([4, 26]);
+  });
+
+  it("covers the rest of the day for events that end on another one", () => {
+    const multiDay = availabilityWindow(at("22:00"), at("22:00").add(2, "day"), 8, 17);
+    expect([multiDay.from.hour(), multiDay.slots]).toEqual([8, 32]);
+    const allDay = availabilityWindow(at("00:00"), at("00:00").add(1, "day"), 8, 17);
+    expect([allDay.from.hour(), allDay.slots]).toEqual([0, 48]);
+  });
+
+  it("keeps the selection inside the grid", () => {
+    const late = availabilityWindow(at("21:00"), at("22:00"), 8, 17);
+    expect(availabilitySelection(late, at("21:00"), at("22:00"))).toEqual({ from: 26, to: 28 });
+    const multiDay = availabilityWindow(at("22:00"), at("22:00").add(2, "day"), 8, 17);
+    expect(availabilitySelection(multiDay, at("22:00"), at("22:00").add(2, "day"))).toEqual({ from: 28, to: 32 });
+    expect(availabilitySelection(late, at("06:00"), at("07:00"))).toEqual({ from: 0, to: 0 });
+  });
+
+  it("builds the own availability from the events of the day", () => {
+    const grid = { from: at("08:00"), slots: 6 };
+    const events = [
+      { start: at("08:30").toDate(), end: at("09:30").toDate(), showAs: "tentative" as const },
+      { start: at("09:00").toDate(), end: at("09:15").toDate(), showAs: "busy" as const },
+      { start: at("10:00").toDate(), end: at("12:00").toDate(), showAs: "oof" as const },
+      { start: at("08:00").toDate(), end: at("11:00").toDate(), showAs: "free" as const },
+      { start: at("08:00").toDate(), end: at("11:00").toDate(), showAs: "busy" as const, isCancelled: true },
+    ];
+    expect(availabilityFromEvents(events, grid)).toBe("012033");
+  });
+});
+
+describe("splitting a series", () => {
+  const weekly: PatternedRecurrence = { pattern: { type: "weekly", interval: 1, daysOfWeek: ["monday"] }, range: { type: "numbered", startDate: "2026-11-02", numberOfOccurrences: 10, recurrenceTimeZone: "W. Europe Standard Time" } };
+
+  it("ends the series on the day before the occurrence", () => {
+    expect(truncateRecurrence(weekly, "2026-11-16")).toEqual({ pattern: weekly.pattern, range: { type: "endDate", startDate: "2026-11-02", endDate: "2026-11-15", recurrenceTimeZone: "W. Europe Standard Time" } });
+  });
+
+  it("leaves nothing when the first occurrence goes too", () => {
+    expect(truncateRecurrence(weekly, "2026-11-02")).toBeNull();
+  });
+
+  it("starts the rest at the occurrence with the occurrences that are left", () => {
+    const rest = followingRecurrence(weekly, dayjs("2026-11-16T10:00:00"), 2);
+    expect(rest.range).toMatchObject({ type: "numbered", startDate: "2026-11-16", numberOfOccurrences: 8 });
+    expect(rest.pattern).toEqual(weekly.pattern);
+    expect(weekly.range?.numberOfOccurrences).toBe(10);
+  });
+
+  it("reads the day of an occurrence in the zone of the series", () => {
+    const master = { originalStartTimeZone: "Tokyo Standard Time", recurrence: { ...weekly, range: { ...weekly.range, recurrenceTimeZone: "Tokyo Standard Time" } } };
+    // 00:30 in Tokyo is still the day before in Berlin
+    expect(occurrenceDate({ start: { dateTime: "2026-11-15T16:30:00", timeZone: "Europe/Berlin" } }, master)).toBe("2026-11-16");
+    // A moved exception counts with its original day
+    expect(occurrenceDate({ start: { dateTime: "2026-11-18T10:00:00", timeZone: "Europe/Berlin" }, originalStart: "2026-11-15T15:30:00Z" } as any, master)).toBe("2026-11-16");
+    expect(occurrenceDate({ isAllDay: true, start: { dateTime: "2026-11-16T00:00:00", timeZone: "Europe/Berlin" } }, master)).toBe("2026-11-16");
   });
 });
 

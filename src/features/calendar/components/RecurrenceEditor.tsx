@@ -44,9 +44,7 @@ function relativeDayName(days: DayOfWeek[] | null | undefined, t: (k: string) =>
   return dayjs().day(WEEKDAYS.indexOf(set[0] || "monday") + 1).format("dddd");
 }
 
-export function describeRecurrence(recurrence: PatternedRecurrence | null | undefined, t: (k: string, o?: any) => string): string {
-  const pattern = recurrence?.pattern;
-  if (!pattern) return t("Does not repeat");
+function describePattern(pattern: NonNullable<PatternedRecurrence["pattern"]>, t: (k: string, o?: any) => string): string {
   const interval = pattern.interval || 1;
   switch (pattern.type) {
   case "daily": return interval === 1 ? t("Every day") : t("Every {{n}} days", { n: interval });
@@ -55,11 +53,31 @@ export function describeRecurrence(recurrence: PatternedRecurrence | null | unde
     return interval === 1 ? t("Every week on {{days}}", { days }) : t("Every {{n}} weeks on {{days}}", { n: interval, days });
   }
   case "absoluteMonthly": return interval === 1 ? t("Every month on day {{day}}", { day: pattern.dayOfMonth }) : t("Every {{n}} months on day {{day}}", { n: interval, day: pattern.dayOfMonth });
-  case "relativeMonthly": return t("Every month on the {{index}} {{day}}", { index: t(pattern.index || "first"), day: relativeDayName(pattern.daysOfWeek, t) });
-  case "absoluteYearly": return t("Every year on {{date}}", { date: dayjs().month((pattern.month || 1) - 1).date(pattern.dayOfMonth || 1).format("D MMMM") });
-  case "relativeYearly": return t("Every year on the {{index}} {{day}} of {{month}}", { index: t(pattern.index || "first"), day: relativeDayName(pattern.daysOfWeek, t), month: dayjs().month((pattern.month || 1) - 1).format("MMMM") });
+  case "relativeMonthly": {
+    const options = { n: interval, index: t(pattern.index || "first"), day: relativeDayName(pattern.daysOfWeek, t) };
+    return interval === 1 ? t("Every month on the {{index}} {{day}}", options) : t("Every {{n}} months on the {{index}} {{day}}", options);
+  }
+  case "absoluteYearly": {
+    const options = { n: interval, date: dayjs().month((pattern.month || 1) - 1).date(pattern.dayOfMonth || 1).format("D MMMM") };
+    return interval === 1 ? t("Every year on {{date}}", options) : t("Every {{n}} years on {{date}}", options);
+  }
+  case "relativeYearly": {
+    const options = { n: interval, index: t(pattern.index || "first"), day: relativeDayName(pattern.daysOfWeek, t), month: dayjs().month((pattern.month || 1) - 1).format("MMMM") };
+    return interval === 1 ? t("Every year on the {{index}} {{day}} of {{month}}", options) : t("Every {{n}} years on the {{index}} {{day}} of {{month}}", options);
+  }
   default: return t("Repeats");
   }
+}
+
+export function describeRecurrence(recurrence: PatternedRecurrence | null | undefined, t: (k: string, o?: any) => string): string {
+  const pattern = recurrence?.pattern;
+  if (!pattern) return t("Does not repeat");
+  const text = describePattern(pattern, t);
+  const range = recurrence?.range;
+  // Graph fills the end date of open series with year 1
+  if (range?.type === "endDate" && range.endDate && range.endDate > "1900") return `${text}, ${t("until {{date}}", { date: dayjs(range.endDate).format("LL") })}`;
+  if (range?.type === "numbered" && range.numberOfOccurrences) return `${text}, ${range.numberOfOccurrences === 1 ? t("once") : t("{{n}} times", { n: range.numberOfOccurrences })}`;
+  return text;
 }
 
 const RecurrenceEditor = ({ open, start, value, onChange, onClose }: RecurrenceEditorProps) => {

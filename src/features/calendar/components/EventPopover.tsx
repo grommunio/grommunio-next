@@ -1,21 +1,22 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // SPDX-FileCopyrightText: 2024 grommunio GmbH
 
-import { Box, Button, ButtonGroup, Chip, Divider, IconButton, Link, ListItemIcon, ListItemText, Menu, MenuItem, Popover, TextField, Tooltip, Typography } from "@mui/material";
-import { ArrowDropDown, Check, CheckBox, CheckBoxOutlineBlank, Close, DeleteOutline, Edit, EventAvailable, EventBusy, HelpOutline, LocationOnOutlined, LockOutlined, MoreHoriz, PendingOutlined, PeopleAltOutlined, Repeat, Schedule, Videocam } from "@mui/icons-material";
+import { Box, Button, Chip, Divider, IconButton, Link, Menu, MenuItem, Popover, Tooltip, Typography } from "@mui/material";
+import { Close, DeleteOutline, Edit, EventAvailable, EventBusy, HelpOutline, LocationOnOutlined, LockOutlined, MoreHoriz, PendingOutlined, PeopleAltOutlined, Repeat, Schedule, Videocam } from "@mui/icons-material";
 import { useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useTypeDispatch, useTypeSelector } from "../../../store";
-import { deleteEvent, DeleteMode, loadEventDetails, refreshEvents, respondToEvent } from "../calendarSlice";
+import { deleteEvent, deleteFollowing, DeleteMode, loadEventDetails } from "../calendarSlice";
 import { deleteModeFor, safeHttpUrl, timePattern } from "../eventUtils";
 import { isSharedCalendarId } from "../prefs";
-import { EventReponseType } from "../../../types/calendar";
 import { formatEventRange, graphEventRange } from "../dates";
 import type { CalendarEvent } from "../types";
 import { presetColor } from "../../mail/categories";
 import ConfirmDialog from "../../../components/common/ConfirmDialog";
 import DeclineDeleteDialog from "./DeclineDeleteDialog";
 import EventActionsMenu from "./EventActionsMenu";
+import RsvpBar from "./RsvpBar";
+import type { EditScope } from "./EventEditor";
 import { describeRecurrence } from "./RecurrenceEditor";
 
 const SHOWN_ATTENDEES = 6;
@@ -33,7 +34,7 @@ type EventPopoverProps = {
   event: CalendarEvent;
   anchorPosition: { top: number; left: number };
   onClose: () => void;
-  onEdit: (scope: "occurrence" | "series") => void;
+  onEdit: (scope: EditScope) => void;
 };
 
 const EventPopover = ({ event: snapshot, anchorPosition, onClose, onEdit }: EventPopoverProps) => {
@@ -54,19 +55,15 @@ const EventPopover = ({ event: snapshot, anchorPosition, onClose, onEdit }: Even
   const recurrence = useTypeSelector(state => event.recurrence || (masterId ? state.calendar.details[masterId]?.recurrence : undefined));
   const [actions, setActions] = useState<HTMLElement | null>(null);
   const [scopeMenu, setScopeMenu] = useState<{ anchor: HTMLElement; action: "edit" | "delete" } | null>(null);
-  const [confirm, setConfirm] = useState<"occurrence" | "series" | null>(null);
-  const [rsvpMenu, setRsvpMenu] = useState<HTMLElement | null>(null);
-  const [sendResponse, setSendResponse] = useState(true);
-  const [respondToSeries, setRespondToSeries] = useState(false);
-  const [showComment, setShowComment] = useState(false);
-  const [comment, setComment] = useState("");
+  const [confirm, setConfirm] = useState<EditScope | null>(null);
 
   const recurring = event.type === "occurrence" || event.type === "exception" || event.type === "seriesMaster";
   const readOnly = Boolean(event.readOnly);
   const cancelled = Boolean(event.isCancelled);
   const isOrganizer = event.isOrganizer !== false && !readOnly;
   const canRespond = !isOrganizer && !readOnly && !cancelled;
-  const response = event.responseStatus?.response;
+  // Only the organizer can end a series early
+  const canSplit = isOrganizer && Boolean(event.seriesMasterId);
   const attendees = event.attendees || [];
   const hasAttendees = attendees.length > 0;
   const deleteMode = deleteModeFor(event);
@@ -82,14 +79,22 @@ const EventPopover = ({ event: snapshot, anchorPosition, onClose, onEdit }: Even
     else setConfirm("occurrence");
   };
 
-  const chooseScope = (scope: "occurrence" | "series") => {
+  const chooseScope = (scope: EditScope) => {
     const action = scopeMenu?.action;
     setScopeMenu(null);
     if (action === "edit") onEdit(scope);
     else setConfirm(scope);
   };
 
+  // Ending a series early updates the meeting instead of cancelling it
+  const cancels = hasAttendees && isOrganizer && confirm !== "following";
+
   const handleDelete = async (mode: DeleteMode, message?: string) => {
+    if (confirm === "following" && event.seriesMasterId) {
+      const result = await dispatch(deleteFollowing({ occurrenceId: event.id!, masterId: event.seriesMasterId }));
+      if (deleteFollowing.fulfilled.match(result)) onClose();
+      return;
+    }
     const id = confirm === "series" && event.seriesMasterId ? event.seriesMasterId : event.id!;
     const result = await dispatch(deleteEvent({ id, mode, comment: message || undefined }));
     if (deleteEvent.fulfilled.match(result)) onClose();
@@ -100,18 +105,6 @@ const EventPopover = ({ event: snapshot, anchorPosition, onClose, onEdit }: Even
     const id = event.type === "occurrence" && event.seriesMasterId ? event.seriesMasterId : event.id!;
     const result = await dispatch(deleteEvent({ id, mode: "delete" }));
     if (deleteEvent.fulfilled.match(result)) onClose();
-  };
-
-  const respond = async (type: EventReponseType) => {
-    const series = respondToSeries && Boolean(event.seriesMasterId);
-    const result = await dispatch(respondToEvent({ id: series ? event.seriesMasterId! : event.id!, response: type, comment: comment.trim() || undefined, sendResponse }));
-    if (!respondToEvent.fulfilled.match(result)) return;
-    // The server takes declined meetings off the calendar
-    if (type === EventReponseType.decline) return onClose();
-    setComment("");
-    setShowComment(false);
-    // Series responses change every occurrence
-    if (series) dispatch(refreshEvents());
   };
 
   return (
@@ -190,42 +183,13 @@ const EventPopover = ({ event: snapshot, anchorPosition, onClose, onEdit }: Even
       {canRespond && (
         <>
           <Divider />
-          <Box sx={{ p: 1.5, display: "flex", alignItems: "center", gap: 1 }}>
-            <Typography variant="body2" sx={{ flex: 1 }}>{t("RSVP")}</Typography>
-            <ButtonGroup size="small" variant="outlined">
-              <Button color="success" variant={response === "accepted" ? "contained" : "outlined"} startIcon={<Check />} onClick={() => respond(EventReponseType.accept)}>{t("Yes")}</Button>
-              <Button color="warning" variant={response === "tentativelyAccepted" ? "contained" : "outlined"} startIcon={<HelpOutline />} onClick={() => respond(EventReponseType.tentatively)}>{t("Maybe")}</Button>
-              <Button color="error" variant={response === "declined" ? "contained" : "outlined"} startIcon={<Close />} onClick={() => respond(EventReponseType.decline)}>{t("No")}</Button>
-            </ButtonGroup>
-            <Tooltip title={t("Response options")}>
-              <IconButton size="small" onClick={e => setRsvpMenu(e.currentTarget)} aria-label={t("Response options")} aria-haspopup="menu"><ArrowDropDown fontSize="small" /></IconButton>
-            </Tooltip>
-          </Box>
-          {showComment && (
-            <Box sx={{ px: 1.5, pb: 1.5 }}>
-              <TextField fullWidth size="small" multiline maxRows={4} autoFocus placeholder={t("Add a message")} value={comment} onChange={e => setComment(e.target.value)} inputProps={{ "aria-label": t("Add a message") }} />
-            </Box>
-          )}
-          <Menu anchorEl={rsvpMenu} open={Boolean(rsvpMenu)} onClose={() => setRsvpMenu(null)}>
-            <MenuItem onClick={() => { setShowComment(true); setRsvpMenu(null); }} disabled={!sendResponse}>
-              <ListItemText inset>{t("Add a message")}</ListItemText>
-            </MenuItem>
-            <MenuItem role="menuitemcheckbox" aria-checked={!sendResponse} onClick={() => setSendResponse(!sendResponse)}>
-              <ListItemIcon>{!sendResponse ? <CheckBox fontSize="small" /> : <CheckBoxOutlineBlank fontSize="small" />}</ListItemIcon>
-              <ListItemText>{t("Do not send a response")}</ListItemText>
-            </MenuItem>
-            {event.seriesMasterId && (
-              <MenuItem role="menuitemcheckbox" aria-checked={respondToSeries} onClick={() => setRespondToSeries(!respondToSeries)}>
-                <ListItemIcon>{respondToSeries ? <CheckBox fontSize="small" /> : <CheckBoxOutlineBlank fontSize="small" />}</ListItemIcon>
-                <ListItemText>{t("Respond to all events in the series")}</ListItemText>
-              </MenuItem>
-            )}
-          </Menu>
+          <RsvpBar event={event} onDeclined={onClose} />
         </>
       )}
       {actions && <EventActionsMenu event={event} anchorEl={actions} onClose={() => setActions(null)} />}
       <Menu anchorEl={scopeMenu?.anchor} open={Boolean(scopeMenu)} onClose={() => setScopeMenu(null)}>
         <MenuItem onClick={() => chooseScope("occurrence")}>{scopeMenu?.action === "edit" ? t("This event") : t("Delete this event")}</MenuItem>
+        {canSplit && <MenuItem onClick={() => chooseScope("following")}>{scopeMenu?.action === "edit" ? t("This and all following events") : t("Delete this and all following events")}</MenuItem>}
         <MenuItem onClick={() => chooseScope("series")}>{scopeMenu?.action === "edit" ? t("All events in the series") : t("Delete all events in the series")}</MenuItem>
       </Menu>
       <DeclineDeleteDialog
@@ -237,9 +201,9 @@ const EventPopover = ({ event: snapshot, anchorPosition, onClose, onEdit }: Even
       />
       <ConfirmDialog
         open={Boolean(confirm) && deleteMode !== "decline"}
-        title={hasAttendees && isOrganizer ? t("Cancel meeting") : t("Delete event")}
-        description={hasAttendees && isOrganizer ? t("A cancellation will be sent to all attendees.") : confirm === "series" ? t("All occurrences of this series will be deleted.") : t("This event will be deleted.")}
-        confirmLabel={hasAttendees && isOrganizer ? t("Cancel meeting") : t("Delete")}
+        title={cancels ? t("Cancel meeting") : t("Delete event")}
+        description={cancels ? t("A cancellation will be sent to all attendees.") : confirm === "series" ? t("All occurrences of this series will be deleted.") : confirm === "following" ? t("This event and all following events of the series will be deleted.") : t("This event will be deleted.")}
+        confirmLabel={cancels ? t("Cancel meeting") : t("Delete")}
         destructive
         onConfirm={() => handleDelete(deleteMode)}
         onClose={() => setConfirm(null)}

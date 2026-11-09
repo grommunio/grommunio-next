@@ -11,7 +11,22 @@ import PersonAvatar from "../../../components/common/PersonAvatar";
 import { isValidEmail } from "../../mail/utils";
 import { useTypeDispatch, useTypeSelector } from "../../../store";
 import { pushAlertStack } from "../../../features/alerts/alertsSlice";
-import { INVITE_ROLES, roleOptions, sameDomain } from "../eventUtils";
+import { inviteRoles, isConsumerAddress, roleOptions, sameDomain } from "../eventUtils";
+import { getMsalInstance } from "../../../azure/msal";
+
+// The tenant every personal Microsoft account signs in to
+const CONSUMER_TENANT = "9188040d-6c67-4c5b-b112-36a304b66dad";
+
+// Personal mailboxes have no organization and no delegates
+function isPersonalAccount(address?: string | null): boolean {
+  try {
+    const tenant = getMsalInstance().getActiveAccount()?.tenantId;
+    if (tenant) return tenant === CONSUMER_TENANT;
+  } catch {
+    // Not signed in through MSAL, the address decides
+  }
+  return isConsumerAddress(address);
+}
 
 type ShareCalendarDialogProps = {
   calendar: Calendar;
@@ -21,7 +36,7 @@ type ShareCalendarDialogProps = {
 const ShareCalendarDialog = ({ calendar, onClose }: ShareCalendarDialogProps) => {
   const { t } = useTranslation();
   const dispatch = useTypeDispatch();
-  const ownAddress = useTypeSelector(state => state.session.me.mail);
+  const ownAddress = useTypeSelector(state => state.session.me.mail || state.session.me.userPrincipalName);
   const [permissions, setPermissions] = useState<CalendarPermission[]>([]);
   const [loading, setLoading] = useState(true);
   const [email, setEmail] = useState("");
@@ -32,23 +47,29 @@ const ShareCalendarDialog = ({ calendar, onClose }: ShareCalendarDialogProps) =>
     setLoading(true);
     getCalendarPermissions(calendar.id!)
       .then(setPermissions)
-      .catch(err => dispatch(pushAlertStack({ message: err.message, severity: "error" })))
+      .catch(() => dispatch(pushAlertStack({ message: t("The permissions of this calendar could not be loaded."), severity: "error" })))
       .finally(() => setLoading(false));
   };
 
   useEffect(load, [calendar.id]);
 
+  const personal = isPersonalAccount(ownAddress);
+  const inside = !personal && sameDomain(email, ownAddress);
+  const roles = inviteRoles({ isDefaultCalendar: calendar.isDefaultCalendar, personal, external: !personal && !inside });
+  // The role may no longer be offered once the address turns out to be external
+  const inviteRole = roles.some(r => r.value === role) ? role : "read";
+
   const handleAdd = async () => {
     if (busy || !isValidEmail(email)) return;
     setBusy(true);
+    const address = email.trim();
     try {
-      const address = email.trim();
-      await createCalendarPermission(calendar.id!, { emailAddress: { address }, role, isRemovable: true, isInsideOrganization: sameDomain(address, ownAddress) });
+      await createCalendarPermission(calendar.id!, { emailAddress: { address }, role: inviteRole, isRemovable: true, isInsideOrganization: inside });
       setEmail("");
       load();
       dispatch(pushAlertStack({ message: t("Sharing invitation sent"), severity: "success" }));
-    } catch (err: any) {
-      dispatch(pushAlertStack({ message: err.message, severity: "error" }));
+    } catch {
+      dispatch(pushAlertStack({ message: t("The calendar could not be shared with {{address}}. This permission may not be available for this person.", { address }), severity: "error" }));
     } finally {
       setBusy(false);
     }
@@ -59,8 +80,8 @@ const ShareCalendarDialog = ({ calendar, onClose }: ShareCalendarDialogProps) =>
     try {
       await updateCalendarPermission(calendar.id!, permission.id!, newRole);
       setPermissions(permissions.map(p => p.id === permission.id ? { ...p, role: newRole } : p));
-    } catch (err: any) {
-      dispatch(pushAlertStack({ message: err.message, severity: "error" }));
+    } catch {
+      dispatch(pushAlertStack({ message: t("The permission could not be changed. It may not be available for this person."), severity: "error" }));
     }
   };
 
@@ -68,12 +89,14 @@ const ShareCalendarDialog = ({ calendar, onClose }: ShareCalendarDialogProps) =>
     try {
       await deleteCalendarPermission(calendar.id!, permission.id!);
       setPermissions(permissions.filter(p => p.id !== permission.id));
-    } catch (err: any) {
-      dispatch(pushAlertStack({ message: err.message, severity: "error" }));
+    } catch {
+      dispatch(pushAlertStack({ message: t("The permission could not be removed."), severity: "error" }));
     }
   };
 
-  const sortedPermissions = [...permissions].sort((a, b) => Number(Boolean(a.emailAddress?.address)) - Number(Boolean(b.emailAddress?.address)));
+  // The organization-wide entry has no address and means nothing for a personal mailbox
+  const shown = personal ? permissions.filter(p => p.emailAddress?.address) : permissions;
+  const sortedPermissions = [...shown].sort((a, b) => Number(Boolean(a.emailAddress?.address)) - Number(Boolean(b.emailAddress?.address)));
 
   return (
     <Dialog open onClose={onClose} maxWidth="sm" fullWidth>
@@ -82,26 +105,25 @@ const ShareCalendarDialog = ({ calendar, onClose }: ShareCalendarDialogProps) =>
         <Typography variant="body2" color="text.secondary" sx={{ mb: 2 }}>
           {t("Send a sharing invitation by email. You can choose how much access to allow and change it at any time.")}
         </Typography>
-        <Box sx={{ display: "flex", gap: 1, mb: 3 }}>
+        <Box sx={{ display: "flex", flexWrap: "wrap", gap: 1, mb: 3 }}>
           <TextField
             label={t("Email address")}
             value={email}
             onChange={e => setEmail(e.target.value)}
             onKeyDown={e => e.key === "Enter" && handleAdd()}
             error={Boolean(email) && !isValidEmail(email)}
-            sx={{ flex: 1 }}
+            sx={{ flex: 1, minWidth: 200 }}
           />
-          <TextField select value={role} onChange={e => setRole(e.target.value as CalendarRoleType)} sx={{ minWidth: 200 }} label={t("Permission")}>
-            {INVITE_ROLES.map(r => <MenuItem key={r.value} value={r.value}>{t(r.label)}</MenuItem>)}
+          <TextField select value={inviteRole} onChange={e => setRole(e.target.value as CalendarRoleType)} sx={{ minWidth: 200 }} label={t("Permission")}>
+            {roles.map(r => <MenuItem key={r.value} value={r.value}>{t(r.label)}</MenuItem>)}
           </TextField>
           <Button variant="contained" onClick={handleAdd} disabled={busy || !isValidEmail(email)}>{t("Share")}</Button>
         </Box>
         <Typography variant="subtitle2" gutterBottom>{t("People with access")}</Typography>
-        {loading ? <CircularProgress size={24} /> : permissions.length === 0 ? (
+        {loading ? <CircularProgress size={24} /> : shown.length === 0 ? (
           <Typography variant="body2" color="text.secondary">{t("This calendar is not shared with anyone.")}</Typography>
         ) : sortedPermissions.map(permission => {
           const address = permission.emailAddress?.address || "";
-          // The organization-wide entry has no address
           const name = address ? (permission.emailAddress?.name || address) : t("My organization");
           return (
             <Box key={permission.id} sx={{ display: "flex", alignItems: "center", gap: 1.5, py: 1, borderBottom: 1, borderColor: "divider" }}>

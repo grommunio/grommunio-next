@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { AGENDA_DAYS, applyWeekStart, formatDayRange, viewRange, weekNumber, dateToGraphDate, dayjs, formatDuration, formatEventRange, graphAllDayToDate, graphDateToDate, graphEventRange, ianaTimeZone, roundToStep, workWeekRange } from "../dates";
+import { AGENDA_DAYS, applyWeekStart, formatDayRange, fromZoneWallTime, timeZoneOptions, toZoneWallTime, utcOffsetLabel, viewRange, weekNumber, dateToGraphDate, dayjs, formatDuration, formatEventRange, graphAllDayToDate, graphDateToDate, graphEventRange, ianaTimeZone, roundToStep, workWeekRange } from "../dates";
 
 describe("graphDateToDate", () => {
   it("interprets wall clock times without zone as local time", () => {
@@ -175,5 +175,33 @@ describe("viewRange", () => {
     expect(dayjs(viewRange("week", new Date(2026, 5, 10), 0).start).format("YYYY-MM-DD")).toBe("2026-06-07");
     expect(dayjs(viewRange("month", new Date(2026, 5, 10), 1).start).format("YYYY-MM-DD")).toBe("2026-06-01");
     expect(days(viewRange("month", new Date(2026, 5, 10), 1))).toBe(42);
+  });
+});
+
+describe("event time zones", () => {
+  it("labels the wall clock time with the given zone", () => {
+    expect(dateToGraphDate(dayjs("2024-07-01T09:00:00"), false, "America/New_York")).toEqual({ dateTime: "2024-07-01T09:00:00", timeZone: "America/New_York" });
+  });
+
+  it("converts between moments and the wall clock of a zone", () => {
+    expect(toZoneWallTime(new Date("2024-07-01T13:00:00Z"), "America/New_York").format("YYYY-MM-DD HH:mm")).toBe("2024-07-01 09:00");
+    expect(fromZoneWallTime(dayjs("2024-07-01T09:00:00"), "America/New_York").toISOString()).toBe("2024-07-01T13:00:00.000Z");
+    // Winter time, and a date line in between
+    expect(fromZoneWallTime(dayjs("2024-01-15T09:00:00"), "America/New_York").toISOString()).toBe("2024-01-15T14:00:00.000Z");
+    expect(toZoneWallTime(new Date("2024-07-01T22:30:00Z"), "Asia/Tokyo").format("YYYY-MM-DD HH:mm")).toBe("2024-07-02 07:30");
+  });
+
+  it("offers the browser zone, UTC and the zone of the event", () => {
+    const zones = timeZoneOptions("Etc/GMT+12");
+    expect(zones).toContain("UTC");
+    expect(zones).toContain("Etc/GMT+12");
+    expect(zones).toContain(Intl.DateTimeFormat().resolvedOptions().timeZone);
+    expect(new Set(zones).size).toBe(zones.length);
+  });
+
+  it("formats the offset of a zone", () => {
+    expect(utcOffsetLabel("UTC")).toBe("UTC+00:00");
+    expect(utcOffsetLabel("Asia/Kolkata", new Date("2024-07-01T12:00:00Z"))).toBe("UTC+05:30");
+    expect(utcOffsetLabel("America/New_York", new Date("2024-01-15T12:00:00Z"))).toBe("UTC-05:00");
   });
 });
