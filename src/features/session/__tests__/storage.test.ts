@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { clearUserStorage, isUserStorageKey } from "../storage";
+import { clearUserStorage, isUserStorageKey, takeUserPrefs } from "../storage";
 
 describe("clearUserStorage", () => {
   it("removes per-mailbox keys and keeps device preferences", () => {
@@ -13,6 +13,30 @@ describe("clearUserStorage", () => {
     clearUserStorage();
     Object.keys(remove).forEach(k => expect(window.localStorage.getItem(k)).toBeNull());
     Object.entries(keep).forEach(([k, v]) => expect(window.localStorage.getItem(k)).toBe(v));
+  });
+
+  it("keeps the settings of an account for its next sign-in", () => {
+    window.localStorage.setItem("mail.prefs", JSON.stringify({ signature: "<p>Bye</p>", density: "compact" }));
+    window.localStorage.setItem("calendar.prefs", JSON.stringify({ weekStartsOn: 0 }));
+    window.localStorage.setItem("mail.favoriteFolders", "[\"a\"]");
+    clearUserStorage("account-a");
+    expect(window.localStorage.getItem("mail.prefs")).toBeNull();
+    expect(window.localStorage.getItem("calendar.prefs")).toBeNull();
+
+    // Somebody else gets nothing of it
+    expect(takeUserPrefs("account-b")).toEqual({});
+    expect(takeUserPrefs(undefined)).toEqual({});
+    expect(takeUserPrefs("account-a")).toEqual({ mail: { signature: "<p>Bye</p>", density: "compact" }, calendar: { weekStartsOn: 0 } });
+    // Only once, afterwards the regular keys are the source again
+    expect(takeUserPrefs("account-a")).toEqual({});
+  });
+
+  it("survives a damaged stash", () => {
+    window.localStorage.setItem("prefs.account-a", "{nope");
+    expect(takeUserPrefs("account-a")).toEqual({});
+    window.localStorage.setItem("prefs.account-a", JSON.stringify({ "mail.prefs": "[1]", "calendar.prefs": 5 }));
+    expect(takeUserPrefs("account-a")).toEqual({ mail: undefined, calendar: undefined });
+    window.localStorage.clear();
   });
 
   it("matches only the listed prefixes", () => {

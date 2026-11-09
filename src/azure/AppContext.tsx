@@ -12,7 +12,9 @@ import i18n from '../i18n';
 import { getUser } from '../api/user';
 import { initGraphClient, resetGraphClient } from '../api/utils';
 import { setDayjsLocale } from '../features/calendar/dates';
-import { clearUserStorage } from '../features/session/storage';
+import { clearUserStorage, takeUserPrefs } from '../features/session/storage';
+import { updatePrefs } from '../features/mail/mailSlice';
+import { updateCalendarPrefs } from '../features/calendar/calendarSlice';
 import { forgetLocations } from '../components/layout/lastLocation';
 import { clearExplicitLanguage, getExplicitLanguage, resolveLanguage } from '../features/settings/language';
 import { setLanguage } from '../features/settings/settingsSlice';
@@ -123,6 +125,10 @@ function useProvideAppContext(): AppContext {
     authProvider.pin((instance.getActiveAccount() || instance.getAllAccounts()[0])?.homeAccountId);
     initGraphClient(authProvider);
     const graphUser = await getUser(authProvider);
+    // Signing out cleared the settings of this account, bring them back
+    const kept = takeUserPrefs(authProvider.pinnedAccountId);
+    if (kept.mail) dispatch(updatePrefs(kept.mail));
+    if (kept.calendar) dispatch(updateCalendarPrefs(kept.calendar));
     // Before the shell renders, so it does not switch language afterwards
     const lang = resolveLanguage(getExplicitLanguage(), graphUser.mailboxSettings?.language?.locale, null);
     if (lang && lang !== i18n.language) {
@@ -229,7 +235,7 @@ function useProvideAppContext(): AppContext {
     // The next user of this browser must not see this mailbox's data
     const clearLocalData = () => {
       resetGraphClient();
-      clearUserStorage();
+      clearUserStorage(account?.homeAccountId || authProvider.pinnedAccountId);
       clearExplicitLanguage();
       forgetLocations();
     };

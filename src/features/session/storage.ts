@@ -6,16 +6,45 @@ const USER_KEYS = ["pinnedMsgs"];
 
 export const isUserStorageKey = (key: string) => USER_KEYS.includes(key) || USER_PREFIXES.some(p => key.startsWith(p));
 
+// Settings such as the signature, they come back when the same account signs in again
+const PREFS_KEYS = ["mail.prefs", "calendar.prefs"];
+const stashKey = (accountId: string) => `prefs.${accountId}`;
+
 // Device prefs like colorMode and lang stay
-export function clearUserStorage(storage: Storage = window.localStorage) {
+export function clearUserStorage(accountId?: string, storage: Storage = window.localStorage) {
   try {
     const keys: string[] = [];
+    const prefs: Record<string, string> = {};
     for (let i = 0; i < storage.length; i++) {
       const key = storage.key(i);
-      if (key && isUserStorageKey(key)) keys.push(key);
+      if (!key || !isUserStorageKey(key)) continue;
+      keys.push(key);
+      const value = PREFS_KEYS.includes(key) ? storage.getItem(key) : null;
+      if (value) prefs[key] = value;
     }
     keys.forEach(key => storage.removeItem(key));
+    if (accountId && Object.keys(prefs).length) storage.setItem(stashKey(accountId), JSON.stringify(prefs));
   } catch {
-    // Storage may be disabled
+    // Storage may be disabled or full
+  }
+}
+
+const isRecord = (value: unknown): value is Record<string, unknown> => Boolean(value) && typeof value === "object" && !Array.isArray(value);
+
+// Hands back what clearUserStorage kept for this account, once
+export function takeUserPrefs(accountId?: string, storage: Storage = window.localStorage): { mail?: Record<string, unknown>; calendar?: Record<string, unknown> } {
+  if (!accountId) return {};
+  try {
+    const raw = storage.getItem(stashKey(accountId));
+    if (!raw) return {};
+    storage.removeItem(stashKey(accountId));
+    const stash = JSON.parse(raw);
+    const read = (key: string) => {
+      const prefs = isRecord(stash) && typeof stash[key] === "string" ? JSON.parse(stash[key] as string) : undefined;
+      return isRecord(prefs) ? prefs : undefined;
+    };
+    return { mail: read("mail.prefs"), calendar: read("calendar.prefs") };
+  } catch {
+    return {};
   }
 }
