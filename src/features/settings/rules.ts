@@ -1,32 +1,47 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // SPDX-FileCopyrightText: 2024 grommunio GmbH
 
-import type { Importance, MessageRule, MessageRuleActions, MessageRulePredicates, Recipient } from "microsoft-graph";
+import type { Importance, MessageActionFlag, MessageRule, MessageRuleActions, MessageRulePredicates, Recipient, Sensitivity } from "microsoft-graph";
+
+export const RECIPIENT_PREDICATES = ["fromAddresses", "sentToAddresses"] as const;
+export const PHRASE_PREDICATES = ["senderContains", "recipientContains", "subjectContains", "bodyContains", "bodyOrSubjectContains", "headerContains"] as const;
+export const FLAG_PREDICATES = ["hasAttachments", "sentToMe", "sentOnlyToMe", "sentCcMe", "sentToOrCcMe", "notSentToMe", "isMeetingRequest", "isMeetingResponse", "isAutomaticReply"] as const;
+
+type RecipientPredicate = typeof RECIPIENT_PREDICATES[number];
+type PhrasePredicate = typeof PHRASE_PREDICATES[number];
+type FlagPredicate = typeof FLAG_PREDICATES[number];
+
+// Used for the conditions and for the exceptions of a rule
+export type PredicatesDraft = Record<RecipientPredicate, Recipient[]> & Record<PhrasePredicate, string[]> & Record<FlagPredicate, boolean> & {
+  importance: Importance | "";
+  sensitivity: Sensitivity | "";
+  // "any" matches every flagged message
+  messageActionFlag: MessageActionFlag | "";
+  // Kilobytes, empty for no limit
+  sizeMin: string;
+  sizeMax: string;
+};
 
 export type RuleDraft = {
   displayName: string;
   isEnabled: boolean;
-  fromAddresses: Recipient[];
-  senderContains: string;
-  subjectContains: string;
-  bodyContains: string;
-  importance: Importance | "";
-  hasAttachments: boolean;
-  sentToMe: boolean;
+  conditions: PredicatesDraft;
+  exceptions: PredicatesDraft;
   moveToFolder: string;
   copyToFolder: string;
   markAsRead: boolean;
   deleteMessage: boolean;
+  permanentDelete: boolean;
   forwardTo: Recipient[];
+  forwardAsAttachmentTo: Recipient[];
+  redirectTo: Recipient[];
   assignCategories: string[];
   markImportance: Importance | "";
   stopProcessingRules: boolean;
 };
 
-export const MANAGED_CONDITIONS = ["fromAddresses", "senderContains", "subjectContains", "bodyContains", "importance", "hasAttachments", "sentToMe"] as const;
-export const MANAGED_ACTIONS = ["moveToFolder", "copyToFolder", "markAsRead", "delete", "forwardTo", "assignCategories", "markImportance", "stopProcessingRules"] as const;
-
-export const splitList = (s: string) => s.split(",").map(x => x.trim()).filter(Boolean);
+export const MANAGED_PREDICATES: readonly string[] = [...RECIPIENT_PREDICATES, ...PHRASE_PREDICATES, ...FLAG_PREDICATES, "importance", "sensitivity", "messageActionFlag", "withinSizeRange"];
+export const MANAGED_ACTIONS: readonly string[] = ["moveToFolder", "copyToFolder", "markAsRead", "delete", "permanentDelete", "forwardTo", "forwardAsAttachmentTo", "redirectTo", "assignCategories", "markImportance", "stopProcessingRules"];
 
 const isSet = (v: unknown) => v !== undefined && v !== null && v !== false && v !== "" && !(Array.isArray(v) && v.length === 0);
 
@@ -41,37 +56,50 @@ function unmanaged<T extends object>(obj: T | null | undefined, managed: readonl
 
 const humanize = (key: string) => key.replace(/([a-z])([A-Z])/g, "$1 $2").toLowerCase();
 
-export type UnsupportedParts = { conditions: string[]; actions: string[]; exceptions: boolean };
+export type UnsupportedParts = { conditions: string[]; actions: string[]; exceptions: string[] };
 
 // Kept unchanged on save
 export function unsupportedParts(rule?: MessageRule): UnsupportedParts {
   return {
-    conditions: unmanagedKeys(rule?.conditions, MANAGED_CONDITIONS).map(humanize),
+    conditions: unmanagedKeys(rule?.conditions, MANAGED_PREDICATES).map(humanize),
     actions: unmanagedKeys(rule?.actions, MANAGED_ACTIONS).map(humanize),
-    exceptions: unmanagedKeys(rule?.exceptions, []).length > 0,
+    exceptions: unmanagedKeys(rule?.exceptions, MANAGED_PREDICATES).map(humanize),
   };
 }
 
-export const hasUnsupported = (p: UnsupportedParts) => p.conditions.length > 0 || p.actions.length > 0 || p.exceptions;
+export const hasUnsupported = (p: UnsupportedParts) => p.conditions.length > 0 || p.actions.length > 0 || p.exceptions.length > 0;
+
+const sizeText = (value?: number | null) => typeof value === "number" && value > 0 ? String(value) : "";
+
+export function toPredicatesDraft(p?: MessageRulePredicates | null): PredicatesDraft {
+  const source = p || {};
+  return {
+    ...Object.fromEntries(RECIPIENT_PREDICATES.map(k => [k, source[k] || []])) as Record<RecipientPredicate, Recipient[]>,
+    ...Object.fromEntries(PHRASE_PREDICATES.map(k => [k, source[k] || []])) as Record<PhrasePredicate, string[]>,
+    ...Object.fromEntries(FLAG_PREDICATES.map(k => [k, Boolean(source[k])])) as Record<FlagPredicate, boolean>,
+    importance: source.importance || "",
+    sensitivity: source.sensitivity || "",
+    messageActionFlag: source.messageActionFlag || "",
+    sizeMin: sizeText(source.withinSizeRange?.minimumSize),
+    sizeMax: sizeText(source.withinSizeRange?.maximumSize),
+  };
+}
 
 export function toDraft(rule?: MessageRule): RuleDraft {
-  const c = rule?.conditions || {};
   const a = rule?.actions || {};
   return {
     displayName: rule?.displayName || "",
     isEnabled: rule?.isEnabled !== false,
-    fromAddresses: c.fromAddresses || [],
-    senderContains: (c.senderContains || []).join(", "),
-    subjectContains: (c.subjectContains || []).join(", "),
-    bodyContains: (c.bodyContains || []).join(", "),
-    importance: c.importance || "",
-    hasAttachments: Boolean(c.hasAttachments),
-    sentToMe: Boolean(c.sentToMe),
+    conditions: toPredicatesDraft(rule?.conditions),
+    exceptions: toPredicatesDraft(rule?.exceptions),
     moveToFolder: a.moveToFolder || "",
     copyToFolder: a.copyToFolder || "",
     markAsRead: Boolean(a.markAsRead),
     deleteMessage: Boolean(a.delete),
+    permanentDelete: Boolean(a.permanentDelete),
     forwardTo: a.forwardTo || [],
+    forwardAsAttachmentTo: a.forwardAsAttachmentTo || [],
+    redirectTo: a.redirectTo || [],
     assignCategories: a.assignCategories || [],
     markImportance: a.markImportance || "",
     stopProcessingRules: a.stopProcessingRules !== false,
@@ -80,62 +108,115 @@ export function toDraft(rule?: MessageRule): RuleDraft {
 
 const recipients = (list: Recipient[]) => list.map(r => ({ emailAddress: { address: r.emailAddress?.address, name: r.emailAddress?.name || r.emailAddress?.address } }));
 
-// Graph replaces conditions and actions as a whole, so carry over
-// what the editor doesn't manage. exceptions isn't sent and stays.
+// One phrase per entry, whatever characters it contains
+export const cleanPhrases = (list: string[]) => [...new Set(list.map(x => x.trim()).filter(Boolean))];
+
+const sizeValue = (text: string) => { const n = Math.floor(Number(text)); return Number.isFinite(n) && n > 0 ? n : null; };
+
+export const validSizeRange = (draft: PredicatesDraft) => {
+  const min = sizeValue(draft.sizeMin);
+  const max = sizeValue(draft.sizeMax);
+  return min === null || max === null || max >= min;
+};
+
+export function toPredicates(draft: PredicatesDraft, original?: MessageRulePredicates | null): MessageRulePredicates {
+  const result: MessageRulePredicates = unmanaged(original, MANAGED_PREDICATES);
+  RECIPIENT_PREDICATES.forEach(k => { if (draft[k].length) result[k] = recipients(draft[k]); });
+  PHRASE_PREDICATES.forEach(k => { const list = cleanPhrases(draft[k]); if (list.length) result[k] = list; });
+  FLAG_PREDICATES.forEach(k => { if (draft[k]) result[k] = true; });
+  if (draft.importance) result.importance = draft.importance;
+  if (draft.sensitivity) result.sensitivity = draft.sensitivity;
+  if (draft.messageActionFlag) result.messageActionFlag = draft.messageActionFlag;
+  const min = sizeValue(draft.sizeMin);
+  const max = sizeValue(draft.sizeMax);
+  if (min !== null || max !== null) result.withinSizeRange = { ...(min !== null ? { minimumSize: min } : {}), ...(max !== null ? { maximumSize: max } : {}) };
+  return result;
+}
+
+export const hasPredicates = (draft: PredicatesDraft, original?: MessageRulePredicates | null) => Object.keys(toPredicates(draft, original)).length > 0;
+
+// Graph replaces conditions, actions and exceptions as a whole, so carry over what the editor doesn't manage
 export function toRule(draft: RuleDraft, sequence: number, original?: MessageRule): MessageRule {
-  const conditions: MessageRulePredicates = unmanaged(original?.conditions, MANAGED_CONDITIONS);
-  if (draft.fromAddresses.length) conditions.fromAddresses = recipients(draft.fromAddresses);
-  if (splitList(draft.senderContains).length) conditions.senderContains = splitList(draft.senderContains);
-  if (splitList(draft.subjectContains).length) conditions.subjectContains = splitList(draft.subjectContains);
-  if (splitList(draft.bodyContains).length) conditions.bodyContains = splitList(draft.bodyContains);
-  if (draft.importance) conditions.importance = draft.importance as Importance;
-  if (draft.hasAttachments) conditions.hasAttachments = true;
-  if (draft.sentToMe) conditions.sentToMe = true;
+  const conditions = toPredicates(draft.conditions, original?.conditions);
+  const exceptions = toPredicates(draft.exceptions, original?.exceptions);
   const actions: MessageRuleActions = { ...unmanaged(original?.actions, MANAGED_ACTIONS), stopProcessingRules: draft.stopProcessingRules };
   if (draft.moveToFolder) actions.moveToFolder = draft.moveToFolder;
   if (draft.copyToFolder) actions.copyToFolder = draft.copyToFolder;
   if (draft.markAsRead) actions.markAsRead = true;
   if (draft.deleteMessage) actions.delete = true;
+  if (draft.permanentDelete) actions.permanentDelete = true;
   if (draft.forwardTo.length) actions.forwardTo = recipients(draft.forwardTo);
+  if (draft.forwardAsAttachmentTo.length) actions.forwardAsAttachmentTo = recipients(draft.forwardAsAttachmentTo);
+  if (draft.redirectTo.length) actions.redirectTo = recipients(draft.redirectTo);
   if (draft.assignCategories.length) actions.assignCategories = draft.assignCategories;
   if (draft.markImportance) actions.markImportance = draft.markImportance as Importance;
-  return { displayName: draft.displayName.trim(), sequence, isEnabled: draft.isEnabled, conditions, actions };
+  const rule: MessageRule = { displayName: draft.displayName.trim(), sequence, isEnabled: draft.isEnabled, conditions, actions };
+  // An empty object clears the exceptions of an existing rule
+  if (Object.keys(exceptions).length > 0 || unmanagedKeys(original?.exceptions, []).length > 0) rule.exceptions = exceptions;
+  return rule;
 }
 
 export function draftHasCondition(draft: RuleDraft, original?: MessageRule): boolean {
-  return Boolean(draft.fromAddresses.length || splitList(draft.senderContains).length || splitList(draft.subjectContains).length || splitList(draft.bodyContains).length
-    || draft.importance || draft.hasAttachments || draft.sentToMe || unmanagedKeys(original?.conditions, MANAGED_CONDITIONS).length);
+  return hasPredicates(draft.conditions, original?.conditions);
 }
 
 export function draftHasAction(draft: RuleDraft, original?: MessageRule): boolean {
-  return Boolean(draft.moveToFolder || draft.copyToFolder || draft.markAsRead || draft.deleteMessage || draft.forwardTo.length
-    || draft.assignCategories.length || draft.markImportance || unmanagedKeys(original?.actions, MANAGED_ACTIONS).length);
+  return Boolean(draft.moveToFolder || draft.copyToFolder || draft.markAsRead || draft.deleteMessage || draft.permanentDelete || draft.forwardTo.length
+    || draft.forwardAsAttachmentTo.length || draft.redirectTo.length || draft.assignCategories.length || draft.markImportance
+    || unmanagedKeys(original?.actions, MANAGED_ACTIONS).length);
 }
 
 type T = (k: string, o?: any) => string;
 
+const names = (list: Recipient[]) => list.map(r => r.emailAddress?.name || r.emailAddress?.address).join(", ");
+const addresses = (list: Recipient[]) => list.map(r => r.emailAddress?.address).join(", ");
+
+function describePredicates(p: MessageRulePredicates, t: T): string[] {
+  const parts: string[] = [];
+  if (p.fromAddresses?.length) parts.push(t("from {{list}}", { list: names(p.fromAddresses) }));
+  if (p.sentToAddresses?.length) parts.push(t("to {{list}}", { list: names(p.sentToAddresses) }));
+  if (p.senderContains?.length) parts.push(t("sender contains {{list}}", { list: p.senderContains.join(", ") }));
+  if (p.recipientContains?.length) parts.push(t("recipient contains {{list}}", { list: p.recipientContains.join(", ") }));
+  if (p.subjectContains?.length) parts.push(t("subject contains {{list}}", { list: p.subjectContains.join(", ") }));
+  if (p.bodyContains?.length) parts.push(t("body contains {{list}}", { list: p.bodyContains.join(", ") }));
+  if (p.bodyOrSubjectContains?.length) parts.push(t("subject or body contains {{list}}", { list: p.bodyOrSubjectContains.join(", ") }));
+  if (p.headerContains?.length) parts.push(t("header contains {{list}}", { list: p.headerContains.join(", ") }));
+  if (p.importance) parts.push(t("importance is {{value}}", { value: p.importance }));
+  if (p.sensitivity) parts.push(t("sensitivity is {{value}}", { value: p.sensitivity }));
+  if (p.hasAttachments) parts.push(t("has attachments"));
+  if (p.messageActionFlag) parts.push(t("is flagged"));
+  if (p.sentToMe) parts.push(t("sent to me"));
+  if (p.sentOnlyToMe) parts.push(t("sent only to me"));
+  if (p.sentCcMe) parts.push(t("I'm on the Cc line"));
+  if (p.sentToOrCcMe) parts.push(t("I'm on the To or Cc line"));
+  if (p.notSentToMe) parts.push(t("I'm not on the To line"));
+  if (p.isMeetingRequest) parts.push(t("is a meeting invitation"));
+  if (p.isMeetingResponse) parts.push(t("is a meeting response"));
+  if (p.isAutomaticReply) parts.push(t("is an automatic reply"));
+  const min = p.withinSizeRange?.minimumSize;
+  const max = p.withinSizeRange?.maximumSize;
+  if (min) parts.push(t("at least {{size}} KB", { size: min }));
+  if (max) parts.push(t("at most {{size}} KB", { size: max }));
+  parts.push(...unmanagedKeys(p, MANAGED_PREDICATES).map(humanize));
+  return parts;
+}
+
 export function describeRule(rule: MessageRule, folderName: (id: string) => string, t: T): string {
-  const c = rule.conditions || {};
   const a = rule.actions || {};
-  const extra = unsupportedParts(rule);
-  const conds: string[] = [];
-  if (c.fromAddresses?.length) conds.push(t("from {{list}}", { list: c.fromAddresses.map(r => r.emailAddress?.name || r.emailAddress?.address).join(", ") }));
-  if (c.senderContains?.length) conds.push(t("sender contains {{list}}", { list: c.senderContains.join(", ") }));
-  if (c.subjectContains?.length) conds.push(t("subject contains {{list}}", { list: c.subjectContains.join(", ") }));
-  if (c.bodyContains?.length) conds.push(t("body contains {{list}}", { list: c.bodyContains.join(", ") }));
-  if (c.importance) conds.push(t("importance is {{value}}", { value: c.importance }));
-  if (c.hasAttachments) conds.push(t("has attachments"));
-  if (c.sentToMe) conds.push(t("sent to me"));
-  conds.push(...extra.conditions);
+  const conds = describePredicates(rule.conditions || {}, t);
   const acts: string[] = [];
   if (a.moveToFolder) acts.push(t("move to {{folder}}", { folder: folderName(a.moveToFolder) }));
   if (a.copyToFolder) acts.push(t("copy to {{folder}}", { folder: folderName(a.copyToFolder) }));
-  if (a.forwardTo?.length) acts.push(t("forward to {{list}}", { list: a.forwardTo.map(r => r.emailAddress?.address).join(", ") }));
+  if (a.forwardTo?.length) acts.push(t("forward to {{list}}", { list: addresses(a.forwardTo) }));
+  if (a.forwardAsAttachmentTo?.length) acts.push(t("forward as attachment to {{list}}", { list: addresses(a.forwardAsAttachmentTo) }));
+  if (a.redirectTo?.length) acts.push(t("redirect to {{list}}", { list: addresses(a.redirectTo) }));
   if (a.assignCategories?.length) acts.push(t("categorize as {{list}}", { list: a.assignCategories.join(", ") }));
   if (a.markAsRead) acts.push(t("mark as read"));
   if (a.markImportance) acts.push(t("mark importance {{value}}", { value: a.markImportance }));
   if (a.delete) acts.push(t("delete"));
-  acts.push(...extra.actions);
-  const exceptions = extra.exceptions ? ` (${t("with exceptions")})` : "";
+  if (a.permanentDelete) acts.push(t("delete permanently"));
+  acts.push(...unmanagedKeys(a, MANAGED_ACTIONS).map(humanize));
+  const excepts = describePredicates(rule.exceptions || {}, t);
+  const exceptions = excepts.length ? ` (${t("except if {{list}}", { list: excepts.join(" · ") })})` : "";
   return `${conds.join(" · ") || t("all messages")} → ${acts.join(", ")}${exceptions}`;
 }
