@@ -12,6 +12,7 @@ import { REMINDER_OPTIONS } from "../../../constants";
 import { dayjs } from "../../calendar/dates";
 import { MailboxSettingsStatus, Section, useMailboxSettingsReady } from "./GeneralSettings";
 import { buildWorkingHours, parseTimeOfDay, timeChoices } from "../workingHours";
+import { useUnsavedChanges } from "./UnsavedChanges";
 
 const DAYS: DayOfWeek[] = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"];
 const DAY_INDEX: Record<DayOfWeek, number> = { sunday: 0, monday: 1, tuesday: 2, wednesday: 3, thursday: 4, friday: 5, saturday: 6 };
@@ -31,6 +32,7 @@ export const CalendarSettings = () => {
   // Minutes after midnight
   const [start, setStart] = useState(prefs.workDayStart * 60);
   const [end, setEnd] = useState(Math.min(prefs.workDayEnd * 60, DAY_END));
+  const [edited, setEdited] = useState(false);
 
   // Mailbox working hours win over the local defaults
   useEffect(() => {
@@ -40,24 +42,28 @@ export const CalendarSettings = () => {
     const e = parseTimeOfDay(workingHours.endTime);
     if (s !== null) setStart(s);
     if (e !== null) setEnd(e);
+    setEdited(false);
   }, [workingHours]);
 
   const validHours = end > start;
 
   const changeStart = (value: number) => {
+    setEdited(true);
     setStart(value);
     // The end must stay after the start
     if (end <= value) setEnd(Math.min(value + 60, DAY_END));
   };
 
   const saveHours = async () => {
-    if (!ready || !validHours) return;
+    if (!ready || !validHours) return false;
     const result = await dispatch(saveWorkingHours(buildWorkingHours(workingHours, days, start, end, mailboxTimeZone)));
+    if (!saveWorkingHours.fulfilled.match(result)) return false;
     // Local prefs follow only once the server accepted the change
-    if (saveWorkingHours.fulfilled.match(result)) {
-      dispatch(updateCalendarPrefs({ workDays: days.map(d => DAY_INDEX[d]), workDayStart: Math.floor(start / 60), workDayEnd: Math.min(24, Math.ceil(end / 60)) }));
-    }
+    dispatch(updateCalendarPrefs({ workDays: days.map(d => DAY_INDEX[d]), workDayStart: Math.floor(start / 60), workDayEnd: Math.min(24, Math.ceil(end / 60)) }));
+    setEdited(false);
+    return true;
   };
+  useUnsavedChanges(edited, saveHours);
 
   return <>
     <Section title={t("Calendar appearance")}>
@@ -75,7 +81,7 @@ export const CalendarSettings = () => {
     </Section>
     <Section title={t("Working hours")} description={t("Hours outside your working time are shaded in the calendar. The setting is also stored in your mailbox so others see when you are available.")}>
       <MailboxSettingsStatus />
-      <ToggleButtonGroup value={days} onChange={(_e, v: DayOfWeek[]) => v.length && setDays(v)} size="small" sx={{ mb: 2, flexWrap: "wrap" }} aria-label={t("Work days")}>
+      <ToggleButtonGroup value={days} onChange={(_e, v: DayOfWeek[]) => { if (v.length) { setDays(v); setEdited(true); } }} size="small" sx={{ mb: 2, flexWrap: "wrap" }} aria-label={t("Work days")}>
         {DAYS.map(d => <ToggleButton key={d} value={d} sx={{ width: 48 }}>{dayjs().day(DAY_INDEX[d]).format("dd")}</ToggleButton>)}
       </ToggleButtonGroup>
       <Box sx={{ display: "flex", gap: 2, alignItems: "center", mb: 2 }}>
@@ -83,7 +89,7 @@ export const CalendarSettings = () => {
           {timeChoices(0, DAY_END - 29, [start]).map(m => <MenuItem key={m} value={m}>{timeLabel(m)}</MenuItem>)}
         </TextField>
         <Typography color="text.secondary">–</Typography>
-        <TextField select label={t("End time")} value={end} onChange={e => setEnd(Number(e.target.value))} sx={{ width: 140 }}>
+        <TextField select label={t("End time")} value={end} onChange={e => { setEnd(Number(e.target.value)); setEdited(true); }} sx={{ width: 140 }}>
           {timeChoices(start + 30, DAY_END, [end, DAY_END]).map(m => <MenuItem key={m} value={m}>{timeLabel(m)}</MenuItem>)}
         </TextField>
       </Box>

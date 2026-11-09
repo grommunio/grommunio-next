@@ -17,6 +17,7 @@ import { setDayjsLocale } from "../../calendar/dates";
 import { updatePrefs } from "../../mail/mailSlice";
 import { useAppContext } from "../../../azure/AppContext";
 import PersonAvatar from "../../../components/common/PersonAvatar";
+import { useUnsavedChanges } from "./UnsavedChanges";
 
 export const Section = ({ title, description, children }: { title: string; description?: string; children: React.ReactNode }) => (
   <Box sx={{ mb: 4 }}>
@@ -106,6 +107,8 @@ export const LanguageTimeSettings = () => {
     ...(timeFormat && timeFormat !== mailboxSettings.timeFormat && isValidFormat("time", locale, timeFormat) ? { timeFormat } : {}),
   };
   const dirty = Object.keys(changes).length > 0;
+  const save = async () => saveMailboxSettings.fulfilled.match(await dispatch(saveMailboxSettings(changes)));
+  useUnsavedChanges(ready && dirty, save);
   const loadedZones = timeZoneStandard === timeZoneStandardOf(mailboxSettings.timeZone) ? timeZones : [];
   // Keep the raw mailbox value selectable even if the list doesn't know it
   const zoneOptions = timeZone && !loadedZones.some(z => z.alias === timeZone) ? [{ alias: timeZone, displayName: timeZone }, ...loadedZones] : loadedZones;
@@ -139,7 +142,7 @@ export const LanguageTimeSettings = () => {
           </TextField>
         </Box>
         <Box>
-          <Button variant="contained" disabled={!ready || !dirty} onClick={() => dispatch(saveMailboxSettings(changes))}>{t("Save")}</Button>
+          <Button variant="contained" disabled={!ready || !dirty} onClick={save}>{t("Save")}</Button>
         </Box>
       </Box>
     </Section>

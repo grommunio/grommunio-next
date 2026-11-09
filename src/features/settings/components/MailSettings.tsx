@@ -19,6 +19,11 @@ import { browserTimeZone, dayjs, Dayjs, graphDateToDate } from "../../calendar/d
 import { MailboxSettingsStatus, Section, useMailboxSettingsReady } from "./GeneralSettings";
 import { externalReplyMessage } from "../autoReplies";
 import type { ConversationOrder, ReadingPanePosition } from "../../mail/types";
+import { pushAlertStack } from "../../alerts/alertsSlice";
+import { useUnsavedChanges } from "./UnsavedChanges";
+
+// Pasted images are embedded, a few of them would fill the browser storage and bloat every message
+const MAX_SIGNATURE_LENGTH = 1000000;
 
 // Honours the returned timeZone; values without one are UTC
 const fromGraphDate = (value: NullableOption<DateTimeTimeZone> | undefined): Dayjs =>
@@ -82,13 +87,29 @@ export const SignatureSettings = () => {
   const editorRef = useRef<any>(null);
   const [dirty, setDirty] = useState(false);
 
+  // Toast keys, translated by AlertStack:
+  // t("The signature is too large. Use smaller images.")
+  // t("The signature could not be saved.")
   const save = () => {
-    if (!editorRef.current) return;
-    dispatch(updatePrefs({ signature: purify(editorRef.current.getContent()) }));
+    if (!editorRef.current) return false;
+    const signature = purify(editorRef.current.getContent());
+    if (signature.length > MAX_SIGNATURE_LENGTH) {
+      dispatch(pushAlertStack({ message: "The signature is too large. Use smaller images.", severity: "error" }));
+      return false;
+    }
+    try {
+      dispatch(updatePrefs({ signature }));
+    } catch {
+      // The browser storage is full
+      dispatch(pushAlertStack({ message: "The signature could not be saved.", severity: "error" }));
+      return false;
+    }
     // Reset the editor's own flag too, otherwise onDirty never fires again
     editorRef.current.setDirty(false);
     setDirty(false);
+    return true;
   };
+  useUnsavedChanges(dirty, save);
 
   return (
     <Section title={t("Email signature")} description={t("The signature is stored in this browser and added to new messages and replies as configured below.")}>
@@ -135,8 +156,10 @@ export const AutoRepliesSettings = () => {
   // Kept in state: the external editor unmounts when hidden
   const [externalEdited, setExternalEdited] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [edited, setEdited] = useState(false);
 
   useEffect(() => {
+    setEdited(false);
     if (!current) return;
     setEnabled(current.status !== "disabled");
     setScheduled(current.status === "scheduled");
@@ -153,13 +176,14 @@ export const AutoRepliesSettings = () => {
   const externalInitial = useMemo(() => externalEdited ?? current?.externalReplyMessage ?? "", [current, showExternalEditor]);
 
   const changeStart = (value: Dayjs) => {
+    setEdited(true);
     setStart(value);
     // Keep the end after the start
     if (value.isValid() && !end.isAfter(value)) setEnd(value.add(1, "hour"));
   };
 
   const save = async () => {
-    if (!ready || (enabled && !validRange)) return;
+    if (!ready || (enabled && !validRange)) return false;
     const internal = internalRef.current ? purify(internalRef.current.getContent()) : current?.internalReplyMessage || "";
     const externalMsg = externalReplyMessage(sameExternal, internal, externalEdited === null ? null : purify(externalEdited), current?.externalReplyMessage);
     const setting: AutomaticRepliesSetting = {
@@ -173,9 +197,13 @@ export const AutoRepliesSettings = () => {
       } : {}),
     };
     setBusy(true);
-    await dispatch(saveAutomaticReplies(setting));
+    const saved = saveAutomaticReplies.fulfilled.match(await dispatch(saveAutomaticReplies(setting)));
     setBusy(false);
+    if (saved) setEdited(false);
+    return saved;
   };
+  useUnsavedChanges(edited, save);
+  const edit = <T,>(apply: (value: T) => void) => (value: T) => { apply(value); setEdited(true); };
 
   const editorInit = {
     language: tinymceLanguage(i18n.language),
@@ -191,35 +219,35 @@ export const AutoRepliesSettings = () => {
   return (
     <Section title={t("Automatic replies")} description={t("Let people know you are away. Replies are sent once per sender while automatic replies are on.")}>
       <MailboxSettingsStatus />
-      <FormControlLabel control={<Switch checked={enabled} onChange={e => setEnabled(e.target.checked)} />} label={t("Turn on automatic replies")} />
+      <FormControlLabel control={<Switch checked={enabled} onChange={e => edit(setEnabled)(e.target.checked)} />} label={t("Turn on automatic replies")} />
       <Box sx={{ opacity: enabled ? 1 : 0.5, display: "flex", flexDirection: "column", gap: 1.5, mt: 1 }}>
-        <FormControlLabel disabled={disabled} control={<Checkbox checked={scheduled} onChange={e => setScheduled(e.target.checked)} />} label={t("Send replies only during a time period")} />
+        <FormControlLabel disabled={disabled} control={<Checkbox checked={scheduled} onChange={e => edit(setScheduled)(e.target.checked)} />} label={t("Send replies only during a time period")} />
         {scheduled && (
           <LocalizationProvider dateAdapter={AdapterDayjs} adapterLocale={dayjs.locale()}>
             <Box sx={{ display: "flex", gap: 2, flexWrap: "wrap" }}>
               <DateTimePicker label={t("Start time")} value={start} onChange={v => v && changeStart(v)} disabled={disabled} slotProps={{ textField: { size: "small" } }} />
-              <DateTimePicker label={t("End time")} value={end} onChange={v => v && setEnd(v)} minDateTime={start} disabled={disabled}
+              <DateTimePicker label={t("End time")} value={end} onChange={v => v && edit(setEnd)(v)} minDateTime={start} disabled={disabled}
                 slotProps={{ textField: { size: "small", error: !validRange, helperText: validRange ? undefined : t("The end time must be after the start time") } }} />
             </Box>
           </LocalizationProvider>
         )}
         <Typography variant="subtitle2">{t("Reply inside my organization")}</Typography>
         <Box sx={{ "& .tox-tinymce": { borderRadius: 1 } }}>
-          <Editor key={"i" + (current?.internalReplyMessage || "").length} tinymceScriptSrc={TINYMCE_SCRIPT_SRC} onInit={(_e, ed) => { internalRef.current = ed; }} initialValue={current?.internalReplyMessage || ""} init={editorInit} disabled={disabled} />
+          <Editor key={"i" + (current?.internalReplyMessage || "").length} tinymceScriptSrc={TINYMCE_SCRIPT_SRC} onInit={(_e, ed) => { internalRef.current = ed; }} onDirty={() => setEdited(true)} initialValue={current?.internalReplyMessage || ""} init={editorInit} disabled={disabled} />
         </Box>
         <FormControl disabled={disabled}>
           <FormLabel sx={{ fontSize: 14, fontWeight: 600, color: "text.primary" }}>{t("Reply to people outside my organization")}</FormLabel>
-          <RadioGroup value={external} onChange={e => setExternal(e.target.value as typeof external)}>
+          <RadioGroup value={external} onChange={e => edit(setExternal)(e.target.value as typeof external)}>
             <FormControlLabel value="none" control={<Radio size="small" />} label={t("Don't send replies outside my organization")} />
             <FormControlLabel value="contactsOnly" control={<Radio size="small" />} label={t("Send replies only to my contacts")} />
             <FormControlLabel value="all" control={<Radio size="small" />} label={t("Send replies to everyone")} />
           </RadioGroup>
         </FormControl>
         {external !== "none" && <>
-          <FormControlLabel disabled={disabled} control={<Checkbox checked={sameExternal} onChange={e => setSameExternal(e.target.checked)} />} label={t("Use the same message for people outside my organization")} />
+          <FormControlLabel disabled={disabled} control={<Checkbox checked={sameExternal} onChange={e => edit(setSameExternal)(e.target.checked)} />} label={t("Use the same message for people outside my organization")} />
           {!sameExternal && (
             <Box sx={{ "& .tox-tinymce": { borderRadius: 1 } }}>
-              <Editor key={"e" + (current?.externalReplyMessage || "").length} tinymceScriptSrc={TINYMCE_SCRIPT_SRC} onEditorChange={value => setExternalEdited(value)} initialValue={externalInitial} init={editorInit} disabled={disabled} />
+              <Editor key={"e" + (current?.externalReplyMessage || "").length} tinymceScriptSrc={TINYMCE_SCRIPT_SRC} onEditorChange={value => setExternalEdited(value)} onDirty={() => setEdited(true)} initialValue={externalInitial} init={editorInit} disabled={disabled} />
             </Box>
           )}
         </>}

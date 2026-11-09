@@ -4,7 +4,7 @@
 import { Box, Dialog, IconButton, List, ListItemButton, ListItemIcon, ListItemText, ListSubheader, Typography, useMediaQuery } from "@mui/material";
 import { AccountCircleOutlined, ArrowBack, CalendarMonthOutlined, Close, KeyboardOutlined, LabelOutlined, LanguageOutlined, NotificationsOutlined, PaletteOutlined, ReplyAllOutlined, RuleOutlined, ViewSidebarOutlined, DrawOutlined } from "@mui/icons-material";
 import { useTheme } from "@mui/material/styles";
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useTypeDispatch, useTypeSelector } from "../../../store";
 import { loadMailboxSettings } from "../settingsSlice";
@@ -13,6 +13,7 @@ import { AutoRepliesSettings, MailLayoutSettings, SignatureSettings } from "./Ma
 import { RulesSettings } from "./RulesSettings";
 import { CalendarSettings } from "./CalendarSettings";
 import { CategoriesSettings } from "./CategoriesSettings";
+import { SaveHandler, UnsavedChangesContext, UnsavedChangesDialog } from "./UnsavedChanges";
 
 export type SettingsPage =
   | "appearance" | "language" | "notifications" | "shortcuts" | "account"
@@ -85,11 +86,27 @@ const SettingsDialog = ({ open, onClose, initialPage = "appearance" }: SettingsD
   useEffect(() => { if (open) { setPage(initialPage); setShowNav(true); } }, [open, initialPage]);
   useEffect(() => { if (open && !loaded) dispatch(loadMailboxSettings()); }, [open]);
 
+  // Set while the open page has edits that were not saved
+  const unsaved = useRef<SaveHandler | null>(null);
+  const registerUnsaved = useCallback((save: SaveHandler | null) => { unsaved.current = save; }, []);
+  const [pendingLeave, setPendingLeave] = useState<(() => void) | null>(null);
+
+  // Leaving a page unmounts it together with its form state
+  const leave = (action: () => void) => {
+    if (unsaved.current) setPendingLeave(() => action);
+    else action();
+  };
+  const selectPage = (key: SettingsPage) => {
+    if (key === page) setShowNav(false);
+    else leave(() => { setPage(key); setShowNav(false); });
+  };
+  const close = () => leave(onClose);
+
   const Page = PAGES[page];
   const current = NAV.flatMap(g => g.items).find(i => i.key === page);
 
   return (
-    <Dialog open={open} onClose={onClose} maxWidth="lg" fullWidth fullScreen={isMobile} PaperProps={{ "aria-label": t("Settings"), sx: { height: isMobile ? "100%" : "min(760px, 92vh)", display: "flex", flexDirection: "row", overflow: "hidden" } }}>
+    <Dialog open={open} onClose={close} maxWidth="lg" fullWidth fullScreen={isMobile} PaperProps={{ "aria-label": t("Settings"), sx: { height: isMobile ? "100%" : "min(760px, 92vh)", display: "flex", flexDirection: "row", overflow: "hidden" } }}>
       {(!isMobile || showNav) && (
         <Box sx={{ width: isMobile ? "100%" : 240, flexShrink: 0, borderRight: isMobile ? 0 : 1, borderColor: "divider", bgcolor: "background.default", overflowY: "auto" }}>
           <Typography variant="h6" sx={{ px: 2, pt: 2, pb: 1 }}>{t("Settings")}</Typography>
@@ -98,7 +115,7 @@ const SettingsDialog = ({ open, onClose, initialPage = "appearance" }: SettingsD
               <Box key={group.group}>
                 <ListSubheader disableSticky sx={{ bgcolor: "transparent", lineHeight: "32px" }}>{t(group.group)}</ListSubheader>
                 {group.items.map(item => (
-                  <ListItemButton key={item.key} selected={item.key === page} onClick={() => { setPage(item.key); setShowNav(false); }} sx={{ mx: 1, borderRadius: 1.5 }}>
+                  <ListItemButton key={item.key} selected={item.key === page} onClick={() => selectPage(item.key)} sx={{ mx: 1, borderRadius: 1.5 }}>
                     <ListItemIcon sx={{ minWidth: 32 }}>{item.icon}</ListItemIcon>
                     <ListItemText primary={t(item.label)} />
                   </ListItemButton>
@@ -111,15 +128,23 @@ const SettingsDialog = ({ open, onClose, initialPage = "appearance" }: SettingsD
       {(!isMobile || !showNav) && (
         <Box sx={{ flex: 1, minWidth: 0, display: "flex", flexDirection: "column" }}>
           <Box sx={{ display: "flex", alignItems: "center", px: 3, py: 1.5, borderBottom: 1, borderColor: "divider" }}>
-            {isMobile && <IconButton onClick={() => setShowNav(true)} sx={{ mr: 1 }} aria-label={t("Back")}><ArrowBack /></IconButton>}
+            {isMobile && <IconButton onClick={() => leave(() => setShowNav(true))} sx={{ mr: 1 }} aria-label={t("Back")}><ArrowBack /></IconButton>}
             <Typography variant="h6" sx={{ flex: 1 }}>{current ? t(current.label) : ""}</Typography>
-            <IconButton onClick={onClose} aria-label={t("Close")}><Close /></IconButton>
+            <IconButton onClick={close} aria-label={t("Close")}><Close /></IconButton>
           </Box>
           <Box sx={{ flex: 1, overflowY: "auto", px: 3, py: 2.5 }}>
-            <Page />
+            <UnsavedChangesContext.Provider value={registerUnsaved}>
+              <Page />
+            </UnsavedChangesContext.Provider>
           </Box>
         </Box>
       )}
+      <UnsavedChangesDialog
+        open={Boolean(pendingLeave)}
+        onSave={() => unsaved.current ? unsaved.current() : true}
+        onDiscard={() => { pendingLeave?.(); setPendingLeave(null); }}
+        onClose={() => setPendingLeave(null)}
+      />
     </Dialog>
   );
 };
