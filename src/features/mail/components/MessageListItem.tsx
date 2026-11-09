@@ -11,7 +11,7 @@ import { memo, MouseEvent } from "react";
 import { useTranslation } from "react-i18next";
 import type { EventMessage, Message, OutlookCategory } from "microsoft-graph";
 import PersonAvatar from "../../../components/common/PersonAvatar";
-import { formatListDate, previewText, recipientsSummary, senderAddress, senderName } from "../utils";
+import { formatListDate, isMeetingMessage, previewText, recipientsSummary, senderAddress, senderName } from "../utils";
 import { categoryColor } from "../categories";
 import CategoryDot from "./CategoryDot";
 
@@ -47,7 +47,7 @@ function meetingIcon(message: Message) {
   case "meetingTenativelyAccepted": return <QuestionMark fontSize="inherit" />;
   case "meetingDeclined":
   case "meetingCancelled": return <EventBusy fontSize="inherit" />;
-  default: return null;
+  default: return isMeetingMessage(message) ? <Event fontSize="inherit" /> : null;
   }
 }
 

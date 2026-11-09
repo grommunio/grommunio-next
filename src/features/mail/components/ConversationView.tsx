@@ -43,6 +43,7 @@ const ConversationView = ({ message, currentFolderId, onBack, onMore, onBodyHtml
     return sortConversationMessages(all, order);
   }, [found, message, order]);
   const scrollRef = useRef<HTMLDivElement>(null);
+  const listRef = useRef<HTMLDivElement>(null);
   const itemRefs = useRef<Record<string, HTMLElement | null>>({});
   const bodies = useRef<Record<string, string>>({});
   const seen = useRef<{ conversationId?: string; ids: Set<string> }>({ ids: new Set() });
@@ -64,20 +65,55 @@ const ConversationView = ({ message, currentFolderId, onBack, onMore, onBodyHtml
     }
   }, [conversationId, idsKey]);
 
+  const scrollToOpened = () => {
+    const item = itemRefs.current[message.id!];
+    const root = scrollRef.current;
+    if (!item || !root) return;
+    // The first item sits below the subject: keep that visible
+    if (messages[0]?.id === message.id) root.scrollTo({ top: 0 });
+    else item.scrollIntoView({ block: "start" });
+    expectedTop.current = root.scrollTop;
+  };
+  const scrollToOpenedRef = useRef(scrollToOpened);
+  scrollToOpenedRef.current = scrollToOpened;
+  // Bodies above grow while they load: stay on the opened message until the user scrolls
+  const following = useRef(false);
+  const expectedTop = useRef(0);
+
   // Opening another message of the conversation expands it and scrolls to it
   useEffect(() => {
     setExpandedState(prev => prev.conversationId === conversationId && prev.ids.has(message.id!) ? prev :
       { conversationId, ids: new Set([...(prev.conversationId === conversationId ? prev.ids : []), message.id!]) });
-    const frame = requestAnimationFrame(() => {
-      const item = itemRefs.current[message.id!];
-      const root = scrollRef.current;
-      if (!item || !root) return;
-      // The first item sits below the subject: keep that visible
-      if (messages[0]?.id === message.id) root.scrollTo({ top: 0 });
-      else item.scrollIntoView({ block: "start" });
-    });
-    return () => cancelAnimationFrame(frame);
+    following.current = true;
   }, [conversationId, message.id]);
+
+  // Also when the rest of the conversation arrives
+  useEffect(() => {
+    if (!following.current) return;
+    const frame = requestAnimationFrame(() => scrollToOpenedRef.current());
+    return () => cancelAnimationFrame(frame);
+  }, [conversationId, message.id, idsKey]);
+
+  useEffect(() => {
+    const root = scrollRef.current;
+    const list = listRef.current;
+    if (!root || !list) return;
+    const stop = () => { following.current = false; };
+    const events = ["wheel", "touchmove", "pointerdown", "keydown"] as const;
+    events.forEach(name => root.addEventListener(name, stop, { passive: true }));
+    // Wheel events over a message body stay in its frame, only the scroll position tells
+    const onScroll = () => { if (Math.abs(root.scrollTop - expectedTop.current) > 2) stop(); };
+    root.addEventListener("scroll", onScroll, { passive: true });
+    const observer = "ResizeObserver" in window ? new ResizeObserver(() => {
+      if (following.current) scrollToOpenedRef.current();
+    }) : undefined;
+    observer?.observe(list);
+    return () => {
+      events.forEach(name => root.removeEventListener(name, stop));
+      root.removeEventListener("scroll", onScroll);
+      observer?.disconnect();
+    };
+  }, []);
 
   const expandedIds = useMemo(() => messages.filter(m => expanded.has(m.id!)).map(m => m.id!), [messages, expanded]);
   useMarkAsRead(expandedIds, conversationId);
@@ -119,7 +155,7 @@ const ConversationView = ({ message, currentFolderId, onBack, onMore, onBodyHtml
           {t("Not all messages of this conversation could be loaded.")}
         </Alert>
       )}
-      <Box sx={{ px: { xs: 1, md: 2 }, pb: 2, display: "flex", flexDirection: "column", gap: 1 }}>
+      <Box ref={listRef} sx={{ px: { xs: 1, md: 2 }, pb: 2, display: "flex", flexDirection: "column", gap: 1 }}>
         {messages.map(m => {
           const id = m.id!;
           const open = expanded.has(id);

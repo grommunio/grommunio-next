@@ -1,13 +1,17 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import * as graph from "../../../api/graph";
-import { getMessagesById, messageBatch, moveMessages } from "../../../api/messages";
+import { addFileAttachment, getMessage, getMessagesById, messageBatch, moveMessages } from "../../../api/messages";
 
 vi.mock("../../../api/graph", async importOriginal => ({
   ...await importOriginal<typeof import("../../../api/graph")>(),
   batch: vi.fn(),
+  get: vi.fn(),
+  post: vi.fn(),
 }));
 
 const batch = vi.mocked(graph.batch);
+const get = vi.mocked(graph.get);
+const post = vi.mocked(graph.post);
 const requests = (n: number) => Array.from({ length: n }, (_, i) => ({ id: String(i), method: "DELETE" as const, url: `/me/messages/m${i}` }));
 
 beforeEach(() => vi.resetAllMocks());
@@ -50,5 +54,47 @@ describe("getMessagesById", () => {
     ]);
     expect(await getMessagesById(["a", "b", "c"])).toEqual({ a: { id: "a", subject: "A" }, b: null });
     expect(batch.mock.calls[0][0][0].url).toMatch(/^\/me\/messages\/a\?\$select=id,/);
+  });
+});
+
+describe("getMessage", () => {
+  it("loads the meeting properties of event messages with a second request", async () => {
+    get
+      .mockResolvedValueOnce({ id: "m1", subject: "Lunch", "@odata.type": "#microsoft.graph.eventMessageRequest" })
+      .mockResolvedValueOnce({ id: "m1", subject: "ignored", meetingMessageType: "meetingRequest", isAllDay: false, startDateTime: { dateTime: "2024-09-01T10:00:00", timeZone: "UTC" } });
+    const message: any = await getMessage("m1");
+    expect(get).toHaveBeenCalledTimes(2);
+    expect(get.mock.calls[1]).toEqual(["/me/messages/m1"]);
+    expect(message.subject).toBe("Lunch");
+    expect(message.meetingMessageType).toBe("meetingRequest");
+    expect(message.startDateTime.dateTime).toBe("2024-09-01T10:00:00");
+  });
+
+  it("asks once for ordinary mail", async () => {
+    get.mockResolvedValueOnce({ id: "m2", "@odata.type": "#microsoft.graph.message" });
+    await getMessage("m2");
+    expect(get).toHaveBeenCalledTimes(1);
+  });
+
+  it("still returns the message when the meeting properties cannot be loaded", async () => {
+    get.mockResolvedValueOnce({ id: "m3", "@odata.type": "#microsoft.graph.eventMessage" }).mockRejectedValueOnce(new graph.ApiError("nope", 500));
+    expect((await getMessage("m3")).id).toBe("m3");
+  });
+});
+
+describe("addFileAttachment", () => {
+  it("reports the progress of an upload session", async () => {
+    post.mockResolvedValueOnce({ uploadUrl: "https://upload.example/session" });
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce({ ok: true, status: 200, headers: new Headers() })
+      .mockResolvedValueOnce({ ok: true, status: 201, headers: new Headers({ Location: "https://x/Attachments('att1')" }) });
+    vi.stubGlobal("fetch", fetchMock);
+    const file = new File([new Uint8Array(5 * 1024 * 1024)], "big.bin");
+    const progress: number[] = [];
+    const result = await addFileAttachment("d1", file, false, undefined, fraction => progress.push(fraction));
+    vi.unstubAllGlobals();
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(progress).toEqual([0.8, 1]);
+    expect(result.id).toBe("att1");
   });
 });

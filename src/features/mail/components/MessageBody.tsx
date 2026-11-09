@@ -13,11 +13,13 @@ import { useTypeSelector } from "../../../store";
 type MessageBodyProps = {
   message: Message;
   inlineAttachments: Attachment[];
+  // Inline images are still being fetched
+  inlinePending?: boolean;
   onHtml?: (html: string) => void;
 };
 
 // Sandboxed without allow-scripts, the iframe grows with its content
-const MessageBody = ({ message, inlineAttachments, onHtml }: MessageBodyProps) => {
+const MessageBody = ({ message, inlineAttachments, inlinePending, onHtml }: MessageBodyProps) => {
   const { t } = useTranslation();
   const theme = useTheme();
   const frameRef = useRef<HTMLIFrameElement>(null);
@@ -35,8 +37,9 @@ const MessageBody = ({ message, inlineAttachments, onHtml }: MessageBodyProps) =
     dark,
     keepColors: showOriginal,
     inlineAttachments,
+    inlinePending,
     blockRemote: blockImages,
-  }), [message.id, message.body?.content, dark, showOriginal, inlineAttachments, blockImages]);
+  }), [message.id, message.body?.content, dark, showOriginal, inlineAttachments, inlinePending, blockImages]);
 
   // Printing always uses the light version, dark text would vanish on paper
   const printable = useMemo(() => dark ? prepareMailHtml(message.body?.content || "", {
@@ -53,6 +56,7 @@ const MessageBody = ({ message, inlineAttachments, onHtml }: MessageBodyProps) =
     const frame = frameRef.current;
     if (!frame) return;
     let observer: ResizeObserver | undefined;
+    let keyDocument: Document | undefined;
     const timers: ReturnType<typeof setTimeout>[] = [];
     // The root element is at least as high as the frame, so measure the body
     const measure = () => {
@@ -63,9 +67,20 @@ const MessageBody = ({ message, inlineAttachments, onHtml }: MessageBodyProps) =
       const h = Math.ceil(Math.max(doc.body.scrollHeight, doc.body.getBoundingClientRect().height) + margins);
       if (h > 0) setHeight(h + 8);
     };
+    // Keys pressed inside the frame never reach the window, hand them to the app's shortcuts
+    const onKey = (e: KeyboardEvent) => {
+      // Copy, select all and browser shortcuts belong to the frame
+      if (e.ctrlKey || e.metaKey || e.key === "Tab") return;
+      if ((e.key === "Enter" || e.key === " ") && (e.target as Element | null)?.closest?.("a[href], summary")) return;
+      const forwarded = new KeyboardEvent("keydown", { key: e.key, code: e.code, shiftKey: e.shiftKey, altKey: e.altKey, bubbles: true, cancelable: true });
+      if (!frame.dispatchEvent(forwarded)) e.preventDefault();
+    };
     const onLoad = () => {
       const doc = frame.contentDocument;
       if (!doc?.documentElement) return;
+      keyDocument?.removeEventListener("keydown", onKey);
+      keyDocument = doc;
+      doc.addEventListener("keydown", onKey);
       // A new document: collapse the frame first so the height can also shrink
       const previous = frame.style.height;
       frame.style.height = "0px";
@@ -82,6 +97,7 @@ const MessageBody = ({ message, inlineAttachments, onHtml }: MessageBodyProps) =
     frame.addEventListener("load", onLoad);
     return () => {
       frame.removeEventListener("load", onLoad);
+      keyDocument?.removeEventListener("keydown", onKey);
       observer?.disconnect();
       timers.forEach(clearTimeout);
     };
@@ -89,10 +105,12 @@ const MessageBody = ({ message, inlineAttachments, onHtml }: MessageBodyProps) =
 
   return (
     <Box>
-      {dark && !showOriginal && (
+      {dark && (
         <Typography variant="caption" color="text.secondary" sx={{ display: "block", mb: 1 }}>
-          {t("Colors were adjusted for dark mode.")}{" "}
-          <Link component="button" variant="caption" onClick={() => setOriginalFor(message.id!)}>{t("Show original")}</Link>
+          {showOriginal ? t("Showing the original colors.") : t("Colors were adjusted for dark mode.")}{" "}
+          <Link component="button" variant="caption" onClick={() => setOriginalFor(showOriginal ? undefined : message.id!)}>
+            {showOriginal ? t("Adjust for dark mode") : t("Show original")}
+          </Link>
         </Typography>
       )}
       {prepared.blockedRemote > 0 && (
@@ -115,7 +133,7 @@ const MessageBody = ({ message, inlineAttachments, onHtml }: MessageBodyProps) =
         srcDoc={prepared.html}
         sandbox="allow-same-origin allow-popups allow-popups-to-escape-sandbox"
         referrerPolicy="no-referrer"
-        style={{ width: "100%", height, border: "none", display: "block", colorScheme: dark ? "dark" : "light", background: "transparent" }}
+        style={{ width: "100%", height, border: "none", display: "block", colorScheme: dark && !showOriginal ? "dark" : "light", background: "transparent" }}
       />
     </Box>
   );

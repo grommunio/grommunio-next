@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // SPDX-FileCopyrightText: 2024 grommunio GmbH
 
+import type { Attachment, Message } from "microsoft-graph";
 import { client, normalizeError } from "../../api/graph";
 import { getAttachment, getAttachments } from "../../api/messages";
 import { base64ToBytes, inlineCandidates, normalizeCid } from "./utils";
@@ -25,4 +26,23 @@ export async function loadInlineImageUrls(messageId: string): Promise<Map<string
     urls.set(normalizeCid(file.contentId), URL.createObjectURL(blob));
   });
   return urls;
+}
+
+// Attachment lists of opened messages, with the content of inline images.
+// Re-opening a message must not load them again and re-render the body.
+const CACHE_SIZE = 30;
+const attachmentCache = new Map<string, Attachment[]>();
+
+// Only drafts change their attachments
+export const attachmentCacheKey = (message: Message) => message.isDraft ? `${message.id}|${message.lastModifiedDateTime || ""}` : message.id || "";
+
+export function cachedAttachments(key: string): Attachment[] | undefined {
+  return attachmentCache.get(key);
+}
+
+export function cacheAttachments(key: string, list: Attachment[]) {
+  attachmentCache.delete(key);
+  attachmentCache.set(key, list);
+  // Oldest entries first
+  while (attachmentCache.size > CACHE_SIZE) attachmentCache.delete(attachmentCache.keys().next().value as string);
 }

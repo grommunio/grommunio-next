@@ -13,8 +13,8 @@ import MeetingCard from "./MeetingCard";
 import { useTypeDispatch, useTypeSelector } from "../../../store";
 import { loadMessageDetails } from "../mailSlice";
 import { getAttachment, getAttachments } from "../../../api/messages";
-import { getAttachmentRaw } from "../attachments";
-import { formatFullDate, formatRecipient, inlineCandidates, isMeetingMessage, recipientName, senderAddress, senderName, flagDueDate } from "../utils";
+import { attachmentCacheKey, cacheAttachments, cachedAttachments, getAttachmentRaw } from "../attachments";
+import { formatFullDate, formatRecipient, inlineCandidates, hasMeetingDetails, recipientName, senderAddress, senderName, flagDueDate } from "../utils";
 import { categoryColor } from "../categories";
 import CategoryDot from "./CategoryDot";
 
@@ -126,15 +126,23 @@ export const MessageHeader = ({ message, onReply, onReplyAll, onForward, onMore,
   );
 };
 
+const NO_ATTACHMENTS: Attachment[] = [];
+
 export const MessageContent = ({ message, onBodyHtml }: { message: Message; onBodyHtml?: (html: string) => void }) => {
   const { t } = useTranslation();
   const dispatch = useTypeDispatch();
   const loaded = useTypeSelector(state => state.mail.loadedDetails[message.id!]);
   const loading = useTypeSelector(state => state.mail.loadingDetails[message.id!]);
   const error = useTypeSelector(state => state.mail.detailsError[message.id!]);
-  const [attachments, setAttachments] = useState<Attachment[]>([]);
+  const cacheKey = attachmentCacheKey(message);
+  const [fetched, setFetched] = useState<{ key: string; list: Attachment[]; complete: boolean }>();
   const [attachmentsFailed, setAttachmentsFailed] = useState(false);
   const [attachmentsTry, setAttachmentsTry] = useState(0);
+  const needsInline = /cid:/i.test(message.body?.content || "");
+  const current = fetched?.key === cacheKey ? fetched : undefined;
+  const cached = cachedAttachments(cacheKey);
+  const attachments = cached || current?.list || NO_ATTACHMENTS;
+  const inlinePending = needsInline && !cached && !attachmentsFailed;
 
   useEffect(() => {
     if (!loaded && !error) dispatch(loadMessageDetails(message.id!));
@@ -143,24 +151,25 @@ export const MessageContent = ({ message, onBodyHtml }: { message: Message; onBo
   // Metadata first, content only for inline cid: attachments
   useEffect(() => {
     let cancelled = false;
-    setAttachments([]);
     setAttachmentsFailed(false);
-    const needsInline = /cid:/i.test(message.body?.content || "");
     if (!message.hasAttachments && !needsInline) return;
-    if (!loaded) return;
+    if (!loaded || cachedAttachments(cacheKey)) return;
     (async () => {
-      const list = await getAttachments(message.id!);
+      let list = await getAttachments(message.id!);
       if (cancelled) return;
-      setAttachments(list);
-      if (!needsInline) return;
-      const inline = inlineCandidates(list);
-      const withContent = await Promise.all(inline.map(a => getAttachment(message.id!, a.id!).catch(() => a)));
-      if (cancelled) return;
-      const byId = new Map(withContent.map(a => [a.id, a]));
-      setAttachments(list.map(a => byId.get(a.id) || a));
+      if (needsInline) {
+        setFetched({ key: cacheKey, list, complete: false });
+        const inline = inlineCandidates(list);
+        const withContent = await Promise.all(inline.map(a => getAttachment(message.id!, a.id!).catch(() => a)));
+        if (cancelled) return;
+        const byId = new Map(withContent.map(a => [a.id, a]));
+        list = list.map(a => byId.get(a.id) || a);
+      }
+      cacheAttachments(cacheKey, list);
+      setFetched({ key: cacheKey, list, complete: true });
     })().catch(() => { if (!cancelled) setAttachmentsFailed(true); });
     return () => { cancelled = true; };
-  }, [message.id, loaded, attachmentsTry]);
+  }, [cacheKey, loaded, attachmentsTry]);
 
   const inlineAttachments = useMemo(() => attachments.filter(a => a.isInline || (a as FileAttachment).contentId), [attachments]);
 
@@ -173,7 +182,7 @@ export const MessageContent = ({ message, onBodyHtml }: { message: Message; onBo
   const fetchRaw = (attachment: Attachment) => getAttachmentRaw(message.id!, attachment.id!);
 
   return <>
-    {isMeetingMessage(message) && <MeetingCard key={message.id} message={message as EventMessage} />}
+    {hasMeetingDetails(message) && <MeetingCard key={message.id} message={message as EventMessage} />}
     {attachmentsFailed && (
       <Alert severity="warning" sx={{ mb: 2 }} action={<Button color="inherit" size="small" onClick={() => setAttachmentsTry(n => n + 1)}>{t("Try again")}</Button>}>
         {t("The attachments could not be loaded.")}
@@ -187,7 +196,7 @@ export const MessageContent = ({ message, onBodyHtml }: { message: Message; onBo
         {t("The message could not be loaded.")} {error}
       </Alert>
     ) : (
-      <MessageBody message={message} inlineAttachments={inlineAttachments} onHtml={onBodyHtml} />
+      <MessageBody message={message} inlineAttachments={inlineAttachments} inlinePending={inlinePending} onHtml={onBodyHtml} />
     )}
   </>;
 };

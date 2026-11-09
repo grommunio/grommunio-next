@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: 2020-2024 grommunio GmbH
 
 import { PageCollection } from "@microsoft/microsoft-graph-client";
-import { Attachment, EmailAddress, FileAttachment, Message, OutlookCategory } from "microsoft-graph";
+import { Attachment, EmailAddress, EventMessage, FileAttachment, Message, OutlookCategory } from "microsoft-graph";
 import { fileToBase64 } from "../utils";
 import { MessageCategory, MessageListParams } from "../types/messages";
 import { ApiError, batch, BatchRequest, BatchResponse, client, del, get, getAll, getBlob, getNextPage, getPage, normalizeError, odataString, Page, patch, post, quoteSearch, request } from "./graph";
@@ -73,8 +73,23 @@ export async function getUserMessages(folderid = 'inbox', params: MessageListPar
   return { value: page.value, "@odata.count": page.count, "@odata.nextLink": page.nextLink };
 }
 
+const EVENT_MESSAGE_PROPERTIES = ["meetingMessageType", "startDateTime", "endDateTime", "location", "isAllDay", "type", "recurrence", "isOutOfDate"] as const;
+
+export function isEventMessage(message: Message): boolean {
+  return ((message as { "@odata.type"?: string })["@odata.type"] || "").startsWith("#microsoft.graph.eventMessage");
+}
+
+// $select only takes base message properties, the meeting ones need a second, unselected request
 export async function getMessage(id: string): Promise<Message> {
-  return get<Message>(`/me/messages/${id}`, { select: MESSAGE_DETAIL_SELECT, headers: HTML_BODY_HEADER });
+  const message = await get<Message>(`/me/messages/${id}`, { select: MESSAGE_DETAIL_SELECT, headers: HTML_BODY_HEADER });
+  if (!isEventMessage(message)) return message;
+  const full = await get<EventMessage>(`/me/messages/${id}`).catch(() => null);
+  if (!full) return message;
+  const meeting: Partial<EventMessage> = {};
+  EVENT_MESSAGE_PROPERTIES.forEach(key => {
+    if (full[key] !== undefined) (meeting as Record<string, unknown>)[key] = full[key];
+  });
+  return { ...message, ...meeting };
 }
 
 export async function getMessageSource(id: string): Promise<string> {
@@ -353,7 +368,10 @@ export async function deleteAttachment(messageId: string, attachmentId: string):
 const SMALL_ATTACHMENT_LIMIT = 3 * 1024 * 1024;
 const UPLOAD_CHUNK = 4 * 1024 * 1024;
 
-export async function addFileAttachment(messageId: string, file: File, isInline = false, contentId?: string): Promise<Attachment> {
+// onProgress gets the uploaded fraction, only upload sessions report steps in between
+export async function addFileAttachment(
+  messageId: string, file: File, isInline = false, contentId?: string, onProgress?: (fraction: number) => void,
+): Promise<Attachment> {
   if (file.size <= SMALL_ATTACHMENT_LIMIT) {
     return post<Attachment>(`/me/messages/${messageId}/attachments`, {
       "@odata.type": "#microsoft.graph.fileAttachment",
@@ -398,6 +416,7 @@ export async function addFileAttachment(messageId: string, file: File, isInline 
         result = { ...result, id: location?.match(/Attachments\('([^']+)'\)/)?.[1] || location?.split("/").pop() };
       }
       offset = end;
+      onProgress?.(offset / file.size);
     }
   } catch (err) {
     // don't leave a dangling upload session on the draft

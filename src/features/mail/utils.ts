@@ -131,7 +131,15 @@ export function recipientsSummary(message: Message): string {
   return names.join(", ");
 }
 
+// Graph always names the derived type, its properties are missing when $select is used
 export function isMeetingMessage(message: Message): boolean {
+  const type = (message as EventMessage).meetingMessageType;
+  if (type) return type !== "none";
+  return ((message as { "@odata.type"?: string })["@odata.type"] || "").startsWith("#microsoft.graph.eventMessage");
+}
+
+// Time and place are only there once the meeting properties were loaded
+export function hasMeetingDetails(message: Message): boolean {
   const type = (message as EventMessage).meetingMessageType;
   return Boolean(type && type !== "none");
 }
@@ -194,11 +202,27 @@ const BASE_STYLE = `
   a { color: #1d4b99; }
 `;
 
+const LIGHT_STYLE = `
+  :root { color-scheme: light; }
+`;
+
+// A frame whose color scheme differs from the page gets an opaque canvas
 const DARK_STYLE = `
+  :root { color-scheme: dark; }
   body { color: #e7e9ec; background: transparent; }
   a { color: #7fb2ff; }
   blockquote { border-left-color: #555; }
 `;
+
+// Unchanged mail on a dark page: the paper it was written for
+const ORIGINAL_STYLE = `
+  :root { color-scheme: light; }
+  html { background: #fff; }
+  body { background: #fff; color: #000; padding: 12px; }
+`;
+
+// Keeps the layout until the attachment content is there
+const PENDING_IMAGE = "data:image/gif;base64,R0lGODlhAQABAAAAACH5BAEKAAEALAAAAAABAAEAAAICTAEAOw==";
 
 // Separate instance so the new-tab link hook doesn't leak into compose sanitizing
 let readPurifier: DOMPurifyInstance | null = null;
@@ -299,6 +323,8 @@ export function normalizeCid(cid: string): string {
 // cid: images become data URLs once the attachment content is loaded
 export function prepareMailHtml(content: string, options: {
   contentType?: string | null; dark?: boolean; inlineAttachments?: Attachment[]; keepColors?: boolean; blockRemote?: boolean;
+  // Inline attachments are still loading, unresolved images are not missing yet
+  inlinePending?: boolean;
 }): PreparedBody {
   const isHtml = (options.contentType || "html").toLowerCase() === "html";
   let raw = isHtml ? content : `<pre>${escapeHtml(content)}</pre>`;
@@ -313,6 +339,7 @@ export function prepareMailHtml(content: string, options: {
     raw = raw.replace(/(src\s*=\s*["'])cid:([^"']+)(["'])/gi, (_m, pre, cid, post) => {
       const file = byCid.get(normalizeCid(cid)) || byCid.get(cid.replace(/[<>]/g, ""));
       if (!file) {
+        if (options.inlinePending) return `${pre}${PENDING_IMAGE}${post}`;
         missingInline++;
         return `${pre}${post}`;
       }
@@ -330,11 +357,12 @@ export function prepareMailHtml(content: string, options: {
   let doc = document.implementation.createHTMLDocument("");
   doc.documentElement.innerHTML = clean;
   const blockedRemote = options.blockRemote ? blockRemoteContent(doc) : 0;
-  if (options.dark && !options.keepColors) {
+  const converted = Boolean(options.dark && !options.keepColors);
+  if (converted) {
     doc = convertHtmlMailToDarkmode(doc.documentElement).ownerDocument as Document;
   }
   const style = doc.createElement("style");
-  style.textContent = BASE_STYLE + (options.dark ? DARK_STYLE : "");
+  style.textContent = BASE_STYLE + (converted ? DARK_STYLE : options.dark ? ORIGINAL_STYLE : LIGHT_STYLE);
   doc.head.appendChild(style);
   return { html: "<!DOCTYPE html>" + doc.documentElement.outerHTML, missingInline, blockedRemote };
 }
