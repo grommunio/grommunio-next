@@ -4,21 +4,23 @@
 import { Box, Button, CircularProgress, IconButton, InputBase, ListItemIcon, ListItemText, Menu, MenuItem, Tooltip, Typography } from "@mui/material";
 import {
   AttachFile, Close, DeleteOutline, Fullscreen, FullscreenExit, KeyboardArrowDown, PriorityHigh, Send,
-  ArrowDownward, SaveOutlined, MarkEmailReadOutlined, Check,
+  ArrowDownward, SaveOutlined, MarkEmailReadOutlined, Check, ErrorOutline, Refresh,
 } from "@mui/icons-material";
 import { Editor } from "@tinymce/tinymce-react";
-import { ChangeEvent, DragEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { ChangeEvent, DragEvent, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useTheme } from "@mui/material/styles";
 import type { Attachment, FileAttachment, Recipient } from "microsoft-graph";
 import { useTypeDispatch, useTypeSelector } from "../../../store";
 import {
-  addDraftAttachments, addInlineImage, composeClosed, discardCompose, registerComposeFlusher, removeDraftAttachment, saveDraft, sendCompose,
+  addDraftAttachments, addInlineImage, composeClosed, discardCompose, registerComposeFlusher, removeDraftAttachment, saveDraft, saveOpenCompose,
+  sendCompose, uploadRemoved,
 } from "../mailSlice";
 import RecipientField from "./RecipientField";
 import AttachmentList from "./AttachmentList";
 import ConfirmDialog from "../../../components/common/ConfirmDialog";
 import { TINYMCE_SCRIPT_SRC } from "../../../constants";
+import { readableBytesFormat } from "../../../utils";
 import { pushAlertStack } from "../../../features/alerts/alertsSlice";
 import { isValidEmail, purify, replaceInlineImageSources, resolveCidSources, tinymceLanguage } from "../utils-compose";
 import { getAttachment } from "../../../api/messages";
@@ -144,7 +146,15 @@ const Compose = ({ fullscreen, onToggleFullscreen }: ComposeProps) => {
   const currentPatchRef = useRef(currentPatch);
   currentPatchRef.current = currentPatch;
 
-  useEffect(() => () => clearTimeout(autosaveTimer.current), []);
+  // Leaving the mail module unmounts the form while the message stays open: save what was typed.
+  // A layout effect, the editor is gone by the time passive cleanups run.
+  useLayoutEffect(() => () => {
+    clearTimeout(autosaveTimer.current);
+    const current = composeRef.current;
+    if (!current || !dirtyRef.current) return;
+    dirtyRef.current = false;
+    dispatch(saveOpenCompose(current.key, currentPatchRef.current()));
+  }, []);
 
   useEffect(() => { if (compose && compose.status !== "creating") markDirtyIfChanged(); }, [to, cc, bcc, subject, importance, readReceipt]);
   const initialised = useRef(false);
@@ -168,6 +178,14 @@ const Compose = ({ fullscreen, onToggleFullscreen }: ComposeProps) => {
     }
     if (invalid.length) {
       dispatch(pushAlertStack({ message: t("Some addresses are invalid"), severity: "warning" }));
+      return;
+    }
+    if (composeRef.current.uploads.some(upload => !upload.error)) {
+      dispatch(pushAlertStack({ message: t("Wait until the attachments are uploaded"), severity: "warning" }));
+      return;
+    }
+    if (composeRef.current.uploads.length) {
+      dispatch(pushAlertStack({ message: t("Some attachments could not be uploaded. Try again or remove them."), severity: "warning" }));
       return;
     }
     clearTimeout(autosaveTimer.current);
@@ -205,6 +223,18 @@ const Compose = ({ fullscreen, onToggleFullscreen }: ComposeProps) => {
     return () => registerComposeFlusher(null);
   }, []);
 
+  const uploading = Boolean(compose?.uploads.some(upload => !upload.error));
+  const unsaved = dirty || compose?.status === "saving" || uploading;
+  useEffect(() => {
+    if (!unsaved) return;
+    const warn = (e: BeforeUnloadEvent) => {
+      e.preventDefault();
+      e.returnValue = "";
+    };
+    window.addEventListener("beforeunload", warn);
+    return () => window.removeEventListener("beforeunload", warn);
+  }, [unsaved]);
+
   const handleClose = async () => {
     if (await flush()) dispatch(composeClosed());
   };
@@ -222,6 +252,7 @@ const Compose = ({ fullscreen, onToggleFullscreen }: ComposeProps) => {
 
   const handleDiscard = () => {
     clearTimeout(autosaveTimer.current);
+    dirtyRef.current = false;
     dispatch(discardCompose());
   };
 
@@ -276,14 +307,14 @@ const Compose = ({ fullscreen, onToggleFullscreen }: ComposeProps) => {
         </Box>
       )}
       <Box sx={{ display: "flex", alignItems: "center", gap: 1, px: 2, py: 1, borderBottom: 1, borderColor: "divider" }}>
-        <Button variant="contained" startIcon={<Send />} onClick={handleSend} disabled={busy || !hasContent} sx={{ pr: 1.5 }}>
+        <Button variant="contained" startIcon={<Send />} onClick={handleSend} disabled={busy || !hasContent || uploading} sx={{ pr: 1.5 }}>
           {t("Send")}
         </Button>
         <IconButton size="small" onClick={e => setSendAnchor(e.currentTarget)} disabled={busy} aria-label={t("Send options")} sx={{ ml: -1 }}>
           <KeyboardArrowDown />
         </IconButton>
         <Menu anchorEl={sendAnchor} open={Boolean(sendAnchor)} onClose={() => setSendAnchor(null)}>
-          <MenuItem onClick={handleSend}><ListItemIcon><Send fontSize="small" /></ListItemIcon><ListItemText>{t("Send")}</ListItemText></MenuItem>
+          <MenuItem onClick={handleSend} disabled={uploading}><ListItemIcon><Send fontSize="small" /></ListItemIcon><ListItemText>{t("Send")}</ListItemText></MenuItem>
           <MenuItem onClick={() => { setSendAnchor(null); handleSave(); }}><ListItemIcon><SaveOutlined fontSize="small" /></ListItemIcon><ListItemText>{t("Save draft")}</ListItemText></MenuItem>
         </Menu>
         <Tooltip title={t("Attach file")}>
@@ -311,7 +342,7 @@ const Compose = ({ fullscreen, onToggleFullscreen }: ComposeProps) => {
         </Menu>
         <Box sx={{ flex: 1 }} />
         <Typography variant="caption" color="text.secondary" sx={{ mr: 1, display: { xs: "none", sm: "block" } }}>
-          {compose.status === "saving" ? t("Saving…") : compose.status === "sending" ? t("Sending…") : dirty ? t("Unsaved changes") : compose.lastSaved ? t("Draft saved") : ""}
+          {compose.status === "sending" ? t("Sending…") : uploading ? t("Uploading attachments…") : compose.status === "saving" ? t("Saving…") : dirty ? t("Unsaved changes") : compose.lastSaved ? t("Draft saved") : ""}
         </Typography>
         <Tooltip title={t("Discard")}>
           <IconButton onClick={() => (hasContent || compose.draftId ? setConfirmDiscard(true) : handleDiscard())} disabled={busy} aria-label={t("Discard")}><DeleteOutline /></IconButton>
@@ -375,8 +406,43 @@ const Compose = ({ fullscreen, onToggleFullscreen }: ComposeProps) => {
                 />
               </Box>
             )}
+            {compose.uploads.length > 0 && (
+              <Box sx={{ display: "flex", flexWrap: "wrap", gap: 1, py: 1 }}>
+                {compose.uploads.map(upload => (
+                  <Box
+                    key={upload.id}
+                    title={upload.error}
+                    sx={{ display: "inline-flex", alignItems: "center", gap: 1, pl: 1, pr: 0.5, py: 0.5, border: 1, borderColor: upload.error ? "error.main" : "divider", borderRadius: 1.5 }}
+                  >
+                    {upload.error ?
+                      <ErrorOutline color="error" fontSize="small" /> :
+                      <CircularProgress size={16} variant={upload.progress > 0 ? "determinate" : "indeterminate"} value={upload.progress * 100} />}
+                    <Box sx={{ display: "flex", flexDirection: "column", lineHeight: 1.2, pr: 0.5 }}>
+                      <Typography variant="body2" noWrap sx={{ maxWidth: 200 }}>{upload.name}</Typography>
+                      <Typography variant="caption" color={upload.error ? "error" : "text.secondary"}>
+                        {upload.error ? t("Upload failed") : upload.progress > 0 ?
+                          `${Math.round(upload.progress * 100)} % · ${readableBytesFormat(upload.size)}` :
+                          `${t("Uploading…")} ${readableBytesFormat(upload.size)}`}
+                      </Typography>
+                    </Box>
+                    {upload.error && <>
+                      <Tooltip title={t("Try again")}>
+                        <IconButton size="small" aria-label={t("Upload {{name}} again", { name: upload.name })} onClick={() => dispatch(addDraftAttachments({ retryId: upload.id, patch: currentPatch() }))}>
+                          <Refresh fontSize="small" />
+                        </IconButton>
+                      </Tooltip>
+                      <Tooltip title={t("Remove")}>
+                        <IconButton size="small" aria-label={t("Remove {{name}}", { name: upload.name })} onClick={() => dispatch(uploadRemoved(upload.id))}>
+                          <DeleteOutline fontSize="small" />
+                        </IconButton>
+                      </Tooltip>
+                    </>}
+                  </Box>
+                ))}
+              </Box>
+            )}
           </Box>
-          <Box sx={{ flex: 1, display: "flex", flexDirection: "column", minHeight: 320, p: 2, pt: 1, "& .tox-tinymce": { border: "none !important", flex: 1 }, "& .tox .tox-edit-area::before": { border: "none !important" } }}>
+          <Box sx={{ flex: 1, display: "flex", flexDirection: "column", minHeight: 320, p: 2, pt: 1, "& .tox .tox-edit-area__iframe": { borderRadius: 1 }, "& .tox-tinymce": { border: "none !important", flex: 1 }, "& .tox .tox-edit-area::before": { border: "none !important" } }}>
             {!editorReady && <Box sx={{ display: "flex", justifyContent: "center", py: 4 }}><CircularProgress size={24} /></Box>}
             {editorBody && editorBody.key === key && <Editor
               key={key}
@@ -392,7 +458,8 @@ const Compose = ({ fullscreen, onToggleFullscreen }: ComposeProps) => {
                 branding: false,
                 promotion: false,
                 skin: theme.palette.mode === "dark" ? "oxide-dark" : "oxide",
-                content_css: theme.palette.mode === "dark" ? "dark" : "default",
+                // Always a light page like the recipient sees it: quoted mails bring their own dark text colors
+                content_css: "default",
                 plugins: "lists link image table autolink autoresize emoticons charmap searchreplace",
                 toolbar: "undo redo | blocks fontfamily fontsize | bold italic underline strikethrough forecolor backcolor | alignleft aligncenter alignright | bullist numlist outdent indent | link image table emoticons | removeformat",
                 toolbar_mode: "sliding",
@@ -403,7 +470,7 @@ const Compose = ({ fullscreen, onToggleFullscreen }: ComposeProps) => {
                 images_upload_handler: uploadImage,
                 convert_urls: false,
                 browser_spellcheck: true,
-                content_style: 'body { font-family: "Segoe UI", Roboto, Helvetica, Arial, sans-serif; font-size: 14px; }',
+                content_style: 'html { color-scheme: light; } body { background: #fff; color: #000; font-family: "Segoe UI", Roboto, Helvetica, Arial, sans-serif; font-size: 14px; }',
                 // Existing inline images are attachments already, never upload them again
                 setup: (editor: any) => editor.on("PreInit", () => {
                   editor.editorUpload?.addFilter((img: HTMLImageElement) => !inlineImages.current.has(img.getAttribute("src") || ""));

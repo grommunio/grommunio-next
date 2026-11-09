@@ -11,7 +11,7 @@ import { ApiError } from "../../api/graph";
 import { pushAlertStack } from "../../features/alerts/alertsSlice";
 import { COMMON_FOLDER_ORDER } from "../../constants";
 import {
-  ComposeDraft, ComposeMode, ComposeState, DeleteRequest, Inference, MailFilter, MailPrefs, MailSort, MailSortField, MailState,
+  ComposeDraft, ComposeMode, ComposeState, ComposeUpload, DeleteRequest, Inference, MailFilter, MailPrefs, MailSort, MailSortField, MailState,
   MessageList,
 } from "./types";
 import {
@@ -931,14 +931,14 @@ export const createComposeState = createAsyncThunk<ComposeState, StartComposeArg
       if (arg.mode === "new") {
         const signature = prefs.signatureOnNew && prefs.signature ? `<br><br><div class="signature">${prefs.signature}</div>` : "";
         return {
-          key, mode: arg.mode, status: "ready", minimized: false,
+          key, mode: arg.mode, status: "ready", minimized: false, uploads: [],
           initial: { ...emptyDraft(), toRecipients: arg.to || [], subject: arg.subject || "", body: (arg.body || "") + signature },
         };
       }
       if (arg.mode === "draft") {
         const draft = await messagesApi.getMessage(arg.originalId!);
         const attachments = draft.hasAttachments ? await messagesApi.getAttachments(draft.id!) : [];
-        return { key, mode: arg.mode, draftId: draft.id!, status: "ready", minimized: false, initial: draftFromMessage(draft, attachments) };
+        return { key, mode: arg.mode, draftId: draft.id!, status: "ready", minimized: false, uploads: [], initial: draftFromMessage(draft, attachments) };
       }
       const draft = arg.mode === "forward" ?
         await messagesApi.createForward(arg.originalId!) :
@@ -953,7 +953,7 @@ export const createComposeState = createAsyncThunk<ComposeState, StartComposeArg
       if (prefs.signatureOnReply && prefs.signature) {
         initial.body = `<br><br><div class="signature">${prefs.signature}</div>` + initial.body;
       }
-      return { key, mode: arg.mode, draftId: draft.id!, originalId: arg.originalId, status: "ready", minimized: false, initial };
+      return { key, mode: arg.mode, draftId: draft.id!, originalId: arg.originalId, status: "ready", minimized: false, uploads: [], initial };
     } catch (err) {
       dispatch(pushAlertStack({ message: errorMessage(err), severity: "error" }));
       return rejectWithValue(errorMessage(err));
@@ -1022,26 +1022,77 @@ export const saveDraft = createAsyncThunk<{ draftId: string; key: number }, { pa
   },
 );
 
-export const addDraftAttachments = createAsyncThunk<{ key: number; attachments: Attachment[] }, { files: File[]; patch: DraftPatch }, ThunkApi>(
+// Saves what the form holds when it goes away without being closed, e.g. on leaving the mail module
+export const saveOpenCompose = (key: number, patch: DraftPatch): ThunkAction<void, RootState, unknown, UnknownAction> => (dispatch, getState) => {
+  const compose = getState().mail.compose;
+  if (!compose || compose.key !== key || compose.status === "creating" || compose.status === "sending") return;
+  dispatch(saveDraft({ patch, silent: true }));
+};
+
+// One file after the other, sending waits for the queue
+let uploadQueue: Promise<unknown> = Promise.resolve();
+// Files of running and failed uploads, kept for a retry
+const uploadFiles = new Map<string, File>();
+let uploadCount = 0;
+
+export const uploadsSettled = () => uploadQueue.then(() => undefined, () => undefined);
+
+const forgetUploads = (compose: ComposeState | null) => compose?.uploads.forEach(upload => uploadFiles.delete(upload.id));
+
+type AttachmentsAdded = { key: number; attachments: Attachment[] | null; added: Attachment[]; uploaded: string[] };
+
+// retryId repeats a failed upload instead of adding files
+export const addDraftAttachments = createAsyncThunk<AttachmentsAdded, { files?: File[]; retryId?: string; patch: DraftPatch }, ThunkApi>(
   "mail/addDraftAttachments",
-  async ({ files, patch }, { dispatch, getState, rejectWithValue }) => {
-    try {
-      const compose = getState().mail.compose;
-      if (!compose) return rejectWithValue("No open draft");
+  async ({ files = [], retryId, patch }, { dispatch, getState, rejectWithValue }) => {
+    const compose = getState().mail.compose;
+    if (!compose) return rejectWithValue("No open draft");
+    const key = compose.key;
+    const uploads: ComposeUpload[] = files.map(file => ({ id: `${key}-${++uploadCount}`, name: file.name, size: file.size, progress: 0 }));
+    uploads.forEach((upload, i) => uploadFiles.set(upload.id, files[i]));
+    if (uploads.length) dispatch(mailSlice.actions.uploadsQueued({ key, uploads }));
+    if (retryId) dispatch(mailSlice.actions.uploadRetried(retryId));
+    const ids = retryId ? [retryId] : uploads.map(upload => upload.id);
+
+    const run = async (): Promise<AttachmentsAdded> => {
       await draftSavesSettled();
-      let draftId = getState().mail.compose?.draftId || createdDrafts.get(compose.key);
+      let draftId = getState().mail.compose?.draftId || createdDrafts.get(key);
       if (!draftId) {
         draftId = (await dispatch(saveDraft({ patch, silent: true })).unwrap()).draftId;
       }
-      for (const file of files) {
-        await messagesApi.addFileAttachment(draftId, file);
+      const added: Attachment[] = [];
+      const uploaded: string[] = [];
+      for (const id of ids) {
+        // Closed or discarded meanwhile
+        if (getState().mail.compose?.key !== key) break;
+        const file = uploadFiles.get(id);
+        if (!file) continue;
+        try {
+          added.push(await messagesApi.addFileAttachment(draftId, file, false, undefined,
+            progress => dispatch(mailSlice.actions.uploadProgress({ id, progress }))));
+          uploaded.push(id);
+          uploadFiles.delete(id);
+        } catch (err) {
+          dispatch(mailSlice.actions.uploadFailed({ ids: [id], error: errorMessage(err) }));
+          dispatch(pushAlertStack({ message: errorMessage(err), severity: "error" }));
+        }
       }
       // Reload to get ids/sizes for attachments created through upload sessions
-      const all = await messagesApi.getAttachments(draftId);
-      return { key: compose.key, attachments: all };
+      const attachments = uploaded.length ? await messagesApi.getAttachments(draftId).catch(() => null) : null;
+      const result = { key, attachments, added, uploaded };
+      // Before the queue settles: a waiting send must see the uploads gone
+      dispatch(mailSlice.actions.attachmentsAdded(result));
+      return result;
+    };
+    const job = uploadQueue.then(run, run);
+    uploadQueue = job.catch(() => undefined);
+    try {
+      return await job;
     } catch (err) {
-      dispatch(pushAlertStack({ message: errorMessage(err), severity: "error" }));
-      return rejectWithValue(errorMessage(err));
+      // The draft could not be created, nothing was uploaded
+      const message = typeof err === "string" ? err : errorMessage(err);
+      dispatch(mailSlice.actions.uploadFailed({ ids, error: message }));
+      return rejectWithValue(message);
     }
   },
 );
@@ -1089,6 +1140,12 @@ export const sendCompose = createAsyncThunk<number, { patch: DraftPatch }, Thunk
     try {
       // A running autosave may be creating the draft right now
       await draftSavesSettled();
+      await uploadsSettled();
+      if (getState().mail.compose?.uploads.length) {
+        // t("Some attachments could not be uploaded. Try again or remove them.")
+        dispatch(pushAlertStack({ message: "Some attachments could not be uploaded. Try again or remove them.", severity: "warning" }));
+        return rejectWithValue("Attachments not uploaded");
+      }
       const draftId = getState().mail.compose?.draftId || createdDrafts.get(compose.key);
       if (draftId || compose.initial.attachments.length) {
         const saved = await dispatch(saveDraft({ patch, silent: true })).unwrap();
@@ -1432,7 +1489,38 @@ const mailSlice = createSlice({
     },
     composeClosed(state) {
       if (state.compose) createdDrafts.delete(state.compose.key);
+      forgetUploads(state.compose);
       state.compose = null;
+    },
+    uploadsQueued(state, action: PayloadAction<{ key: number; uploads: ComposeUpload[] }>) {
+      if (state.compose?.key === action.payload.key) state.compose.uploads.push(...action.payload.uploads);
+    },
+    attachmentsAdded(state, action: PayloadAction<AttachmentsAdded>) {
+      if (state.compose?.key !== action.payload.key) return;
+      const { attachments, added, uploaded } = action.payload;
+      state.compose.initial.attachments = attachments || [...state.compose.initial.attachments, ...added];
+      state.compose.uploads = state.compose.uploads.filter(u => !uploaded.includes(u.id));
+    },
+    uploadProgress(state, action: PayloadAction<{ id: string; progress: number }>) {
+      const upload = state.compose?.uploads.find(u => u.id === action.payload.id);
+      if (upload) upload.progress = action.payload.progress;
+    },
+    uploadFailed(state, action: PayloadAction<{ ids: string[]; error: string }>) {
+      state.compose?.uploads.forEach(upload => {
+        if (action.payload.ids.includes(upload.id)) upload.error = action.payload.error;
+      });
+    },
+    uploadRetried(state, action: PayloadAction<string>) {
+      const upload = state.compose?.uploads.find(u => u.id === action.payload);
+      if (upload) {
+        upload.progress = 0;
+        delete upload.error;
+      }
+    },
+    // Gives up on a failed upload
+    uploadRemoved(state, action: PayloadAction<string>) {
+      uploadFiles.delete(action.payload);
+      if (state.compose) state.compose.uploads = state.compose.uploads.filter(u => u.id !== action.payload);
     },
     clearNewArrivals(state) {
       state.newArrivals = [];
@@ -1752,7 +1840,7 @@ const mailSlice = createSlice({
         state.categories = state.categories.filter(c => c.id !== action.payload);
       })
       .addCase(createComposeState.pending, (state, action) => {
-        state.compose = { key: Date.now(), mode: action.meta.arg.mode, status: "creating", initial: emptyDraft(), minimized: false, requestId: action.meta.requestId };
+        state.compose = { key: Date.now(), mode: action.meta.arg.mode, status: "creating", initial: emptyDraft(), uploads: [], minimized: false, requestId: action.meta.requestId };
       })
       .addCase(createComposeState.fulfilled, (state, action) => {
         // Ignore the result when the compose was closed or replaced meanwhile
@@ -1762,9 +1850,12 @@ const mailSlice = createSlice({
       .addCase(createComposeState.rejected, (state, action) => {
         if (state.compose?.requestId === action.meta.requestId) state.compose = null;
       })
-      .addCase(saveDraft.pending, state => {
+      .addCase(saveDraft.pending, (state, action) => {
+        if (!state.compose) return;
         // Saving as part of sending must keep the compose busy
-        if (state.compose && state.compose.status !== "sending") state.compose.status = "saving";
+        if (state.compose.status !== "sending") state.compose.status = "saving";
+        // Right away: a form that is mounted again must not start from older text
+        Object.assign(state.compose.initial, action.meta.arg.patch);
       })
       .addCase(saveDraft.fulfilled, (state, action) => {
         if (state.compose && state.compose.key === action.payload.key) {
@@ -1779,11 +1870,6 @@ const mailSlice = createSlice({
           state.compose.error = action.payload;
         }
       })
-      .addCase(addDraftAttachments.fulfilled, (state, action) => {
-        if (state.compose && state.compose.key === action.payload.key) {
-          state.compose.initial.attachments = action.payload.attachments;
-        }
-      })
       .addCase(removeDraftAttachment.fulfilled, (state, action) => {
         if (state.compose && state.compose.key === action.payload.key) {
           state.compose.initial.attachments = state.compose.initial.attachments.filter(a => a.id !== action.payload.attachmentId);
@@ -1791,7 +1877,10 @@ const mailSlice = createSlice({
       })
       .addCase(sendCompose.pending, state => { if (state.compose) state.compose.status = "sending"; })
       .addCase(sendCompose.fulfilled, (state, action) => {
-        if (state.compose?.key === action.payload) state.compose = null;
+        if (state.compose?.key === action.payload) {
+          forgetUploads(state.compose);
+          state.compose = null;
+        }
         // The sent message may belong to an open conversation: reload it
         Object.values(state.conversations).forEach(c => { c.loaded = false; });
       })
@@ -1799,7 +1888,10 @@ const mailSlice = createSlice({
         if (state.compose) { state.compose.status = "ready"; state.compose.error = action.payload; }
       })
       .addCase(discardCompose.fulfilled, (state, action) => {
-        if (state.compose?.key === action.payload || action.payload === -1) state.compose = null;
+        if (state.compose?.key === action.payload || action.payload === -1) {
+          forgetUploads(state.compose);
+          state.compose = null;
+        }
       });
   },
 });
@@ -1807,7 +1899,7 @@ const mailSlice = createSlice({
 export const {
   messagesReceived, messagesPatched, messagesRemoved, messagesMoved, listsInvalidated, messagesRestored, setSelection, toggleSelection, clearSelection,
   setListFilter, setListSort, clearSearchLists, togglePinned, toggleFolderExpanded, toggleFavoriteFolder, moveFavoriteFolder,
-  updatePrefs, composeMinimized, composeClosed, clearNewArrivals, adjustUnreadCount, deleteConfirmRequested, deleteConfirmClosed,
+  updatePrefs, composeMinimized, composeClosed, uploadRemoved, clearNewArrivals, adjustUnreadCount, deleteConfirmRequested, deleteConfirmClosed,
 } = mailSlice.actions;
 
 export default mailSlice.reducer;

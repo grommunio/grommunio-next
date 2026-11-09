@@ -2,9 +2,9 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { combineReducers, configureStore } from "@reduxjs/toolkit";
 import type { Message } from "microsoft-graph";
 import mailReducer, {
-  adjustUnreadCount, classifyMessages, composeClosed, createComposeState, deleteFolder, deleteMessages, emptyFolder, loadAllFolders,
+  addDraftAttachments, adjustUnreadCount, classifyMessages, composeClosed, createComposeState, deleteFolder, deleteMessages, emptyFolder, loadAllFolders,
   loadFolders, loadMessageDetails, loadMessages, markFolderRead, messagesReceived, messagesRemoved, moveMessages, requestDelete, revalidateList,
-  saveDraft, sendCompose, setListFilter, setSelection, syncFolder, toggleFavoriteFolder, toggleFolderExpanded, togglePinned, updateMessages, updatePrefs,
+  saveDraft, saveOpenCompose, sendCompose, setListFilter, setSelection, syncFolder, toggleFavoriteFolder, toggleFolderExpanded, togglePinned, updateMessages, updatePrefs,
 } from "../mailSlice";
 import { ApiError } from "../../../api/graph";
 import alertsReducer from "../../alerts/alertsSlice";
@@ -27,6 +27,7 @@ vi.mock("../../../api/messages", () => ({
   createForward: vi.fn(),
   deleteMessage: vi.fn(),
   getAttachments: vi.fn(),
+  addFileAttachment: vi.fn(),
   getMessage: vi.fn(),
   getMessagesPage: vi.fn(),
   getMessagesById: vi.fn(),
@@ -536,8 +537,14 @@ describe("folders", () => {
 });
 
 describe("compose", () => {
+  const draftsSettled = () => new Promise(resolve => setTimeout(resolve, 0));
+
+  let opened = 0;
+  // Keys come from the clock, tests run within the same millisecond
   async function openNew(store: TestStore) {
+    const now = vi.spyOn(Date, "now").mockReturnValue(Date.now() + ++opened);
     await run(store, createComposeState({ mode: "new" }));
+    now.mockRestore();
   }
 
   it("serialises saves so only one draft is created", async () => {
@@ -583,6 +590,88 @@ describe("compose", () => {
     resolveSend();
     await Promise.all([first, second]);
     expect(api.sendMail).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps the saved text for a form that is mounted again", async () => {
+    const store = makeStore();
+    await openNew(store);
+    let resolveCreate: (m: Message) => void = () => undefined;
+    api.createDraft.mockReturnValue(new Promise(resolve => { resolveCreate = resolve; }));
+    const saving = run(store, saveDraft({ patch: { subject: "typed", body: "<p>text</p>" }, silent: true }));
+    // Already while the request is running
+    expect(store.getState().mail.compose?.initial).toMatchObject({ subject: "typed", body: "<p>text</p>" });
+    resolveCreate({ id: "d" });
+    await saving;
+    expect(store.getState().mail.compose?.initial.subject).toBe("typed");
+  });
+
+  it("saves an open form on leaving, but not a closed one", async () => {
+    const store = makeStore();
+    await openNew(store);
+    const key = store.getState().mail.compose!.key;
+    api.createDraft.mockResolvedValue({ id: "d" });
+    run(store, saveOpenCompose(key + 1, { subject: "other" }));
+    run(store, saveOpenCompose(key, { subject: "left" }));
+    await draftsSettled();
+    expect(api.createDraft).toHaveBeenCalledTimes(1);
+    expect(store.getState().mail.compose?.draftId).toBe("d");
+    store.dispatch(composeClosed());
+    run(store, saveOpenCompose(key, { subject: "late" }));
+    await draftsSettled();
+    expect(api.createDraft).toHaveBeenCalledTimes(1);
+    expect(api.updateDraft).not.toHaveBeenCalled();
+  });
+
+  it("tracks uploads and waits for them before sending", async () => {
+    const store = makeStore();
+    await openNew(store);
+    api.createDraft.mockResolvedValue({ id: "d" });
+    api.updateDraft.mockResolvedValue({});
+    api.sendDraft.mockResolvedValue(undefined);
+    api.getAttachments.mockResolvedValue([{ id: "att", name: "big.bin", size: 3 }]);
+    let finishUpload: () => void = () => undefined;
+    let report: (fraction: number) => void = () => undefined;
+    api.addFileAttachment.mockImplementation((_id, _file, _inline, _cid, onProgress) => new Promise(resolve => {
+      report = onProgress!;
+      finishUpload = () => resolve({ name: "big.bin" });
+    }));
+    const uploading = run(store, addDraftAttachments({ files: [new File(["abc"], "big.bin")], patch: { subject: "s" } }));
+    expect(store.getState().mail.compose?.uploads).toMatchObject([{ name: "big.bin", size: 3, progress: 0 }]);
+    await vi.waitFor(() => expect(api.addFileAttachment).toHaveBeenCalled());
+    report(0.5);
+    expect(store.getState().mail.compose?.uploads[0].progress).toBe(0.5);
+
+    const sending = run(store, sendCompose({ patch: { subject: "s" } }));
+    await new Promise(resolve => setTimeout(resolve, 0));
+    expect(api.sendDraft).not.toHaveBeenCalled();
+    finishUpload();
+    await uploading;
+    expect(store.getState().mail.compose?.uploads ?? []).toEqual([]);
+    await sending;
+    expect(api.sendDraft).toHaveBeenCalledWith("d");
+    expect(store.getState().mail.compose).toBeNull();
+  });
+
+  it("keeps a failed upload for a retry and does not send without it", async () => {
+    const store = makeStore();
+    await openNew(store);
+    api.createDraft.mockResolvedValue({ id: "d" });
+    api.updateDraft.mockResolvedValue({});
+    api.getAttachments.mockResolvedValue([{ id: "att", name: "a.txt" }]);
+    api.addFileAttachment.mockRejectedValueOnce(new Error("Upload failed with status 500"));
+    await run(store, addDraftAttachments({ files: [new File(["abc"], "a.txt")], patch: {} }));
+    const failed = store.getState().mail.compose!.uploads;
+    expect(failed).toMatchObject([{ name: "a.txt", error: "Upload failed with status 500" }]);
+    expect(store.getState().mail.compose?.initial.attachments).toEqual([]);
+
+    await run(store, sendCompose({ patch: {} }));
+    expect(api.sendDraft).not.toHaveBeenCalled();
+    expect(store.getState().mail.compose?.status).toBe("ready");
+
+    api.addFileAttachment.mockResolvedValueOnce({ name: "a.txt" });
+    await run(store, addDraftAttachments({ retryId: failed[0].id, patch: {} }));
+    expect(store.getState().mail.compose?.uploads).toEqual([]);
+    expect(store.getState().mail.compose?.initial.attachments).toEqual([{ id: "att", name: "a.txt" }]);
   });
 
   it("ignores a reply that finishes after the compose was closed", async () => {

@@ -88,13 +88,24 @@ export type ComposeDraft = {
   attachments: Attachment[];
 };
 
+// A file on its way to the draft. progress is 0 to 1, small files only report the end.
+export type ComposeUpload = {
+  id: string;
+  name: string;
+  size: number;
+  progress: number;
+  error?: string;
+};
+
 export type ComposeState = {
   key: number;
   mode: ComposeMode;
   draftId?: string;
   originalId?: string;
   status: "creating" | "ready" | "saving" | "sending" | "error";
+  // Follows every save, a remounted form starts from it
   initial: ComposeDraft;
+  uploads: ComposeUpload[];
   lastSaved?: number;
   requestId?: string;
   error?: string;
