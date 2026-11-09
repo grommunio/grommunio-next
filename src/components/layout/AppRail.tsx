@@ -48,9 +48,7 @@ function isActive(item: RailItem, pathname: string) {
 const AppRail = () => {
   const { t } = useTranslation();
   const { pathname } = useLocation();
-  // primary.main is too dark on the dark rail
   const dark = useTheme().palette.mode === "dark";
-  const accent = dark ? "primary.light" : "primary.main";
 
   useEffect(() => rememberLocation(pathname), [pathname]);
 
@@ -98,7 +96,7 @@ const AppRail = () => {
                 display: "flex",
                 flexDirection: "column",
                 gap: 0.25,
-                color: active ? accent : "text.secondary",
+                color: active ? "primary.main" : "text.secondary",
                 position: "relative",
                 "&:hover": { bgcolor: "action.hover" },
                 "&::before": active ? {
@@ -111,7 +109,7 @@ const AppRail = () => {
                   width: { xs: "auto", sm: 3 },
                   height: { xs: 3, sm: "auto" },
                   borderRadius: 2,
-                  bgcolor: accent,
+                  bgcolor: "primary.main",
                 } : undefined,
               }}
             >

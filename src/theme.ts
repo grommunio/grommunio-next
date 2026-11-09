@@ -8,6 +8,9 @@ import type { PaletteColorOptions } from "@mui/material";
 export type ColorMode = "light" | "dark";
 export type ColorModePreference = ColorMode | "system";
 
+const DARK_CONTRAST_TEXT = "#0b1220";
+export const DARK_PAPER = "#1b1e22";
+
 // The key is stored in the user settings
 // Dynamic translation keys, picked up by scripts/extractTranslations.py:
 // t("grommunio")
@@ -19,16 +22,53 @@ export type ColorModePreference = ColorMode | "system";
 // t("Orange")
 // t("Brown")
 // t("Blue grey")
-export const THEME_COLORS: Record<string, { label: string; main: string; palette: PaletteColorOptions }> = {
-  grommunio: { label: "grommunio", main: "#1d4b99", palette: { main: "#1d4b99", light: "#4f78c7", dark: "#0f2f6b", contrastText: "#fff" } },
-  blue: { label: "Blue", main: blue[700], palette: { main: blue[700], light: blue[400], dark: blue[900], contrastText: "#fff" } },
-  teal: { label: "Teal", main: teal[700], palette: { main: teal[700], light: teal[400], dark: teal[900], contrastText: "#fff" } },
-  green: { label: "Green", main: green[700], palette: { main: green[700], light: green[400], dark: green[900], contrastText: "#fff" } },
-  purple: { label: "Purple", main: deepPurple[500], palette: { main: deepPurple[500], light: deepPurple[300], dark: deepPurple[800], contrastText: "#fff" } },
-  magenta: { label: "Magenta", main: pink[600], palette: { main: pink[600], light: pink[300], dark: pink[900], contrastText: "#fff" } },
-  orange: { label: "Orange", main: orange[800], palette: { main: orange[800], light: orange[500], dark: orange[900], contrastText: "#fff" } },
-  brown: { label: "Brown", main: brown[500], palette: { main: brown[500], light: brown[300], dark: brown[800], contrastText: "#fff" } },
-  bluegrey: { label: "Blue grey", main: blueGrey[600], palette: { main: blueGrey[600], light: blueGrey[400], dark: blueGrey[800], contrastText: "#fff" } },
+// Each accent has a lighter set for dark mode, the light mode shades are too dim on a dark surface
+export const THEME_COLORS: Record<string, { label: string; main: string; palette: PaletteColorOptions; darkPalette: PaletteColorOptions }> = {
+  grommunio: {
+    label: "grommunio", main: "#1d4b99",
+    palette: { main: "#1d4b99", light: "#4f78c7", dark: "#0f2f6b", contrastText: "#fff" },
+    darkPalette: { main: "#7aa2f0", light: "#a5c0f5", dark: "#4f78c7", contrastText: DARK_CONTRAST_TEXT },
+  },
+  blue: {
+    label: "Blue", main: blue[700],
+    palette: { main: blue[700], light: blue[400], dark: blue[900], contrastText: "#fff" },
+    darkPalette: { main: blue[300], light: blue[200], dark: blue[500], contrastText: DARK_CONTRAST_TEXT },
+  },
+  teal: {
+    label: "Teal", main: teal[700],
+    palette: { main: teal[700], light: teal[400], dark: teal[900], contrastText: "#fff" },
+    darkPalette: { main: teal[300], light: teal[200], dark: teal[500], contrastText: DARK_CONTRAST_TEXT },
+  },
+  green: {
+    label: "Green", main: green[800],
+    palette: { main: green[800], light: green[500], dark: green[900], contrastText: "#fff" },
+    darkPalette: { main: green[300], light: green[200], dark: green[500], contrastText: DARK_CONTRAST_TEXT },
+  },
+  purple: {
+    label: "Purple", main: deepPurple[500],
+    palette: { main: deepPurple[500], light: deepPurple[300], dark: deepPurple[800], contrastText: "#fff" },
+    darkPalette: { main: deepPurple[200], light: deepPurple[100], dark: deepPurple[400], contrastText: DARK_CONTRAST_TEXT },
+  },
+  magenta: {
+    label: "Magenta", main: pink[600],
+    palette: { main: pink[600], light: pink[300], dark: pink[900], contrastText: "#fff" },
+    darkPalette: { main: pink[300], light: pink[200], dark: pink[500], contrastText: DARK_CONTRAST_TEXT },
+  },
+  orange: {
+    label: "Orange", main: "#c24e00",
+    palette: { main: "#c24e00", light: orange[600], dark: "#8f3900", contrastText: "#fff" },
+    darkPalette: { main: orange[300], light: orange[200], dark: orange[500], contrastText: DARK_CONTRAST_TEXT },
+  },
+  brown: {
+    label: "Brown", main: brown[500],
+    palette: { main: brown[500], light: brown[300], dark: brown[800], contrastText: "#fff" },
+    darkPalette: { main: brown[200], light: brown[100], dark: brown[400], contrastText: DARK_CONTRAST_TEXT },
+  },
+  bluegrey: {
+    label: "Blue grey", main: blueGrey[600],
+    palette: { main: blueGrey[600], light: blueGrey[400], dark: blueGrey[800], contrastText: "#fff" },
+    darkPalette: { main: blueGrey[200], light: blueGrey[100], dark: blueGrey[400], contrastText: DARK_CONTRAST_TEXT },
+  },
 };
 
 export const DEFAULT_COLOR_THEME = "grommunio";
@@ -41,10 +81,10 @@ export default function createAppTheme(mode: ColorMode, colorTheme: string = DEF
   const base = createTheme({
     palette: {
       mode,
-      primary: accent.palette,
+      primary: dark ? accent.darkPalette : accent.palette,
       secondary: { main: dark ? "#9aa4b2" : "#5f6b7a" },
       divider,
-      background: dark ? { default: "#101214", paper: "#1b1e22" } : { default: "#f3f5f8", paper: "#ffffff" },
+      background: dark ? { default: "#101214", paper: DARK_PAPER } : { default: "#f3f5f8", paper: "#ffffff" },
       text: dark ? { primary: "#e7e9ec", secondary: "#9aa4b2" } : { primary: "#1f2328", secondary: "#5f6b7a" },
     },
     shape: { borderRadius: 8 },
@@ -80,7 +120,7 @@ export default function createAppTheme(mode: ColorMode, colorTheme: string = DEF
         defaultProps: { elevation: 0 },
         styleOverrides: {
           root: {
-            backgroundColor: dark ? "#1b1e22" : "#ffffff",
+            backgroundColor: dark ? DARK_PAPER : "#ffffff",
             color: base.palette.text.primary,
             borderBottom: `1px solid ${divider}`,
             backgroundImage: "none",

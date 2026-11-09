@@ -12,7 +12,8 @@ import { CATEGORY_PRESETS, presetColor } from "../../mail/categories";
 import { Section } from "./GeneralSettings";
 import ConfirmDialog from "../../../components/common/ConfirmDialog";
 
-const ColorDot = ({ color }: { color: string }) => <Box sx={{ width: 12, height: 12, borderRadius: "50%", bgcolor: color, flexShrink: 0 }} />;
+// The outline keeps black and the dark presets visible on a dark surface
+const ColorDot = ({ color }: { color: string }) => <Box sx={{ width: 12, height: 12, borderRadius: "50%", bgcolor: color, flexShrink: 0, border: 1, borderColor: "action.disabled" }} />;
 
 export const CategoriesSettings = () => {
   const { t } = useTranslation();
@@ -41,7 +42,7 @@ export const CategoriesSettings = () => {
       </Box>
       {categories.map(category => (
         <Box key={category.id} sx={{ display: "flex", alignItems: "center", gap: 1.5, py: 0.75, borderBottom: 1, borderColor: "divider", maxWidth: 560 }}>
-          <Label sx={{ color: presetColor(category.color) }} />
+          <Label sx={{ color: presetColor(category.color), stroke: theme => theme.palette.action.disabled, strokeWidth: 1 }} />
           <Typography sx={{ flex: 1 }} noWrap>{category.displayName}</Typography>
           <TextField select size="small" value={category.color || "preset7"} onChange={e => dispatch(updateCategory({ id: category.id!, color: e.target.value }))} sx={{ width: 150 }} SelectProps={{ renderValue: v => <Box sx={{ display: "flex", alignItems: "center", gap: 1 }}><ColorDot color={presetColor(String(v))} />{t(CATEGORY_PRESETS.find(p => p.preset === v)?.label || "")}</Box> }} inputProps={{ "aria-label": t("Color of {{name}}", { name: category.displayName }) }}>
             {CATEGORY_PRESETS.map(p => <MenuItem key={p.preset} value={p.preset}><ColorDot color={p.color} /><Box component="span" sx={{ ml: 1 }}>{t(p.label)}</Box></MenuItem>)}
