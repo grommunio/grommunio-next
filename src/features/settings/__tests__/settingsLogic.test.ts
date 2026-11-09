@@ -1,10 +1,12 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { dateFormatOptions, formatExample, isValidFormat, timeFormatOptions, toDayjsPattern } from "../formats";
-import { clearExplicitLanguage, getExplicitLanguage, matchUiLanguage, resolveLanguage, setExplicitLanguage } from "../language";
+import { cachedLanguage, clearExplicitLanguage, getExplicitLanguage, matchUiLanguage, resolveLanguage, setExplicitLanguage } from "../language";
 import { buildWorkingHours, formatTimeOfDay, parseTimeOfDay, timeChoices } from "../workingHours";
 import { externalReplyMessage } from "../autoReplies";
 import { timeZoneStandardOf } from "../../../api/settings";
 import { dayjs } from "../../calendar/dates";
+import { getLangs } from "../../../utils";
+import { TRANSLATED_LANGUAGES } from "../../../i18n";
 
 describe("date and time formats", () => {
   it("offers only patterns of the mailbox culture plus the current value", () => {
@@ -49,6 +51,22 @@ describe("UI language", () => {
     expect(matchUiLanguage("de-AT", ["de-DE", "en-US"])).toBe("de-DE");
     expect(matchUiLanguage("EN-us", ["de-DE", "en-US"])).toBe("en-US");
     expect(matchUiLanguage("xx-YY", ["de-DE"])).toBeNull();
+  });
+
+  it("offers only languages that are translated", () => {
+    expect(getLangs(["de-DE", "en-US"]).map(l => l.key)).toEqual(["de-DE", "en-US"]);
+    expect(getLangs().map(l => l.key)).toContain("de-DE");
+    expect(getLangs().every(l => TRANSLATED_LANGUAGES.includes(l.key))).toBe(true);
+    // A mailbox in a language without translation keeps the current one
+    expect(matchUiLanguage("xx-YY")).toBeNull();
+  });
+
+  it("ignores a cached language that is no longer offered", () => {
+    window.localStorage.setItem("lang", "xx-YY");
+    expect(cachedLanguage()).toBeNull();
+    window.localStorage.setItem("lang", "de-DE");
+    expect(cachedLanguage()).toBe("de-DE");
+    window.localStorage.removeItem("lang");
   });
 
   it("prefers the sign-in choice of this session, then the mailbox, then the cache", () => {

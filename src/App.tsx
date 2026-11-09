@@ -18,7 +18,7 @@ import SessionExpiredDialog from './components/SessionExpiredDialog';
 import { useTypeDispatch, useTypeSelector } from './store';
 import { loadMailboxSettings, setLanguage } from './features/settings/settingsSlice';
 import { setDayjsLocale } from './features/calendar/dates';
-import { getExplicitLanguage, resolveLanguage } from './features/settings/language';
+import { cachedLanguage, getExplicitLanguage, resolveLanguage } from './features/settings/language';
 
 function AppFrame() {
   const { i18n } = useTranslation();
@@ -30,7 +30,7 @@ function AppFrame() {
   useEffect(() => {
     const applyLanguage = async () => {
       // Mailbox language beats the cached one, unless picked at sign-in this session
-      let lang = getExplicitLanguage() || localStorage.getItem("lang") || i18n.language;
+      let lang = getExplicitLanguage() || cachedLanguage() || i18n.language;
       if (authenticated) {
         const result = await dispatch(loadMailboxSettings());
         const locale = loadMailboxSettings.fulfilled.match(result) ? result.payload.language?.locale : undefined;

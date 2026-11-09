@@ -112,9 +112,12 @@ const resources = {
   },
 };
 
+// Bundles without a single translated string would only show English
+export const TRANSLATED_LANGUAGES = Object.keys(resources).filter(key => Object.values(resources[key].translation).some(Boolean));
+
 // First visit: the best match for the browser languages, de-AT -> de-DE
 function browserLanguage() {
-  const keys = Object.keys(resources);
+  const keys = TRANSLATED_LANGUAGES;
   for (const code of navigator.languages || [navigator.language]) {
     const lower = (code || '').toLowerCase();
     const match = keys.find(k => k.toLowerCase() === lower) || keys.find(k => k.toLowerCase().split('-')[0] === lower.split('-')[0]);
@@ -124,7 +127,10 @@ function browserLanguage() {
 }
 
 function storedLanguage() {
-  try { return localStorage.getItem("lang"); } catch { return null; }
+  try {
+    const lang = localStorage.getItem("lang");
+    return TRANSLATED_LANGUAGES.includes(lang) ? lang : null;
+  } catch { return null; }
 }
 
 const initialLanguage = storedLanguage() || browserLanguage() || "en-US";

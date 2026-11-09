@@ -27,6 +27,11 @@ export function matchUiLanguage(locale?: string | null, langs = getLangs().map(l
   return langs.find(l => l.toLowerCase().split("-")[0] === prefix) || null;
 }
 
+// A language cached by an older version may not be offered any more
+export function cachedLanguage(): string | null {
+  try { return matchUiLanguage(window.localStorage.getItem("lang")); } catch { return null; }
+}
+
 export function resolveLanguage(explicit: string | null, mailboxLocale: string | null | undefined, cached: string | null): string | null {
   return explicit || matchUiLanguage(mailboxLocale) || cached;
 }

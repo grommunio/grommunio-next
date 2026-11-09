@@ -4,33 +4,36 @@
 import { rgbToHex } from "@mui/material";
 import type { DateTimeTimeZone, NullableOption } from "microsoft-graph";
 import { dayjs, graphDateToDate } from "./features/calendar/dates";
+import { TRANSLATED_LANGUAGES } from "./i18n";
 
-// Native names, so everyone finds their own language
-export function getLangs() {
-  return [
-    { key: 'ca-ES', value: 'Català' },
-    { key: 'cs-CZ', value: 'Čeština' },
-    { key: 'da-DK', value: 'Dansk' },
-    { key: 'de-DE', value: 'Deutsch' },
-    { key: 'en-US', value: 'English' },
-    { key: 'el-GR', value: 'Ελληνική' },
-    { key: 'es-ES', value: 'Español' },
-    { key: 'fi-FI', value: 'Suomi' },
-    { key: 'fr-FR', value: 'Français' },
-    { key: 'hu-HU', value: 'Magyar' },
-    { key: 'it-IT', value: 'Italiano' },
-    { key: 'ja-JP', value: '日本語' },
-    { key: 'nb-NO', value: 'Norsk (bokmål)'},
-    { key: 'nl-NL', value: 'Nederlands' },
-    { key: 'pl-PL', value: 'Polski' },
-    { key: 'pt-PT', value: 'Português (Portugal)' },
-    { key: 'ru-RU', value: 'Русский' },
-    { key: 'sl-SI', value: 'Slovenščina' },
-    { key: 'tr-TR', value: 'Türkçe' },
-    { key: 'uk-UA', value: 'Українська' },
-    { key: 'zh-CN', value: '中文(简体)' },
-    { key: 'zh-TW', value: '繁體中文' },
-  ];
+const LANGS = [
+  { key: 'ca-ES', value: 'Català' },
+  { key: 'cs-CZ', value: 'Čeština' },
+  { key: 'da-DK', value: 'Dansk' },
+  { key: 'de-DE', value: 'Deutsch' },
+  { key: 'en-US', value: 'English' },
+  { key: 'el-GR', value: 'Ελληνική' },
+  { key: 'es-ES', value: 'Español' },
+  { key: 'fi-FI', value: 'Suomi' },
+  { key: 'fr-FR', value: 'Français' },
+  { key: 'hu-HU', value: 'Magyar' },
+  { key: 'it-IT', value: 'Italiano' },
+  { key: 'ja-JP', value: '日本語' },
+  { key: 'nb-NO', value: 'Norsk (bokmål)'},
+  { key: 'nl-NL', value: 'Nederlands' },
+  { key: 'pl-PL', value: 'Polski' },
+  { key: 'pt-PT', value: 'Português (Portugal)' },
+  { key: 'ru-RU', value: 'Русский' },
+  { key: 'sl-SI', value: 'Slovenščina' },
+  { key: 'tr-TR', value: 'Türkçe' },
+  { key: 'uk-UA', value: 'Українська' },
+  { key: 'zh-CN', value: '中文(简体)' },
+  { key: 'zh-TW', value: '繁體中文' },
+];
+
+// Native names, so everyone finds their own language. Only languages that are actually translated
+export function getLangs(translated: string[] = TRANSLATED_LANGUAGES) {
+  return LANGS.filter(lang => translated.includes(lang.key));
 }
 
 // Formats in the browser's zone, format takes dayjs localized tokens like lll

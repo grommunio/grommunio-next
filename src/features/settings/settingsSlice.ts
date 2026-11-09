@@ -8,6 +8,7 @@ import * as settingsApi from "../../api/settings";
 import type { TimeZoneStandard } from "../../api/settings";
 import * as rulesApi from "../../api/rules";
 import { ApiError } from "../../api/graph";
+import { cachedLanguage } from "./language";
 import { pushAlertStack } from "../../features/alerts/alertsSlice";
 
 const errorMessage = (err: unknown) => err instanceof ApiError || err instanceof Error ? err.message : String(err);
@@ -80,7 +81,7 @@ export const deleteRule = createAsyncThunk<string, string, ThunkApi>("settings/d
 });
 
 const initialState: SettingsState = {
-  language: window.localStorage.getItem("lang") || "en-US",
+  language: cachedLanguage() || "en-US",
   mailboxSettings: {},
   mailboxSettingsLoaded: false,
   mailboxSettingsLoading: false,
