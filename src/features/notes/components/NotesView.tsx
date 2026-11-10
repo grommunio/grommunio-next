@@ -14,7 +14,7 @@ import { useGlobalSearch } from "../../../components/layout/SearchContext";
 import useKeyboardShortcuts from "../../../hooks/useKeyboardShortcuts";
 import EmptyState from "../../../components/common/EmptyState";
 import ConfirmDialog from "../../../components/common/ConfirmDialog";
-import { createNote, deleteNote, loadNotes, NOTE_COLORS, NoteColor, setNoteColor, updateNote } from "../notesSlice";
+import { createNote, deleteNote, isEmptyNote, loadNotes, NOTE_COLORS, NoteColor, noteColor, notePreview, setNoteColor, updateNote } from "../notesSlice";
 import { TINYMCE_SCRIPT_SRC } from "../../../constants";
 import { purify, tinymceLanguage } from "../../mail/utils-compose";
 import { formatListDate } from "../../mail/utils";
@@ -59,7 +59,19 @@ const NotesView = () => {
   const selectedId = noteId ? resolveId(decodeURIComponent(noteId)) : undefined;
   const selected = notes.find(n => n.id === selectedId);
 
-  useEffect(() => { dispatch(loadNotes()); }, []);
+  // Set once the list was fetched for this visit, what is cached may be out of date
+  const [fresh, setFresh] = useState(false);
+  const mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    dispatch(loadNotes()).then(result => { if (mounted.current && loadNotes.fulfilled.match(result)) setFresh(true); });
+    return () => { mounted.current = false; };
+  }, []);
+
+  // A note that is gone (deleted elsewhere, old bookmark) leads back to the list
+  useEffect(() => {
+    if (noteId && fresh && !loading && !selected) navigate("/notes", { replace: true });
+  }, [noteId, fresh, loading, selected?.id]);
 
   useGlobalSearch(t("Search notes"), q => setSearch(q.toLowerCase()), () => setSearch(""));
 
@@ -122,12 +134,64 @@ const NotesView = () => {
     timer.current = setTimeout(() => flushRef.current(), AUTOSAVE_DELAY);
   };
 
-  // Flush pending changes when switching notes or leaving
-  useEffect(() => () => { flushRef.current(); }, [selected?.id]);
+  // Notes created during this visit, dropped again when they are left empty
+  const created = useRef(new Set<string>());
+  const creating = useRef(false);
+  const editor = useRef<{ focus: () => void } | null>(null);
+  const isCreatedHere = (id: string) => Array.from(created.current).some(c => (replacedRef.current[c] || c) === id);
+  const currentContent = (id: string) => pending.current?.id === id ? pending.current.content
+    : lastSaved.current?.id === id ? lastSaved.current.content
+      : notesRef.current.find(n => n.id === id)?.body?.content || "";
 
-  const handleNew = async () => {
-    const result = await dispatch(createNote({ content: "<p></p>" }));
-    if (createNote.fulfilled.match(result) && result.payload.id) navigate(`/notes/${encodeURIComponent(result.payload.id)}`);
+  const discardIfEmpty = (leftId: string) => {
+    const id = replacedRef.current[leftId] || leftId;
+    const shown = noteIdRef.current && (replacedRef.current[noteIdRef.current] || noteIdRef.current);
+    if (!isCreatedHere(id) || (mounted.current && shown === id) || !isEmptyNote(currentContent(id))) return;
+    created.current.forEach(c => { if ((replacedRef.current[c] || c) === id) created.current.delete(c); });
+    dispatch(deleteNote(id));
+  };
+  const discardRef = useRef(discardIfEmpty);
+  discardRef.current = discardIfEmpty;
+
+  // Flush pending changes when switching notes or leaving
+  useEffect(() => {
+    const id = selected?.id;
+    return () => { flushRef.current().then(() => { if (id) discardRef.current(id); }); };
+  }, [selected?.id]);
+
+  // Closing or reloading the tab must not lose the last edit
+  useEffect(() => {
+    const onHide = () => { if (document.visibilityState === "hidden") flushRef.current(); };
+    const onPageHide = () => { flushRef.current(); };
+    document.addEventListener("visibilitychange", onHide);
+    window.addEventListener("pagehide", onPageHide);
+    return () => {
+      document.removeEventListener("visibilitychange", onHide);
+      window.removeEventListener("pagehide", onPageHide);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!dirty && !saving) return;
+    const warn = (e: BeforeUnloadEvent) => { e.preventDefault(); e.returnValue = ""; };
+    window.addEventListener("beforeunload", warn);
+    return () => window.removeEventListener("beforeunload", warn);
+  }, [dirty, saving]);
+
+  const handleNew = async (repeat?: boolean) => {
+    if (creating.current || repeat) return;
+    // A new note that is still empty is used instead of adding another one
+    if (selected?.id && isCreatedHere(selected.id) && isEmptyNote(currentContent(selected.id))) { editor.current?.focus(); return; }
+    creating.current = true;
+    try {
+      const result = await dispatch(createNote({ content: "<p></p>" }));
+      if (createNote.fulfilled.match(result) && result.payload.id) {
+        created.current.add(result.payload.id);
+        navigate(`/notes/${encodeURIComponent(result.payload.id)}`);
+      }
+    } finally {
+      creating.current = false;
+    }
   };
 
   const handleDelete = async () => {
@@ -137,11 +201,11 @@ const NotesView = () => {
   };
 
   useKeyboardShortcuts([
-    { key: "n", handler: handleNew },
+    { key: "n", handler: e => handleNew(e.repeat) },
     { key: "Delete", handler: () => selected && setConfirmDelete(true) },
   ]);
 
-  const colorOf = (note: Message): NoteColor => colors[note.id!] || "yellow";
+  const colorOf = (note: Message): NoteColor => noteColor(note, colors);
   const bg = (color: NoteColor) => dark ? NOTE_COLORS[color].dark : NOTE_COLORS[color].light;
 
   const showList = !isMobile || !selectedId;
@@ -150,7 +214,7 @@ const NotesView = () => {
   return (
     <Box sx={{ display: "flex", flexDirection: "column", height: "100%", overflow: "hidden" }}>
       <Box role="toolbar" aria-label={t("Note actions")} sx={{ display: "flex", alignItems: "center", gap: 0.5, px: 1, minHeight: 48, borderBottom: 1, borderColor: "divider", bgcolor: "background.paper" }}>
-        <Button variant="contained" startIcon={<Add />} onClick={handleNew} sx={{ mx: 1 }}>{t("New note")}</Button>
+        <Button variant="contained" startIcon={<Add />} onClick={() => handleNew()} sx={{ mx: 1 }}>{t("New note")}</Button>
         <Tooltip title={t("Color")}><span><IconButton size="small" disabled={!selected} onClick={e => setColorAnchor(e.currentTarget)} aria-label={t("Color")}><Palette /></IconButton></span></Tooltip>
         <Tooltip title={t("Delete")}><span><IconButton size="small" disabled={!selected} onClick={() => setConfirmDelete(true)} aria-label={t("Delete")}><DeleteOutline /></IconButton></span></Tooltip>
         <Box sx={{ flex: 1 }} />
@@ -174,6 +238,7 @@ const NotesView = () => {
             {loaded && !error && shown.length === 0 && <EmptyState icon={<StickyNote2Outlined />} title={search ? t("No results") : t("No notes yet")} description={search ? undefined : t("Create a note to jot something down.")} />}
             {shown.map((note, index) => {
               const color = colorOf(note);
+              const { title, preview } = notePreview(note);
               const active = note.id === selectedId;
               const open = () => navigate(`/notes/${encodeURIComponent(note.id!)}`);
               return (
@@ -186,9 +251,9 @@ const NotesView = () => {
                   onKeyDown={e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); open(); } }}
                   sx={{ "&:focus-visible": { boxShadow: 3, outline: "2px solid", outlineColor: "primary.main" }, p: 1.5, mb: 1, borderRadius: 2, cursor: "pointer", bgcolor: bg(color), outline: active ? "2px solid" : "none", outlineColor: "primary.main", boxShadow: active ? 2 : 0, "&:hover": { boxShadow: 1 } }}
                 >
-                  <Typography variant="subtitle2" noWrap>{note.subject || t("(Empty note)")}</Typography>
+                  {(title || !preview) && <Typography variant="subtitle2" noWrap>{title || t("(Empty note)")}</Typography>}
                   <Typography variant="body2" sx={{ color: dark ? "rgba(255,255,255,0.75)" : "rgba(0,0,0,0.65)", display: "-webkit-box", WebkitLineClamp: 3, WebkitBoxOrient: "vertical", overflow: "hidden", minHeight: 20 }}>
-                    {(note.bodyPreview || "").replace(/\s+/g, " ")}
+                    {preview}
                   </Typography>
                   <Typography variant="caption" sx={{ display: "block", mt: 0.5, color: dark ? "rgba(255,255,255,0.6)" : "rgba(0,0,0,0.5)" }}>{formatListDate(note.lastModifiedDateTime)}</Typography>
                 </Box>
@@ -201,22 +266,24 @@ const NotesView = () => {
             {selected ? (
               <>
                 {isMobile && <Box sx={{ p: 1 }}><IconButton onClick={() => navigate("/notes")} aria-label={t("Back")}><ArrowBack /></IconButton></Box>}
-                <Box sx={{ flex: 1, display: "flex", flexDirection: "column", p: 2, "& .tox-tinymce": { border: "none !important", background: "transparent", flex: 1 }, "& .tox .tox-edit-area__iframe": { background: "transparent !important" }, "& .tox:not(.tox-tinymce-inline) .tox-editor-header": { background: "transparent", boxShadow: "none", borderBottom: "1px solid rgba(0,0,0,0.08)" }, "& .tox .tox-toolbar__primary": { background: "transparent" } }}>
+                <Box sx={{ flex: 1, minHeight: 0, display: "flex", flexDirection: "column", p: 2, "& .tox-tinymce": { border: "none !important", background: "transparent", flex: 1 }, "& .tox .tox-edit-area__iframe": { background: "transparent !important" }, "& .tox:not(.tox-tinymce-inline) .tox-editor-header": { background: "transparent", boxShadow: "none", borderBottom: "1px solid rgba(0,0,0,0.08)" }, "& .tox .tox-toolbar__primary": { background: "transparent" } }}>
                   <Editor
                     key={editorSession.current?.key}
                     tinymceScriptSrc={TINYMCE_SCRIPT_SRC}
                     initialValue={editorSession.current?.initial}
                     onEditorChange={scheduleSave(selected.id!, editorSession.current?.initial || "")}
                     onBlur={() => { flush(); }}
+                    onInit={(_e, instance) => { editor.current = instance; }}
                     init={{
                       language: tinymceLanguage(i18n.language),
                       menubar: false, statusbar: false, branding: false, promotion: false,
                       skin: dark ? "oxide-dark" : "oxide",
                       content_css: dark ? "dark" : "default",
-                      plugins: "lists link autolink autoresize",
+                      // Fills the pane and scrolls inside, long notes stay reachable
+                      height: "100%",
+                      resize: false,
+                      plugins: "lists link autolink",
                       toolbar: "bold italic underline strikethrough | bullist numlist | link | removeformat",
-                      autoresize_bottom_margin: 24,
-                      min_height: 300,
                       auto_focus: true,
                       placeholder: t("Take a note…"),
                       content_style: `body { font-family: "Segoe UI", Roboto, Helvetica, Arial, sans-serif; font-size: 15px; background: transparent !important; color: ${dark ? "#e7e9ec" : "#1f2328"}; }`,
@@ -228,7 +295,7 @@ const NotesView = () => {
                 </Typography>
               </>
             ) : loading && !loaded ? <Box sx={{ flex: 1, display: "flex", alignItems: "center", justifyContent: "center" }}><CircularProgress /></Box> : (
-              <EmptyState icon={<StickyNote2Outlined />} title={t("Select a note")} description={t("Pick a note from the list or create a new one.")} action={<Button variant="outlined" startIcon={<Add />} onClick={handleNew}>{t("New note")}</Button>} />
+              <EmptyState icon={<StickyNote2Outlined />} title={t("Select a note")} description={t("Pick a note from the list or create a new one.")} action={<Button variant="outlined" startIcon={<Add />} onClick={() => handleNew()}>{t("New note")}</Button>} />
             )}
           </Box>
         )}

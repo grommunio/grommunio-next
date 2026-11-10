@@ -42,12 +42,42 @@ export function resetNotesFolderCache() {
 
 const notesPath = async () => `/me/mailFolders/${await getNotesFolderId()}/messages`;
 
+// PidLidNoteColor, the color Outlook shows a note in: 0 blue, 1 green, 2 pink, 3 yellow, 4 white
+export const NOTE_COLOR = "Integer {0000000E-0000-0000-C000-000000000046} Id 0x8B00";
+let colorRefused = false;
+
+export function resetNoteColorSupport() {
+  colorRefused = false;
+}
+
+export function noteColorValue(note: Message): number | undefined {
+  const value = note.singleValueExtendedProperties?.find(p => p.id?.toLowerCase() === NOTE_COLOR.toLowerCase())?.value;
+  const color = value === undefined || value === null || value === "" ? NaN : Number(value);
+  return Number.isInteger(color) ? color : undefined;
+}
+
 export async function getNotes(): Promise<Message[]> {
-  return getAll<Message>(await notesPath(), {
+  const path = await notesPath();
+  const options = {
     select: ["id", "subject", "body", "bodyPreview", "lastModifiedDateTime", "createdDateTime", "categories", "isDraft"],
     orderby: "lastModifiedDateTime desc",
     top: 200,
-  });
+  };
+  if (!colorRefused) {
+    try {
+      return await getAll<Message>(path, { ...options, expand: `singleValueExtendedProperties($filter=id eq '${NOTE_COLOR}')` });
+    } catch (err) {
+      if (!(err instanceof ApiError) || ![400, 501].includes(err.status)) throw err;
+    }
+  }
+  // Without extended properties the colors only come from this browser
+  const notes = await getAll<Message>(path, options);
+  colorRefused = true;
+  return notes;
+}
+
+export async function patchNoteColor(noteId: string, color: number): Promise<void> {
+  await patch(`${await notesPath()}/${noteId}`, { singleValueExtendedProperties: [{ id: NOTE_COLOR, value: String(color) }] });
 }
 
 // PidTagMessageClass. Outlook only treats IPM.StickyNote items as notes,
@@ -60,11 +90,12 @@ export function resetNoteClassSupport() {
   classRefused = false;
 }
 
-export async function postNote(note: Message): Promise<Message> {
+export async function postNote(note: Message, color?: number): Promise<Message> {
   const path = await notesPath();
   if (!classRefused) {
+    const properties = [{ id: MESSAGE_CLASS, value: NOTE_CLASS }, ...(color === undefined ? [] : [{ id: NOTE_COLOR, value: String(color) }])];
     try {
-      return await post<Message>(path, { ...note, singleValueExtendedProperties: [{ id: MESSAGE_CLASS, value: NOTE_CLASS }] });
+      return await post<Message>(path, { ...note, singleValueExtendedProperties: properties });
     } catch (err) {
       if (!(err instanceof ApiError) || ![400, 403, 501].includes(err.status)) throw err;
     }

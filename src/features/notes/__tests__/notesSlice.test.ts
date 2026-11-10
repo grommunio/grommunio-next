@@ -1,11 +1,11 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import reducer, { createNote, deleteNote, loadNotes, noteSubject, setNoteColor, updateNote } from "../notesSlice";
+import reducer, { createNote, deleteNote, isEmptyNote, loadNotes, noteColor, notePreview, noteSubject, setNoteColor, updateNote } from "../notesSlice";
 import * as api from "../../../api/notes";
 import { ApiError } from "../../../api/graph";
 
 vi.mock("../../../api/notes", async () => {
   const actual = await vi.importActual<typeof import("../../../api/notes")>("../../../api/notes");
-  return { isNonDraftUpdateError: actual.isNonDraftUpdateError, patchNote: vi.fn(), postNote: vi.fn(), deleteNote: vi.fn(), getNotes: vi.fn() };
+  return { isNonDraftUpdateError: actual.isNonDraftUpdateError, noteColorValue: actual.noteColorValue, NOTE_COLOR: actual.NOTE_COLOR, patchNote: vi.fn(), patchNoteColor: vi.fn(), postNote: vi.fn(), deleteNote: vi.fn(), getNotes: vi.fn() };
 });
 const mocked = vi.mocked(api);
 
@@ -14,6 +14,80 @@ describe("noteSubject", () => {
     expect(noteSubject("<p></p><p>  Shopping </p><p>milk</p>")).toBe("Shopping");
     expect(noteSubject("<p>" + "x".repeat(100) + "</p>")).toHaveLength(80);
     expect(noteSubject("<p><br></p>")).toBe("");
+  });
+});
+
+describe("notePreview", () => {
+  it("does not repeat the title in the preview", () => {
+    expect(notePreview({ subject: "Milch kaufen", bodyPreview: "Milch kaufen" })).toEqual({ title: "Milch kaufen", preview: "" });
+    expect(notePreview({ subject: "Shopping", bodyPreview: "Shopping\r\nmilk\r\neggs" })).toEqual({ title: "Shopping", preview: "milk eggs" });
+    expect(notePreview({ subject: "x".repeat(79) + "…", bodyPreview: "x".repeat(90) + " more" })).toEqual({ title: "x".repeat(79) + "…", preview: "…" + "x".repeat(11) + " more" });
+  });
+
+  it("keeps a preview that does not start with the title", () => {
+    expect(notePreview({ subject: "Title", bodyPreview: "Other text" })).toEqual({ title: "Title", preview: "Other text" });
+    expect(notePreview({ subject: "", bodyPreview: "Only text" })).toEqual({ title: "", preview: "Only text" });
+  });
+
+  it("has no title for empty notes, also for the ones saved as \"Note\"", () => {
+    expect(notePreview({ subject: "", bodyPreview: "" })).toEqual({ title: "", preview: "" });
+    expect(notePreview({ subject: "Note", bodyPreview: "" })).toEqual({ title: "", preview: "" });
+    expect(notePreview({ subject: "Note", bodyPreview: "Note" })).toEqual({ title: "Note", preview: "" });
+  });
+});
+
+describe("isEmptyNote", () => {
+  it("only counts notes without any content as empty", () => {
+    expect(isEmptyNote("<p></p>")).toBe(true);
+    expect(isEmptyNote("<p><br></p><p>&nbsp;</p>")).toBe(true);
+    expect(isEmptyNote("<p>x</p>")).toBe(false);
+    expect(isEmptyNote("<p><img src=\"cid:1\"></p>")).toBe(false);
+  });
+});
+
+describe("noteColor", () => {
+  const stored = (value: string) => ({ id: "a", singleValueExtendedProperties: [{ id: "Integer {0000000e-0000-0000-c000-000000000046} Id 0x8b00", value }] });
+
+  it("prefers the color saved with the note", () => {
+    expect(noteColor(stored("1"), {})).toBe("green");
+    expect(noteColor(stored("0"), { a: "pink" })).toBe("blue");
+    expect(noteColor(stored("4"), {})).toBe("gray");
+  });
+
+  it("falls back to the browser's copy, then to yellow", () => {
+    expect(noteColor({ id: "a" }, { a: "blue" })).toBe("blue");
+    expect(noteColor({ id: "a" }, {})).toBe("yellow");
+    expect(noteColor(stored("9"), {})).toBe("yellow");
+  });
+
+  it("keeps purple apart from pink, which is what gets stored for it", () => {
+    expect(noteColor(stored("2"), { a: "purple" })).toBe("purple");
+    expect(noteColor(stored("2"), {})).toBe("pink");
+  });
+});
+
+describe("setNoteColor", () => {
+  beforeEach(() => vi.clearAllMocks());
+
+  const run = async (color: "green" | "purple") => {
+    let state = { notes: reducer(reducer(undefined, { type: "init" }), loadNotes.fulfilled([{ id: "a" }], "r")) } as any;
+    const dispatch = vi.fn((action: any) => { if (action?.type) state = { notes: reducer(state.notes, action) }; return action; });
+    await setNoteColor({ id: "a", color })(dispatch as any, () => state, undefined);
+    return state.notes;
+  };
+
+  it("saves the color with the note", async () => {
+    mocked.patchNoteColor.mockResolvedValue();
+    const state = await run("green");
+    expect(mocked.patchNoteColor).toHaveBeenCalledWith("a", 1);
+    expect(noteColor(state.notes[0], {})).toBe("green");
+  });
+
+  it("keeps the color in the browser when the server refuses it", async () => {
+    mocked.patchNoteColor.mockRejectedValue(new ApiError("Invalid property", 400, "ErrorInvalidProperty"));
+    const state = await run("purple");
+    expect(state.colors.a).toBe("purple");
+    expect(noteColor(state.notes[0], state.colors)).toBe("purple");
   });
 });
 
@@ -26,11 +100,8 @@ describe("notes reducer", () => {
     expect(state.notes.map(n => n.id)).toEqual(["b", "a"]);
     state = reducer(state, updateNote.fulfilled({ note: { id: "a", subject: "A2", lastModifiedDateTime: "2024-01-04T00:00:00Z" } }, "req", { id: "a", content: "" }));
     expect(state.notes.map(n => n.id)).toEqual(["a", "b"]);
-    state = reducer(state, setNoteColor({ id: "a", color: "green" }));
-    expect(state.colors.a).toBe("green");
     state = reducer(state, deleteNote.fulfilled("a", "req", "a"));
     expect(state.notes.map(n => n.id)).toEqual(["b"]);
-    expect(state.colors.a).toBeUndefined();
   });
 
   it("keeps load errors without marking the notes loaded", () => {
@@ -65,11 +136,26 @@ describe("updateNote", () => {
     mocked.postNote.mockResolvedValue({ id: "b", subject: "Hi", isDraft: true });
     mocked.deleteNote.mockResolvedValue();
     const { result, state } = await run([{ id: "a", categories: ["Work"] }], { id: "a", content: "<p>Hi</p>" });
-    expect(mocked.postNote).toHaveBeenCalledWith(expect.objectContaining({ subject: "Hi", categories: ["Work"] }));
+    expect(mocked.postNote).toHaveBeenCalledWith(expect.objectContaining({ subject: "Hi", categories: ["Work"] }), 3);
     expect(mocked.deleteNote).toHaveBeenCalledWith("a");
     expect(result.payload).toEqual({ note: { id: "b", subject: "Hi", isDraft: true }, replacedId: "a" });
     expect(state.notes.map((n: any) => n.id)).toEqual(["b"]);
     expect(state.replaced).toEqual({ a: "b" });
+  });
+
+  it("saves empty notes without a made-up subject", async () => {
+    mocked.patchNote.mockResolvedValue({ id: "a", subject: "" });
+    await run([{ id: "a", isDraft: true }], { id: "a", content: "<p></p>" });
+    expect(mocked.patchNote).toHaveBeenCalledWith(expect.objectContaining({ subject: "" }));
+  });
+
+  it("takes the color along when a note is replaced", async () => {
+    mocked.postNote.mockResolvedValue({ id: "b" });
+    mocked.deleteNote.mockResolvedValue();
+    const props = [{ id: "Integer {0000000e-0000-0000-c000-000000000046} Id 0x8b00", value: "1" }];
+    const { state } = await run([{ id: "a", isDraft: false, singleValueExtendedProperties: props }], { id: "a", content: "<p>x</p>" });
+    expect(mocked.postNote).toHaveBeenCalledWith(expect.anything(), 1);
+    expect(noteColor(state.notes[0], state.colors)).toBe("green");
   });
 
   it("replaces notes known to be non-drafts without trying to patch", async () => {
