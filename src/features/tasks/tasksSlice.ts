@@ -11,7 +11,7 @@ import { pushAlertStack } from "../../features/alerts/alertsSlice";
 const errorMessage = (err: unknown) => err instanceof ApiError || err instanceof Error ? err.message : String(err);
 type ThunkApi = { state: RootState; rejectValue: string };
 
-export type TaskSort = "default" | "importance" | "dueDate" | "alphabetical" | "created";
+export type TaskSort = "default" | "importance" | "dueDate" | "alphabetical" | "created" | "manual";
 
 export type TasksState = {
   lists: TodoTaskList[];
@@ -25,6 +25,11 @@ export type TasksState = {
   completedNext: Record<string, string>;
   sort: TaskSort;
   showCompleted: boolean;
+  // Task id -> the day it was added to My Day
+  myDay: Record<string, string>;
+  myDayLoaded: Record<string, boolean>;
+  // Hand-sorted task ids per list, kept in this browser
+  order: Record<string, string[]>;
   errors: Record<string, string>;
   listsError?: string;
 };
@@ -126,6 +131,70 @@ export const deleteTask = createAsyncThunk<{ listId: string; taskId: string }, {
   try { await api.deleteTask(taskId, listId); return { listId, taskId }; } catch (err) { dispatch(pushAlertStack({ message: errorMessage(err), severity: "error" })); return rejectWithValue(errorMessage(err)); }
 });
 
+const pad = (n: number) => String(n).padStart(2, "0");
+export const todayKey = (now = new Date()) => `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
+
+const MY_DAY_KEY = "tasks.myDay";
+const MY_DAY_LOCAL_KEY = "tasks.myDayLocal";
+const ORDER_KEY = "tasks.order";
+
+const readJson = <T>(key: string, fallback: T): T => { try { return JSON.parse(window.localStorage.getItem(key) || "") ?? fallback; } catch { return fallback; } };
+const loadMyDayCache = (): Record<string, string> => {
+  const today = todayKey();
+  return Object.fromEntries(Object.entries(readJson<Record<string, string>>(MY_DAY_KEY, {})).filter(([, date]) => date === today));
+};
+// Set once the server refused the extension, My Day then only lives in this browser
+const myDayLocalOnly = () => window.localStorage.getItem(MY_DAY_LOCAL_KEY) === "true";
+
+export const loadMyDay = createAsyncThunk<{ listId: string; dates: Record<string, string | null> }, string, ThunkApi>(
+  "tasks/loadMyDay",
+  async (listId, { rejectWithValue }) => {
+    try { return { listId, dates: await api.getMyDayDates(listId) }; } catch (err) { return rejectWithValue(errorMessage(err)); }
+  },
+  { condition: (listId, { getState }) => !getState().tasks.myDayLoaded[listId] && !myDayLocalOnly() },
+);
+
+export const setMyDay = createAsyncThunk<void, { listId: string; taskId: string; on: boolean }, ThunkApi>("tasks/setMyDay", async ({ listId, taskId, on }, { dispatch }) => {
+  const date = on ? todayKey() : null;
+  dispatch(tasksSlice.actions.myDaySet({ taskId, date }));
+  if (myDayLocalOnly()) return;
+  try {
+    await api.setMyDayDate(listId, taskId, date);
+  } catch (err) {
+    if (err instanceof ApiError && [400, 403, 405, 501].includes(err.status)) window.localStorage.setItem(MY_DAY_LOCAL_KEY, "true");
+  }
+});
+
+export const moveTask = createAsyncThunk<{ listId: string; toListId: string; taskId: string; task: TodoTask }, { listId: string; taskId: string; toListId: string }, ThunkApi>("tasks/move", async ({ listId, taskId, toListId }, { dispatch, getState, rejectWithValue }) => {
+  const task = getState().tasks.tasks[listId]?.find(t => t.id === taskId);
+  if (!task || listId === toListId) return rejectWithValue("Task not found");
+  try {
+    const moved = await api.moveTask(task, listId, toListId);
+    // The copy has a new id, My Day follows it
+    if (moved.id && getState().tasks.myDay[taskId] === todayKey()) dispatch(setMyDay({ listId: toListId, taskId: moved.id, on: true }));
+    return { listId, toListId, taskId, task: moved };
+  } catch (err) { dispatch(pushAlertStack({ message: errorMessage(err), severity: "error" })); return rejectWithValue(errorMessage(err)); }
+});
+
+// Hand-sorted tasks in their stored order, the ones not placed yet first and newest on top
+export function orderTasks(tasks: TodoTask[], order: string[] = []): TodoTask[] {
+  const index = new Map(order.map((id, i) => [id, i]));
+  return [...tasks].sort((a, b) => {
+    const ia = index.get(a.id!), ib = index.get(b.id!);
+    if (ia === undefined || ib === undefined) return ia !== undefined ? 1 : ib !== undefined ? -1 : (b.createdDateTime || "").localeCompare(a.createdDateTime || "");
+    return ia - ib;
+  });
+}
+
+// ids with one of them moved in front of another, or to the end
+export function reorderIds(ids: string[], movedId: string, beforeId?: string): string[] {
+  if (movedId === beforeId) return ids;
+  const rest = ids.filter(id => id !== movedId);
+  const at = beforeId ? rest.indexOf(beforeId) : -1;
+  rest.splice(at < 0 ? rest.length : at, 0, movedId);
+  return rest;
+}
+
 export const addChecklistItem = createAsyncThunk<{ listId: string; taskId: string; item: ChecklistItem }, { listId: string; taskId: string; displayName: string }, ThunkApi>("tasks/addStep", async ({ listId, taskId, displayName }, { dispatch, rejectWithValue }) => {
   try { return { listId, taskId, item: await api.postChecklistItem(listId, taskId, displayName) }; } catch (err) { dispatch(pushAlertStack({ message: errorMessage(err), severity: "error" })); return rejectWithValue(errorMessage(err)); }
 });
@@ -158,6 +227,9 @@ const initialState: TasksState = {
   completedNext: {},
   sort: (window.localStorage.getItem(SORT_KEY) as TaskSort) || "default",
   showCompleted: window.localStorage.getItem(COMPLETED_KEY) !== "false",
+  myDay: loadMyDayCache(),
+  myDayLoaded: {},
+  order: readJson<Record<string, string[]>>(ORDER_KEY, {}),
   errors: {},
 };
 
@@ -183,6 +255,20 @@ const tasksSlice = createSlice({
       const { listId, task } = action.payload;
       state.tasks[listId] = (state.tasks[listId] || []).map(t => t.id === task.id ? { ...t, ...task } : t);
     },
+    myDaySet(state, action: PayloadAction<{ taskId: string; date: string | null }>) {
+      const { taskId, date } = action.payload;
+      if (date) state.myDay[taskId] = date;
+      else delete state.myDay[taskId];
+      window.localStorage.setItem(MY_DAY_KEY, JSON.stringify(state.myDay));
+    },
+    setTaskOrder(state, action: PayloadAction<{ listId: string; ids: string[] }>) {
+      state.order[action.payload.listId] = action.payload.ids;
+      window.localStorage.setItem(ORDER_KEY, JSON.stringify(state.order));
+    },
+    taskAttachmentsChanged(state, action: PayloadAction<{ listId: string; taskId: string; hasAttachments: boolean }>) {
+      const { listId, taskId, hasAttachments } = action.payload;
+      state.tasks[listId] = (state.tasks[listId] || []).map(t => t.id === taskId ? { ...t, hasAttachments } : t);
+    },
     stepPatched(state, action: PayloadAction<{ listId: string; taskId: string; item: ChecklistItem }>) {
       const { listId, taskId, item } = action.payload;
       state.tasks[listId] = (state.tasks[listId] || []).map(t => t.id === taskId ? { ...t, checklistItems: (t.checklistItems || []).map(i => i.id === item.id ? { ...i, ...item } : i) } : t);
@@ -202,6 +288,11 @@ const tasksSlice = createSlice({
         delete state.loaded[action.payload];
         delete state.completedLoaded[action.payload];
         delete state.completedNext[action.payload];
+        delete state.myDayLoaded[action.payload];
+        if (state.order[action.payload]) {
+          delete state.order[action.payload];
+          window.localStorage.setItem(ORDER_KEY, JSON.stringify(state.order));
+        }
       })
       .addCase(loadTasks.pending, (state, action) => { state.loading[action.meta.arg.listId] = true; delete state.errors[action.meta.arg.listId]; })
       .addCase(loadTasks.fulfilled, (state, action) => {
@@ -243,6 +334,29 @@ const tasksSlice = createSlice({
       })
       .addCase(deleteTask.fulfilled, (state, action) => {
         state.tasks[action.payload.listId] = (state.tasks[action.payload.listId] || []).filter(t => t.id !== action.payload.taskId);
+        if (state.myDay[action.payload.taskId]) {
+          delete state.myDay[action.payload.taskId];
+          window.localStorage.setItem(MY_DAY_KEY, JSON.stringify(state.myDay));
+        }
+      })
+      .addCase(moveTask.fulfilled, (state, action) => {
+        const { listId, toListId, taskId, task } = action.payload;
+        state.tasks[listId] = (state.tasks[listId] || []).filter(t => t.id !== taskId);
+        state.tasks[toListId] = [task, ...(state.tasks[toListId] || [])];
+        if (state.myDay[taskId]) {
+          delete state.myDay[taskId];
+          window.localStorage.setItem(MY_DAY_KEY, JSON.stringify(state.myDay));
+        }
+      })
+      .addCase(loadMyDay.pending, (state, action) => { state.myDayLoaded[action.meta.arg] = true; })
+      .addCase(loadMyDay.fulfilled, (state, action) => {
+        const today = todayKey();
+        // The server knows what other devices added or removed
+        Object.entries(action.payload.dates).forEach(([taskId, date]) => {
+          if (date === today) state.myDay[taskId] = date;
+          else delete state.myDay[taskId];
+        });
+        window.localStorage.setItem(MY_DAY_KEY, JSON.stringify(state.myDay));
       })
       .addCase(addChecklistItem.fulfilled, (state, action) => {
         const { listId, taskId, item } = action.payload;
@@ -259,5 +373,5 @@ const tasksSlice = createSlice({
   },
 });
 
-export const { setTaskSort, setShowCompleted } = tasksSlice.actions;
+export const { setTaskSort, setShowCompleted, setTaskOrder, taskAttachmentsChanged } = tasksSlice.actions;
 export default tasksSlice.reducer;

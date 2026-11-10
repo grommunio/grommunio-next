@@ -1,21 +1,25 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // SPDX-FileCopyrightText: 2024 grommunio GmbH
 
-import { Box, Button, Checkbox, Chip, Divider, IconButton, InputBase, ListItemIcon, ListItemText, Menu, MenuItem, TextField, Tooltip, Typography } from "@mui/material";
-import { Add, ArrowBack, CalendarTodayOutlined, Check, Close, DeleteOutline, LabelOutlined, NotificationsOutlined, RadioButtonUnchecked, Repeat, Star, StarBorder, CheckCircle } from "@mui/icons-material";
+import { Box, Button, Checkbox, Chip, CircularProgress, Divider, IconButton, InputBase, ListItemIcon, ListItemText, Menu, MenuItem, TextField, Tooltip, Typography } from "@mui/material";
+import { Add, ArrowBack, AttachFile, CalendarTodayOutlined, Check, Close, DeleteOutline, InsertDriveFileOutlined, LabelOutlined, LinkOutlined, MailOutlined, NotificationsOutlined, OpenInNew, RadioButtonUnchecked, Repeat, Star, StarBorder, CheckCircle, WbSunnyOutlined } from "@mui/icons-material";
 import { DatePicker } from "@mui/x-date-pickers/DatePicker";
 import { DateTimePicker } from "@mui/x-date-pickers/DateTimePicker";
 import { LocalizationProvider } from "@mui/x-date-pickers/LocalizationProvider";
 import { AdapterDayjs } from "@mui/x-date-pickers/AdapterDayjs";
 import { KeyboardEvent, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import type { ChecklistItem, PatternedRecurrence, TodoTask } from "microsoft-graph";
+import type { ChecklistItem, PatternedRecurrence, TaskFileAttachment, TodoTask } from "microsoft-graph";
 import { useTypeDispatch, useTypeSelector } from "../../../store";
-import { addChecklistItem, deleteChecklistItem, deleteTask, updateChecklistItem, updateTask } from "../tasksSlice";
+import * as api from "../../../api/tasks";
+import { pushAlertStack } from "../../alerts/alertsSlice";
+import { downloadAttachment } from "../../mail/utils";
+import { addChecklistItem, deleteChecklistItem, deleteTask, setMyDay, taskAttachmentsChanged, todayKey, updateChecklistItem, updateTask } from "../tasksSlice";
 import { dayjs, Dayjs, graphDateToDate } from "../../calendar/dates";
 import RecurrenceEditor, { describeRecurrence } from "../../calendar/components/RecurrenceEditor";
 import { buildRecurrence, dueDateValue, formatDateOnly, isSavableDate, moveRecurrence, repeatKey, RepeatPreset, taskCompletedDate, taskDueDate } from "../taskDates";
 import { taskNotesText } from "../taskNotes";
+import { formatFileSize, safeWebUrl } from "../taskFiles";
 import { presetColor } from "../../mail/categories";
 import ConfirmDialog from "../../../components/common/ConfirmDialog";
 
@@ -83,6 +87,58 @@ const TaskDetail = ({ listId, task, onClose, onDeleted }: TaskDetailProps) => {
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [customRepeat, setCustomRepeat] = useState(false);
   const focused = useRef<"title" | "notes" | null>(null);
+  const inMyDay = useTypeSelector(state => state.tasks.myDay[task.id!] === todayKey());
+  const [attachments, setAttachments] = useState<TaskFileAttachment[]>([]);
+  const [uploading, setUploading] = useState(false);
+  const fileInput = useRef<HTMLInputElement>(null);
+  // Answers for a task that is no longer shown are dropped
+  const shownTask = useRef(task.id);
+  shownTask.current = task.id;
+  const fail = (err: unknown) => dispatch(pushAlertStack({ message: err instanceof Error ? err.message : String(err), severity: "error" }));
+
+  useEffect(() => {
+    setAttachments([]);
+    if (!task.hasAttachments) return;
+    const id = task.id!;
+    api.getTaskAttachments(listId, id).then(items => { if (shownTask.current === id) setAttachments(items); }).catch(fail);
+  }, [task.id, listId]);
+
+  const addFiles = async (files: File[]) => {
+    const id = task.id!;
+    setUploading(true);
+    for (const file of files) {
+      try {
+        const added = await api.addTaskAttachment(listId, id, file);
+        dispatch(taskAttachmentsChanged({ listId, taskId: id, hasAttachments: true }));
+        if (shownTask.current === id) setAttachments(current => [...current, added]);
+      } catch (err) {
+        fail(err);
+      }
+    }
+    setUploading(false);
+  };
+
+  const download = async (attachment: TaskFileAttachment) => {
+    try {
+      downloadAttachment(await api.getTaskAttachment(listId, task.id!, attachment.id!));
+    } catch (err) {
+      fail(err);
+    }
+  };
+
+  const removeAttachment = async (attachment: TaskFileAttachment) => {
+    const id = task.id!;
+    try {
+      await api.deleteTaskAttachment(listId, id, attachment.id!);
+      const rest = attachments.filter(a => a.id !== attachment.id);
+      if (shownTask.current === id) setAttachments(rest);
+      if (!rest.length) dispatch(taskAttachmentsChanged({ listId, taskId: id, hasAttachments: false }));
+    } catch (err) {
+      fail(err);
+    }
+  };
+
+  const links = (task.linkedResources || []).filter(link => safeWebUrl(link.webUrl));
 
   useEffect(() => {
     setTitle(task.title || "");
@@ -201,9 +257,31 @@ const TaskDetail = ({ listId, task, onClose, onDeleted }: TaskDetailProps) => {
         {steps.length > 0 && <Typography variant="caption" color="text.secondary">{t("{{done}} of {{total}} steps", { done: doneSteps, total: steps.length })}</Typography>}
       </Box>
 
+      {links.length > 0 && (
+        <>
+          <Divider />
+          <Box sx={{ px: 2, py: 0.5 }}>
+            {links.map(link => (
+              <Box key={link.id} sx={{ display: "flex", alignItems: "center", gap: 1.5, minHeight: 44 }}>
+                {/outlook|mail/i.test(link.applicationName || "") ? <MailOutlined fontSize="small" color="action" /> : <LinkOutlined fontSize="small" color="action" />}
+                <Typography variant="body2" noWrap sx={{ flex: 1, minWidth: 0 }}>{link.displayName || link.applicationName || link.webUrl}</Typography>
+                <Button size="small" component="a" href={safeWebUrl(link.webUrl)} target="_blank" rel="noopener noreferrer" endIcon={<OpenInNew fontSize="small" />} sx={{ flexShrink: 0, textTransform: "none" }}>
+                  {link.applicationName ? t("Open in {{app}}", { app: link.applicationName }) : t("Open")}
+                </Button>
+              </Box>
+            ))}
+          </Box>
+        </>
+      )}
       <Divider />
       <LocalizationProvider dateAdapter={AdapterDayjs} adapterLocale={dayjs.locale()}>
         <Box sx={{ px: 2, py: 1, display: "flex", flexDirection: "column", gap: 0.5 }}>
+          <Box sx={{ display: "flex", alignItems: "center", gap: 1.5, minHeight: 44 }}>
+            <WbSunnyOutlined fontSize="small" color={inMyDay ? "primary" : "action"} />
+            <Button size="small" color={inMyDay ? "primary" : "inherit"} aria-pressed={inMyDay} onClick={() => dispatch(setMyDay({ listId, taskId: task.id!, on: !inMyDay }))} sx={{ justifyContent: "flex-start", flex: 1, textTransform: "none", fontWeight: 400 }}>
+              {inMyDay ? t("Remove from My Day") : t("Add to My Day")}
+            </Button>
+          </Box>
           <Box sx={{ display: "flex", alignItems: "center", gap: 1.5, minHeight: 44 }}>
             <CalendarTodayOutlined fontSize="small" color={due ? "primary" : "action"} />
             <DatePicker
@@ -253,6 +331,22 @@ const TaskDetail = ({ listId, task, onClose, onDeleted }: TaskDetailProps) => {
               ))}
             </Menu>
           </Box>
+          <Box sx={{ display: "flex", alignItems: "center", gap: 1.5, minHeight: 44 }}>
+            <AttachFile fontSize="small" color={attachments.length ? "primary" : "action"} />
+            <Button size="small" color="inherit" disabled={uploading} onClick={() => fileInput.current?.click()} sx={{ justifyContent: "flex-start", flex: 1, textTransform: "none", fontWeight: 400 }}>{t("Add file")}</Button>
+            {uploading && <CircularProgress size={16} aria-label={t("Uploading…")} />}
+            <input ref={fileInput} type="file" multiple hidden onChange={e => { const files = Array.from(e.target.files || []); e.target.value = ""; if (files.length) addFiles(files); }} />
+          </Box>
+          {attachments.map(attachment => (
+            <Box key={attachment.id || attachment.name} sx={{ display: "flex", alignItems: "center", gap: 1, pl: 4.5 }}>
+              <InsertDriveFileOutlined fontSize="small" color="action" />
+              <Button size="small" color="inherit" disabled={!attachment.id} onClick={() => download(attachment)} sx={{ flex: 1, minWidth: 0, justifyContent: "flex-start", textTransform: "none", fontWeight: 400 }}>
+                <Typography variant="body2" noWrap>{attachment.name}</Typography>
+              </Button>
+              <Typography variant="caption" color="text.secondary" sx={{ flexShrink: 0 }}>{formatFileSize(attachment.size, i18n.language)}</Typography>
+              <Tooltip title={t("Remove file")}><span><IconButton size="small" disabled={!attachment.id} onClick={() => removeAttachment(attachment)} aria-label={t("Remove file")}><Close fontSize="small" /></IconButton></span></Tooltip>
+            </Box>
+          ))}
         </Box>
       </LocalizationProvider>
       <Divider />

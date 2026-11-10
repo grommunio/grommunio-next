@@ -1,9 +1,10 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import * as api from "../../../api/tasks";
 import { taskNotesText } from "../taskNotes";
-import reducer, { addChecklistItem, createTask, deleteTask, loadCompletedTasks, loadTaskLists, loadTasks, setTaskSort, updateChecklistItem, updateTask } from "../tasksSlice";
+import { ApiError } from "../../../api/graph";
+import reducer, { addChecklistItem, createTask, deleteTask, loadCompletedTasks, loadMyDay, loadTaskLists, loadTasks, moveTask, orderTasks, reorderIds, setMyDay, setTaskOrder, setTaskSort, taskAttachmentsChanged, todayKey, updateChecklistItem, updateTask } from "../tasksSlice";
 
-vi.mock("../../../api/tasks", () => ({ patchTask: vi.fn(), patchChecklistItem: vi.fn(), getUserTasks: vi.fn(async () => []), getCompletedTasks: vi.fn() }));
+vi.mock("../../../api/tasks", () => ({ setMyDayDate: vi.fn(), patchTask: vi.fn(), patchChecklistItem: vi.fn(), getUserTasks: vi.fn(async () => []), getCompletedTasks: vi.fn() }));
 const mocked = vi.mocked(api);
 
 describe("tasks reducer", () => {
@@ -175,5 +176,99 @@ describe("taskNotesText", () => {
     expect(taskNotesText({ contentType: "text", content: "a <b>" })).toBe("a <b>");
     expect(taskNotesText({ contentType: "html", content: "<html><head><style>p{}</style></head><body><p>One</p><p>Two<br>Three &amp; four</p><script>x()</script></body></html>" })).toBe("One\nTwo\nThree & four");
     expect(taskNotesText(undefined)).toBe("");
+  });
+});
+
+describe("manual order", () => {
+  const tasks = [
+    { id: "a", createdDateTime: "2024-01-01T00:00:00Z" },
+    { id: "b", createdDateTime: "2024-01-02T00:00:00Z" },
+    { id: "c", createdDateTime: "2024-01-03T00:00:00Z" },
+    { id: "d", createdDateTime: "2024-01-04T00:00:00Z" },
+  ];
+
+  it("keeps the stored order and puts tasks not placed yet on top, newest first", () => {
+    expect(orderTasks(tasks, ["b", "a"]).map(t => t.id)).toEqual(["d", "c", "b", "a"]);
+    expect(orderTasks(tasks).map(t => t.id)).toEqual(["d", "c", "b", "a"]);
+  });
+
+  it("moves a task in front of another or to the end", () => {
+    expect(reorderIds(["a", "b", "c"], "c", "a")).toEqual(["c", "a", "b"]);
+    expect(reorderIds(["a", "b", "c"], "a", "c")).toEqual(["b", "a", "c"]);
+    expect(reorderIds(["a", "b", "c"], "a")).toEqual(["b", "c", "a"]);
+    expect(reorderIds(["a", "b", "c"], "b", "b")).toEqual(["a", "b", "c"]);
+  });
+
+  it("remembers the order per list", () => {
+    const state = reducer(reducer(undefined, { type: "init" }), setTaskOrder({ listId: "L", ids: ["b", "a"] }));
+    expect(state.order.L).toEqual(["b", "a"]);
+    expect(JSON.parse(window.localStorage.getItem("tasks.order")!).L).toEqual(["b", "a"]);
+  });
+});
+
+describe("My Day", () => {
+  beforeEach(() => { vi.clearAllMocks(); window.localStorage.clear(); });
+
+  const run = async (thunk: any, start = reducer(undefined, { type: "init" })) => {
+    let state = { tasks: start } as any;
+    const dispatch = vi.fn((action: any) => {
+      if (typeof action === "function") return action(dispatch, () => state, undefined);
+      state = { tasks: reducer(state.tasks, action) };
+      return action;
+    });
+    await thunk(dispatch as any, () => state, undefined);
+    return state.tasks as ReturnType<typeof reducer>;
+  };
+
+  it("adds and removes a task for today and saves it with the task", async () => {
+    mocked.setMyDayDate.mockResolvedValue();
+    let state = await run(setMyDay({ listId: "L", taskId: "t", on: true }));
+    expect(state.myDay.t).toBe(todayKey());
+    expect(mocked.setMyDayDate).toHaveBeenCalledWith("L", "t", todayKey());
+    state = await run(setMyDay({ listId: "L", taskId: "t", on: false }), state);
+    expect(state.myDay.t).toBeUndefined();
+    expect(mocked.setMyDayDate).toHaveBeenLastCalledWith("L", "t", null);
+  });
+
+  it("stays in this browser once the server refused the extension", async () => {
+    mocked.setMyDayDate.mockRejectedValue(new ApiError("Not supported", 501, "NotImplemented"));
+    let state = await run(setMyDay({ listId: "L", taskId: "t", on: true }));
+    expect(state.myDay.t).toBe(todayKey());
+    state = await run(setMyDay({ listId: "L", taskId: "u", on: true }), state);
+    expect(mocked.setMyDayDate).toHaveBeenCalledTimes(1);
+    expect(Object.keys(state.myDay)).toEqual(["t", "u"]);
+  });
+
+  it("takes over what the server knows, other days do not count", () => {
+    let state = reducer(undefined, { type: "init" });
+    state = reducer(state, { type: "tasks/myDaySet", payload: { taskId: "gone", date: todayKey() } });
+    state = reducer(state, { type: "tasks/myDaySet", payload: { taskId: "other", date: todayKey() } });
+    state = reducer(state, loadMyDay.fulfilled({ listId: "L", dates: { a: todayKey(), old: "2020-01-01", gone: null } }, "req", "L"));
+    expect(state.myDay).toEqual({ other: todayKey(), a: todayKey() });
+  });
+
+  it("forgets deleted tasks", () => {
+    let state = reducer(undefined, { type: "init" });
+    state = reducer(state, { type: "tasks/myDaySet", payload: { taskId: "t", date: todayKey() } });
+    state = reducer(state, deleteTask.fulfilled({ listId: "L", taskId: "t" }, "req", { listId: "L", taskId: "t" }));
+    expect(state.myDay).toEqual({});
+  });
+});
+
+describe("moving and attachments", () => {
+  it("takes a moved task out of its list and puts the copy on top of the other", () => {
+    let state = reducer(undefined, { type: "init" });
+    state = reducer(state, loadTasks.fulfilled({ listId: "A", tasks: [{ id: "t1" }, { id: "t2" }] }, "req", { listId: "A" }));
+    state = reducer(state, loadTasks.fulfilled({ listId: "B", tasks: [{ id: "t3" }] }, "req", { listId: "B" }));
+    state = reducer(state, moveTask.fulfilled({ listId: "A", toListId: "B", taskId: "t1", task: { id: "n1" } }, "req", { listId: "A", taskId: "t1", toListId: "B" }));
+    expect(state.tasks.A.map(t => t.id)).toEqual(["t2"]);
+    expect(state.tasks.B.map(t => t.id)).toEqual(["n1", "t3"]);
+  });
+
+  it("tracks whether a task has files", () => {
+    let state = reducer(undefined, { type: "init" });
+    state = reducer(state, loadTasks.fulfilled({ listId: "A", tasks: [{ id: "t1" }] }, "req", { listId: "A" }));
+    state = reducer(state, taskAttachmentsChanged({ listId: "A", taskId: "t1", hasAttachments: true }));
+    expect(state.tasks.A[0].hasAttachments).toBe(true);
   });
 });
