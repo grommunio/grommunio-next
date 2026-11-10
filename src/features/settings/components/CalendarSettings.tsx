@@ -58,8 +58,6 @@ export const CalendarSettings = () => {
     if (!ready || !validHours) return false;
     const result = await dispatch(saveWorkingHours(buildWorkingHours(workingHours, days, start, end, mailboxTimeZone)));
     if (!saveWorkingHours.fulfilled.match(result)) return false;
-    // Local prefs follow only once the server accepted the change
-    dispatch(updateCalendarPrefs({ workDays: days.map(d => DAY_INDEX[d]), workDayStart: Math.floor(start / 60), workDayEnd: Math.min(24, Math.ceil(end / 60)) }));
     setEdited(false);
     return true;
   };
@@ -93,7 +91,7 @@ export const CalendarSettings = () => {
           {timeChoices(start + 30, DAY_END, [end, DAY_END]).map(m => <MenuItem key={m} value={m}>{timeLabel(m)}</MenuItem>)}
         </TextField>
       </Box>
-      <Button variant="contained" onClick={saveHours} disabled={!ready || !validHours}>{t("Save")}</Button>
+      <Button variant="contained" onClick={saveHours} disabled={!ready || !validHours || !edited}>{t("Save")}</Button>
     </Section>
     <Section title={t("Events")}>
       <Box sx={{ display: "flex", flexDirection: "column", gap: 2, maxWidth: 480 }}>

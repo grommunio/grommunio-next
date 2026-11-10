@@ -3,13 +3,15 @@
 
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from "react";
 import { ThemeProvider } from "@mui/material/styles";
-import createAppTheme, { ColorMode, ColorModePreference, DEFAULT_COLOR_THEME, THEME_COLORS } from "../theme";
+import createAppTheme, { ColorMode, ColorModePreference, DEFAULT_COLOR_THEME, THEME_COLORS, toggledPreference } from "../theme";
 
 type ThemeContextValue = {
   // resolved from the system preference
   mode: ColorMode;
   preference: ColorModePreference;
   setPreference: (preference: ColorModePreference) => void;
+  // Switches between light and dark
+  toggleMode: () => void;
   colorTheme: string;
   setColorTheme: (name: string) => void;
 };
@@ -21,6 +23,7 @@ const ThemeSettingsContext = createContext<ThemeContextValue>({
   mode: "light",
   preference: "system",
   setPreference: () => undefined,
+  toggleMode: () => undefined,
   colorTheme: DEFAULT_COLOR_THEME,
   setColorTheme: () => undefined,
 });
@@ -41,13 +44,25 @@ function systemMode(): ColorMode {
   return window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
 }
 
+function readColorTheme(): string {
+  const stored = window.localStorage.getItem(STORAGE_THEME);
+  return stored && THEME_COLORS[stored] ? stored : DEFAULT_COLOR_THEME;
+}
+
 export default function AppThemeProvider({ children }: { children: React.ReactNode }) {
   const [preference, setPreferenceState] = useState<ColorModePreference>(readPreference);
   const [system, setSystem] = useState<ColorMode>(systemMode);
-  const [colorTheme, setColorThemeState] = useState<string>(() => {
-    const stored = window.localStorage.getItem(STORAGE_THEME);
-    return stored && THEME_COLORS[stored] ? stored : DEFAULT_COLOR_THEME;
-  });
+  const [colorTheme, setColorThemeState] = useState<string>(readColorTheme);
+
+  // Follow changes made in another tab
+  useEffect(() => {
+    const listener = (e: StorageEvent) => {
+      if (e.key === STORAGE_MODE || e.key === null) setPreferenceState(readPreference());
+      if (e.key === STORAGE_THEME || e.key === null) setColorThemeState(readColorTheme());
+    };
+    window.addEventListener("storage", listener);
+    return () => window.removeEventListener("storage", listener);
+  }, []);
 
   // Follow the OS setting while "system" is selected
   useEffect(() => {
@@ -70,9 +85,10 @@ export default function AppThemeProvider({ children }: { children: React.ReactNo
   }, []);
 
   const mode: ColorMode = preference === "system" ? system : preference;
+  const toggleMode = useCallback(() => setPreference(toggledPreference(mode, system)), [mode, system, setPreference]);
   const theme = useMemo(() => createAppTheme(mode, colorTheme), [mode, colorTheme]);
-  const value = useMemo(() => ({ mode, preference, setPreference, colorTheme, setColorTheme }),
-    [mode, preference, setPreference, colorTheme, setColorTheme]);
+  const value = useMemo(() => ({ mode, preference, setPreference, toggleMode, colorTheme, setColorTheme }),
+    [mode, preference, setPreference, toggleMode, colorTheme, setColorTheme]);
 
   // Same as public/theme-init.js does before the bundle has loaded
   useEffect(() => {

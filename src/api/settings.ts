@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // SPDX-FileCopyrightText: 2023-2024 grommunio GmbH
 
-import { AutomaticRepliesSetting, MailboxSettings, WorkingHours } from "microsoft-graph";
+import { AutomaticRepliesSetting, InferenceClassificationOverride, InferenceClassificationType, MailboxSettings, WorkingHours } from "microsoft-graph";
 import type { AuthenticationProvider } from "@microsoft/microsoft-graph-client";
 import { ensureClient } from "./utils";
-import { get, patch } from "./graph";
+import { del, get, getAll, patch, post } from "./graph";
 
 export async function getMailboxSettings(authProvider?: AuthenticationProvider): Promise<MailboxSettings> {
   if (authProvider) ensureClient(authProvider);
@@ -36,4 +36,19 @@ export async function getSupportedTimeZones(standard: TimeZoneStandard = "Window
 export async function getSupportedLanguages(): Promise<Array<{ locale: string; displayName: string }>> {
   const response = await get<{ value: Array<{ locale: string; displayName: string }> }>("/me/outlook/supportedLanguages");
   return response.value;
+}
+
+const OVERRIDES = "/me/inferenceClassification/overrides";
+
+export async function getFocusedOverrides(): Promise<InferenceClassificationOverride[]> {
+  return getAll<InferenceClassificationOverride>(OVERRIDES);
+}
+
+// Updates the existing override when the address already has one
+export async function setFocusedOverride(address: string, classifyAs: InferenceClassificationType, name?: string): Promise<InferenceClassificationOverride> {
+  return post<InferenceClassificationOverride>(OVERRIDES, { classifyAs, senderEmailAddress: { address, name: name || address } });
+}
+
+export async function deleteFocusedOverride(id: string): Promise<void> {
+  return del(`${OVERRIDES}/${id}`);
 }

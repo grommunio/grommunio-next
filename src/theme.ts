@@ -8,6 +8,13 @@ import type { PaletteColorOptions } from "@mui/material";
 export type ColorMode = "light" | "dark";
 export type ColorModePreference = ColorMode | "system";
 
+// Quick toggle: back to "system" when the result is what the system shows anyway,
+// so the app keeps following the day and night switch of the OS
+export function toggledPreference(mode: ColorMode, system: ColorMode): ColorModePreference {
+  const next: ColorMode = mode === "dark" ? "light" : "dark";
+  return next === system ? "system" : next;
+}
+
 const DARK_CONTRAST_TEXT = "#0b1220";
 export const DARK_PAPER = "#1b1e22";
 

@@ -12,7 +12,8 @@ import UserMenu from "./UserMenu";
 import Reminders from "./Reminders";
 import MyDay from "./MyDay";
 import { lastLocation } from "./lastLocation";
-import SettingsDialog, { SettingsPage } from "../../features/settings/components/SettingsDialog";
+import SettingsDialog from "../../features/settings/components/SettingsDialog";
+import { useSettingsDialog } from "../../features/settings/useSettingsDialog";
 import useKeyboardShortcuts from "../../hooks/useKeyboardShortcuts";
 import { RAIL_ITEMS } from "./AppRail";
 import { useThemeSettings } from "../ThemeContext";
@@ -22,14 +23,14 @@ export const TOPBAR_HEIGHT = 48;
 const TopBar = () => {
   const { t } = useTranslation();
 
-  const { mode, setPreference } = useThemeSettings();
+  const { mode, toggleMode } = useThemeSettings();
   const navigate = useNavigate();
-  const [settings, setSettings] = useState<{ open: boolean; page?: SettingsPage }>({ open: false });
+  const { open: openSettings } = useSettingsDialog();
   const [myDay, setMyDay] = useState(false);
 
   useKeyboardShortcuts([
     ...RAIL_ITEMS.map((item, i) => ({ key: String(i + 1), code: `Digit${i + 1}`, ctrl: true, shift: true, allowInInput: true, handler: () => navigate(lastLocation(item.route)) })),
-    { key: "?", anyShift: true, handler: () => setSettings({ open: true, page: "shortcuts" }) },
+    { key: "?", anyShift: true, handler: () => openSettings("shortcuts") },
   ]);
 
   return (
@@ -56,25 +57,25 @@ const TopBar = () => {
           </Tooltip>
           {/* Both are in the settings as well, phones have no room for them */}
           <Tooltip title={mode === "dark" ? t("Light mode") : t("Dark mode")}>
-            <IconButton onClick={() => setPreference(mode === "dark" ? "light" : "dark")} aria-label={t("Toggle dark mode")} sx={{ display: { xs: "none", sm: "inline-flex" } }}>
+            <IconButton onClick={toggleMode} aria-label={t("Toggle dark mode")} sx={{ display: { xs: "none", sm: "inline-flex" } }}>
               {mode === "dark" ? <LightModeOutlined /> : <DarkModeOutlined />}
             </IconButton>
           </Tooltip>
           <Tooltip title={t("Help")}>
-            <IconButton onClick={() => setSettings({ open: true, page: "shortcuts" })} aria-label={t("Help")} sx={{ display: { xs: "none", sm: "inline-flex" } }}>
+            <IconButton onClick={() => openSettings("shortcuts")} aria-label={t("Help")} sx={{ display: { xs: "none", sm: "inline-flex" } }}>
               <HelpOutlineOutlined />
             </IconButton>
           </Tooltip>
           <Tooltip title={t("Settings")}>
-            <IconButton onClick={() => setSettings({ open: true })} aria-label={t("Settings")}>
+            <IconButton onClick={() => openSettings()} aria-label={t("Settings")}>
               <SettingsOutlined />
             </IconButton>
           </Tooltip>
-          <UserMenu onSettings={() => setSettings({ open: true, page: "account" })} />
+          <UserMenu onSettings={() => openSettings("account")} />
         </Box>
       </Toolbar>
       <MyDay open={myDay} onClose={() => setMyDay(false)} />
-      <SettingsDialog open={settings.open} initialPage={settings.page} onClose={() => setSettings(s => ({ ...s, open: false }))} />
+      <SettingsDialog />
     </AppBar>
   );
 };

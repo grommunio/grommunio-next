@@ -1,29 +1,23 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // SPDX-FileCopyrightText: 2024 grommunio GmbH
 
-import { Box, Dialog, IconButton, List, ListItemButton, ListItemIcon, ListItemText, ListSubheader, Typography, useMediaQuery } from "@mui/material";
-import { AccountCircleOutlined, ArrowBack, CalendarMonthOutlined, Close, KeyboardOutlined, LabelOutlined, LanguageOutlined, NotificationsOutlined, PaletteOutlined, ReplyAllOutlined, RuleOutlined, ViewSidebarOutlined, DrawOutlined } from "@mui/icons-material";
+import { Box, Dialog, IconButton, InputAdornment, List, ListItemButton, ListItemIcon, ListItemText, ListSubheader, TextField, Typography, useMediaQuery } from "@mui/material";
+import { AccountCircleOutlined, ArrowBack, CalendarMonthOutlined, Close, ForwardToInboxOutlined, InboxOutlined, KeyboardOutlined, LabelOutlined, LanguageOutlined, NotificationsOutlined, PaletteOutlined, ReplyAllOutlined, RuleOutlined, Search, ViewSidebarOutlined, DrawOutlined } from "@mui/icons-material";
 import { useTheme } from "@mui/material/styles";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useTypeDispatch, useTypeSelector } from "../../../store";
-import { loadMailboxSettings } from "../settingsSlice";
+import { loadMailboxSettings, showSettings } from "../settingsSlice";
+import { matchesSettingsSearch, SettingsPage } from "../pages";
+import { useSettingsDialog, useSettingsUrl } from "../useSettingsDialog";
 import { AccountSettings, AppearanceSettings, LanguageTimeSettings, NotificationSettings, ShortcutsHelp } from "./GeneralSettings";
 import { AutoRepliesSettings, MailLayoutSettings, SignatureSettings } from "./MailSettings";
 import { RulesSettings } from "./RulesSettings";
+import { ForwardingSettings } from "./ForwardingSettings";
+import { FocusedInboxSettings } from "./FocusedInboxSettings";
 import { CalendarSettings } from "./CalendarSettings";
 import { CategoriesSettings } from "./CategoriesSettings";
 import { SaveHandler, UnsavedChangesContext, UnsavedChangesDialog } from "./UnsavedChanges";
-
-export type SettingsPage =
-  | "appearance" | "language" | "notifications" | "shortcuts" | "account"
-  | "mail-layout" | "mail-compose" | "mail-rules" | "mail-autoreplies" | "categories" | "calendar";
-
-type SettingsDialogProps = {
-  open: boolean;
-  onClose: () => void;
-  initialPage?: SettingsPage;
-};
 
 // Dynamic translation keys, picked up by scripts/extractTranslations.py:
 // t("General")
@@ -40,23 +34,28 @@ type SettingsDialogProps = {
 // t("Rules")
 // t("Automatic replies")
 // t("View and events")
-const NAV: Array<{ group: string; items: Array<{ key: SettingsPage; label: string; icon: JSX.Element }> }> = [
+// t("Forwarding")
+// t("Focused Inbox")
+// `sections` are the headings on the page, the search looks at them too
+const NAV: Array<{ group: string; items: Array<{ key: SettingsPage; label: string; icon: JSX.Element; sections: string[] }> }> = [
   { group: "General", items: [
-    { key: "appearance", label: "Appearance", icon: <PaletteOutlined fontSize="small" /> },
-    { key: "language", label: "Language and time", icon: <LanguageOutlined fontSize="small" /> },
-    { key: "notifications", label: "Notifications", icon: <NotificationsOutlined fontSize="small" /> },
-    { key: "categories", label: "Categories", icon: <LabelOutlined fontSize="small" /> },
-    { key: "shortcuts", label: "Keyboard shortcuts", icon: <KeyboardOutlined fontSize="small" /> },
-    { key: "account", label: "Account", icon: <AccountCircleOutlined fontSize="small" /> },
+    { key: "appearance", label: "Appearance", icon: <PaletteOutlined fontSize="small" />, sections: ["Color mode", "Accent color"] },
+    { key: "language", label: "Language and time", icon: <LanguageOutlined fontSize="small" />, sections: ["Language", "Time zone and formats"] },
+    { key: "notifications", label: "Notifications", icon: <NotificationsOutlined fontSize="small" />, sections: ["Desktop notifications"] },
+    { key: "categories", label: "Categories", icon: <LabelOutlined fontSize="small" />, sections: [] },
+    { key: "shortcuts", label: "Keyboard shortcuts", icon: <KeyboardOutlined fontSize="small" />, sections: [] },
+    { key: "account", label: "Account", icon: <AccountCircleOutlined fontSize="small" />, sections: [] },
   ] },
   { group: "Mail", items: [
-    { key: "mail-layout", label: "Layout", icon: <ViewSidebarOutlined fontSize="small" /> },
-    { key: "mail-compose", label: "Compose and reply", icon: <DrawOutlined fontSize="small" /> },
-    { key: "mail-rules", label: "Rules", icon: <RuleOutlined fontSize="small" /> },
-    { key: "mail-autoreplies", label: "Automatic replies", icon: <ReplyAllOutlined fontSize="small" /> },
+    { key: "mail-layout", label: "Layout", icon: <ViewSidebarOutlined fontSize="small" />, sections: ["Reading pane", "Message list", "Conversations", "Mark as read", "Deleting", "Privacy"] },
+    { key: "mail-compose", label: "Compose and reply", icon: <DrawOutlined fontSize="small" />, sections: ["Email signature"] },
+    { key: "mail-rules", label: "Rules", icon: <RuleOutlined fontSize="small" />, sections: ["Inbox rules"] },
+    { key: "mail-forwarding", label: "Forwarding", icon: <ForwardToInboxOutlined fontSize="small" />, sections: [] },
+    { key: "mail-focused", label: "Focused Inbox", icon: <InboxOutlined fontSize="small" />, sections: [] },
+    { key: "mail-autoreplies", label: "Automatic replies", icon: <ReplyAllOutlined fontSize="small" />, sections: [] },
   ] },
   { group: "Calendar", items: [
-    { key: "calendar", label: "View and events", icon: <CalendarMonthOutlined fontSize="small" /> },
+    { key: "calendar", label: "View and events", icon: <CalendarMonthOutlined fontSize="small" />, sections: ["Calendar appearance", "Working hours", "Events"] },
   ] },
 ];
 
@@ -70,20 +69,30 @@ const PAGES: Record<SettingsPage, () => JSX.Element> = {
   "mail-layout": () => <MailLayoutSettings />,
   "mail-compose": () => <SignatureSettings />,
   "mail-rules": () => <RulesSettings />,
+  "mail-forwarding": () => <ForwardingSettings />,
+  "mail-focused": () => <FocusedInboxSettings />,
   "mail-autoreplies": () => <AutoRepliesSettings />,
   calendar: () => <CalendarSettings />,
 };
 
-const SettingsDialog = ({ open, onClose, initialPage = "appearance" }: SettingsDialogProps) => {
+const SettingsDialog = () => {
   const { t } = useTranslation();
   const theme = useTheme();
   const dispatch = useTypeDispatch();
   const isMobile = useMediaQuery(theme.breakpoints.down("sm"));
-  const [page, setPage] = useState<SettingsPage>(initialPage);
+  const { page: openPage, close: onClose } = useSettingsDialog();
+  const browse = useTypeSelector(state => state.settings.dialogBrowse);
+  const open = openPage !== null;
+  // Stays on the page while the dialog fades out
+  const shown = useRef<SettingsPage>(openPage || "appearance");
+  if (openPage) shown.current = openPage;
+  const page = shown.current;
   const [showNav, setShowNav] = useState(true);
+  const [query, setQuery] = useState("");
   const loaded = useTypeSelector(state => state.settings.mailboxSettingsLoaded);
+  useSettingsUrl();
 
-  useEffect(() => { if (open) { setPage(initialPage); setShowNav(true); } }, [open, initialPage]);
+  useEffect(() => { if (open) { setShowNav(browse); setQuery(""); } }, [open]);
   useEffect(() => { if (open && !loaded) dispatch(loadMailboxSettings()); }, [open]);
 
   // Set while the open page has edits that were not saved
@@ -98,20 +107,35 @@ const SettingsDialog = ({ open, onClose, initialPage = "appearance" }: SettingsD
   };
   const selectPage = (key: SettingsPage) => {
     if (key === page) setShowNav(false);
-    else leave(() => { setPage(key); setShowNav(false); });
+    else leave(() => { dispatch(showSettings(key)); setShowNav(false); });
   };
   const close = () => leave(onClose);
 
   const Page = PAGES[page];
   const current = NAV.flatMap(g => g.items).find(i => i.key === page);
+  const groups = useMemo(() => NAV
+    .map(group => ({ ...group, items: group.items.filter(item => matchesSettingsSearch(query, [group.group, item.label, ...item.sections].map(text => t(text)))) }))
+    .filter(group => group.items.length > 0), [query, t]);
 
   return (
     <Dialog open={open} onClose={close} maxWidth="lg" fullWidth fullScreen={isMobile} PaperProps={{ "aria-label": t("Settings"), sx: { height: isMobile ? "100%" : "min(760px, 92vh)", display: "flex", flexDirection: "row", overflow: "hidden" } }}>
       {(!isMobile || showNav) && (
         <Box sx={{ width: isMobile ? "100%" : 240, flexShrink: 0, borderRight: isMobile ? 0 : 1, borderColor: "divider", bgcolor: "background.default", overflowY: "auto" }}>
-          <Typography variant="h6" sx={{ px: 2, pt: 2, pb: 1 }}>{t("Settings")}</Typography>
+          <Box sx={{ display: "flex", alignItems: "center", pl: 2, pr: isMobile ? 3 : 2, pt: isMobile ? 1.5 : 2, pb: 1 }}>
+            <Typography variant="h6" sx={{ flex: 1 }}>{t("Settings")}</Typography>
+            {isMobile && <IconButton onClick={close} aria-label={t("Close")}><Close /></IconButton>}
+          </Box>
+          <TextField
+            size="small" fullWidth value={query} onChange={e => setQuery(e.target.value)} placeholder={t("Search settings")}
+            inputProps={{ "aria-label": t("Search settings") }}
+            InputProps={{
+              startAdornment: <InputAdornment position="start"><Search fontSize="small" /></InputAdornment>,
+              endAdornment: query ? <InputAdornment position="end"><IconButton size="small" edge="end" onClick={() => setQuery("")} aria-label={t("Clear")}><Close fontSize="small" /></IconButton></InputAdornment> : undefined,
+            }}
+            sx={{ px: 1.5, pb: 1 }}
+          />
           <List dense disablePadding>
-            {NAV.map(group => (
+            {groups.map(group => (
               <Box key={group.group}>
                 <ListSubheader disableSticky sx={{ bgcolor: "transparent", lineHeight: "32px" }}>{t(group.group)}</ListSubheader>
                 {group.items.map(item => (
@@ -123,6 +147,7 @@ const SettingsDialog = ({ open, onClose, initialPage = "appearance" }: SettingsD
               </Box>
             ))}
           </List>
+          {groups.length === 0 && <Typography variant="body2" color="text.secondary" sx={{ px: 2, py: 1 }}>{t("No settings found")}</Typography>}
         </Box>
       )}
       {(!isMobile || !showNav) && (

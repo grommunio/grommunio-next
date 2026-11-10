@@ -29,3 +29,28 @@ export function buildWorkingHours(original: WorkingHours | null | undefined, day
   const timeZone = original?.timeZone?.name ? original.timeZone : mailboxTimeZone ? { name: mailboxTimeZone } : undefined;
   return { ...original, daysOfWeek: days, startTime, endTime, ...(timeZone ? { timeZone } : {}) };
 }
+
+const DAY_INDEX: Record<DayOfWeek, number> = { sunday: 0, monday: 1, tuesday: 2, wednesday: 3, thursday: 4, friday: 5, saturday: 6 };
+
+export type WorkTimePrefs = { workDays: number[]; workDayStart: number; workDayEnd: number };
+
+// What the calendar shades, in whole hours. Parts the mailbox doesn't have are left out.
+export function workTimePrefs(hours?: WorkingHours | null): Partial<WorkTimePrefs> {
+  const prefs: Partial<WorkTimePrefs> = {};
+  const days = (hours?.daysOfWeek || []).map(d => DAY_INDEX[d]).filter(d => d !== undefined);
+  if (days.length) prefs.workDays = [...new Set(days)].sort((a, b) => a - b);
+  const start = parseTimeOfDay(hours?.startTime);
+  const end = parseTimeOfDay(hours?.endTime);
+  if (start !== null && end !== null && end > start) {
+    prefs.workDayStart = Math.floor(start / 60);
+    prefs.workDayEnd = Math.min(24, Math.ceil(end / 60));
+  }
+  return prefs;
+}
+
+export function workTimeChanges(current: WorkTimePrefs, hours?: WorkingHours | null): Partial<WorkTimePrefs> | null {
+  const next = workTimePrefs(hours);
+  const same = (next.workDays === undefined || [...current.workDays].sort((a, b) => a - b).join() === next.workDays.join())
+    && (next.workDayStart === undefined || (next.workDayStart === current.workDayStart && next.workDayEnd === current.workDayEnd));
+  return same ? null : next;
+}

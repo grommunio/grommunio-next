@@ -9,6 +9,7 @@ import { SearchProvider } from "./SearchContext";
 import ErrorBoundary from "../common/ErrorBoundary";
 import OfflineBanner from "../OfflineBanner";
 import useBackgroundMailSync from "../../features/mail/useBackgroundMailSync";
+import AutoRepliesBanner from "../../features/settings/components/AutoRepliesBanner";
 
 const BackgroundSync = () => {
   useBackgroundMailSync();
@@ -27,6 +28,7 @@ const AppLayout = ({ children }: { children: React.ReactNode }) => (
       <Box sx={{ display: "flex", flexDirection: { xs: "column-reverse", sm: "row" }, flex: 1, minHeight: 0 }}>
         <Box className="gn-no-print" sx={{ display: "flex", flexShrink: 0 }}><AppRail /></Box>
         <Box component="main" sx={{ flex: 1, minWidth: 0, minHeight: 0, display: "flex", flexDirection: "column", overflow: "hidden" }}>
+          <ErrorBoundary compact><AutoRepliesBanner /></ErrorBoundary>
           {children}
         </Box>
       </Box>

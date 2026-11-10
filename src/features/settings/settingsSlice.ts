@@ -2,13 +2,16 @@
 // SPDX-FileCopyrightText: 2024 grommunio GmbH
 
 import { createAsyncThunk, createSlice, PayloadAction } from "@reduxjs/toolkit";
-import type { AutomaticRepliesSetting, MailboxSettings, MessageRule, WorkingHours } from "microsoft-graph";
+import type { AutomaticRepliesSetting, InferenceClassificationOverride, InferenceClassificationType, MailboxSettings, MessageRule, WorkingHours } from "microsoft-graph";
 import type { RootState } from "../../store";
 import * as settingsApi from "../../api/settings";
 import type { TimeZoneStandard } from "../../api/settings";
 import * as rulesApi from "../../api/rules";
 import { ApiError } from "../../api/graph";
-import { cachedLanguage } from "./language";
+import { browserLanguage, cachedLanguage } from "./language";
+import type { SettingsPage } from "./pages";
+import { workTimeChanges } from "./workingHours";
+import { updateCalendarPrefs } from "../calendar/calendarSlice";
 import { pushAlertStack } from "../../features/alerts/alertsSlice";
 
 const errorMessage = (err: unknown) => err instanceof ApiError || err instanceof Error ? err.message : String(err);
@@ -27,10 +30,26 @@ export type SettingsState = {
   timeZones: Array<{ alias: string; displayName: string }>;
   timeZoneStandard: TimeZoneStandard | null;
   languages: Array<{ locale: string; displayName: string }>;
+  focusedOverrides: InferenceClassificationOverride[];
+  focusedOverridesLoaded: boolean;
+  // Open page of the settings dialog
+  dialogPage: SettingsPage | null;
+  // Opened without asking for a page: phones start with the list of pages
+  dialogBrowse: boolean;
 };
 
-export const loadMailboxSettings = createAsyncThunk<MailboxSettings, void, ThunkApi>("settings/loadMailbox", async (_a, { rejectWithValue }) => {
-  try { return await settingsApi.getMailboxSettings(); } catch (err) { return rejectWithValue(errorMessage(err)); }
+// The calendar shades the working hours of the mailbox, not what this browser stored last
+const syncWorkTime = (hours: WorkingHours | null | undefined, { dispatch, getState }: { dispatch: (action: ReturnType<typeof updateCalendarPrefs>) => unknown; getState: () => RootState }) => {
+  const changes = workTimeChanges(getState().calendar.prefs, hours);
+  if (changes) dispatch(updateCalendarPrefs(changes));
+};
+
+export const loadMailboxSettings = createAsyncThunk<MailboxSettings, void, ThunkApi>("settings/loadMailbox", async (_a, api) => {
+  try {
+    const settings = await settingsApi.getMailboxSettings();
+    syncWorkTime(settings.workingHours, api);
+    return settings;
+  } catch (err) { return api.rejectWithValue(errorMessage(err)); }
 }, { condition: (_a, { getState }) => !getState().settings.mailboxSettingsLoading });
 
 // Toast keys, translated by AlertStack:
@@ -52,9 +71,10 @@ export const saveAutomaticReplies = createAsyncThunk<MailboxSettings, AutomaticR
   } catch (err) { dispatch(pushAlertStack({ message: errorMessage(err), severity: "error" })); return rejectWithValue(errorMessage(err)); }
 });
 
-export const saveWorkingHours = createAsyncThunk<MailboxSettings, WorkingHours, ThunkApi>("settings/saveWorkingHours", async (hours, { dispatch, rejectWithValue }) => {
+export const saveWorkingHours = createAsyncThunk<MailboxSettings, WorkingHours, ThunkApi>("settings/saveWorkingHours", async (hours, { dispatch, getState, rejectWithValue }) => {
   try {
     const result = await settingsApi.patchWorkingHours(hours);
+    syncWorkTime(result.workingHours || hours, { dispatch, getState });
     dispatch(pushAlertStack({ message: "Settings saved", severity: "success" }));
     return result;
   } catch (err) { dispatch(pushAlertStack({ message: errorMessage(err), severity: "error" })); return rejectWithValue(errorMessage(err)); }
@@ -80,8 +100,20 @@ export const deleteRule = createAsyncThunk<string, string, ThunkApi>("settings/d
   try { await rulesApi.deleteMessageRule(id); return id; } catch (err) { dispatch(pushAlertStack({ message: errorMessage(err), severity: "error" })); return rejectWithValue(errorMessage(err)); }
 });
 
+export const loadFocusedOverrides = createAsyncThunk<InferenceClassificationOverride[], void, ThunkApi>("settings/loadFocusedOverrides", async (_a, { dispatch, rejectWithValue }) => {
+  try { return await settingsApi.getFocusedOverrides(); } catch (err) { dispatch(pushAlertStack({ message: errorMessage(err), severity: "error" })); return rejectWithValue(errorMessage(err)); }
+});
+
+export const saveFocusedOverride = createAsyncThunk<InferenceClassificationOverride, { address: string; classifyAs: InferenceClassificationType; name?: string }, ThunkApi>("settings/saveFocusedOverride", async ({ address, classifyAs, name }, { dispatch, rejectWithValue }) => {
+  try { return await settingsApi.setFocusedOverride(address, classifyAs, name); } catch (err) { dispatch(pushAlertStack({ message: errorMessage(err), severity: "error" })); return rejectWithValue(errorMessage(err)); }
+});
+
+export const deleteFocusedOverride = createAsyncThunk<string, string, ThunkApi>("settings/deleteFocusedOverride", async (id, { dispatch, rejectWithValue }) => {
+  try { await settingsApi.deleteFocusedOverride(id); return id; } catch (err) { dispatch(pushAlertStack({ message: errorMessage(err), severity: "error" })); return rejectWithValue(errorMessage(err)); }
+});
+
 const initialState: SettingsState = {
-  language: cachedLanguage() || "en-US",
+  language: cachedLanguage() || browserLanguage() || "en-US",
   mailboxSettings: {},
   mailboxSettingsLoaded: false,
   mailboxSettingsLoading: false,
@@ -91,6 +123,10 @@ const initialState: SettingsState = {
   timeZones: [],
   timeZoneStandard: null,
   languages: [],
+  focusedOverrides: [],
+  focusedOverridesLoaded: false,
+  dialogPage: null,
+  dialogBrowse: false,
 };
 
 const settingsSlice = createSlice({
@@ -100,6 +136,14 @@ const settingsSlice = createSlice({
     setLanguage(state, action: PayloadAction<string>) {
       state.language = action.payload;
       window.localStorage.setItem("lang", action.payload);
+    },
+    showSettings(state, action: PayloadAction<SettingsPage | null>) {
+      state.dialogPage = action.payload;
+      state.dialogBrowse = false;
+    },
+    browseSettings(state, action: PayloadAction<SettingsPage>) {
+      state.dialogPage = action.payload;
+      state.dialogBrowse = true;
     },
   },
   extraReducers: builder => {
@@ -125,9 +169,16 @@ const settingsSlice = createSlice({
       .addCase(loadRules.fulfilled, (state, action) => { state.rules = [...action.payload].sort((a, b) => (a.sequence || 0) - (b.sequence || 0)); state.rulesLoaded = true; })
       .addCase(createRule.fulfilled, (state, action) => { state.rules.push(action.payload); })
       .addCase(updateRule.fulfilled, (state, action) => { state.rules = state.rules.map(r => r.id === action.payload.id ? { ...r, ...action.payload } : r); })
-      .addCase(deleteRule.fulfilled, (state, action) => { state.rules = state.rules.filter(r => r.id !== action.payload); });
+      .addCase(deleteRule.fulfilled, (state, action) => { state.rules = state.rules.filter(r => r.id !== action.payload); })
+      .addCase(loadFocusedOverrides.fulfilled, (state, action) => { state.focusedOverrides = action.payload; state.focusedOverridesLoaded = true; })
+      // The server answers with the existing override when the sender already had one
+      .addCase(saveFocusedOverride.fulfilled, (state, action) => {
+        const address = action.payload.senderEmailAddress?.address?.toLowerCase();
+        state.focusedOverrides = [...state.focusedOverrides.filter(o => o.id !== action.payload.id && o.senderEmailAddress?.address?.toLowerCase() !== address), action.payload];
+      })
+      .addCase(deleteFocusedOverride.fulfilled, (state, action) => { state.focusedOverrides = state.focusedOverrides.filter(o => o.id !== action.payload); });
   },
 });
 
-export const { setLanguage } = settingsSlice.actions;
+export const { setLanguage, showSettings, browseSettings } = settingsSlice.actions;
 export default settingsSlice.reducer;

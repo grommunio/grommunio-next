@@ -32,6 +32,15 @@ export function cachedLanguage(): string | null {
   try { return matchUiLanguage(window.localStorage.getItem("lang")); } catch { return null; }
 }
 
+// First visit: the best offered match for the browser languages
+export function browserLanguage(codes: readonly string[] = navigator.languages || [navigator.language], langs?: string[]): string | null {
+  for (const code of codes) {
+    const match = matchUiLanguage(code, langs);
+    if (match) return match;
+  }
+  return null;
+}
+
 export function resolveLanguage(explicit: string | null, mailboxLocale: string | null | undefined, cached: string | null): string | null {
   return explicit || matchUiLanguage(mailboxLocale) || cached;
 }
