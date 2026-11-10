@@ -5,9 +5,10 @@ import { Box, Button, CircularProgress, Dialog, DialogActions, DialogContent, Di
 import { DeleteOutline } from "@mui/icons-material";
 import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
-import type { Calendar, CalendarPermission, CalendarRoleType } from "microsoft-graph";
+import type { Calendar, CalendarPermission, CalendarRoleType, Recipient } from "microsoft-graph";
 import { createCalendarPermission, deleteCalendarPermission, getCalendarPermissions, updateCalendarPermission } from "../../../api/calendar";
 import PersonAvatar from "../../../components/common/PersonAvatar";
+import RecipientField from "../../mail/components/RecipientField";
 import { isValidEmail } from "../../mail/utils";
 import { useTypeDispatch, useTypeSelector } from "../../../store";
 import { pushAlertStack } from "../../../features/alerts/alertsSlice";
@@ -39,7 +40,7 @@ const ShareCalendarDialog = ({ calendar, onClose }: ShareCalendarDialogProps) =>
   const ownAddress = useTypeSelector(state => state.session.me.mail || state.session.me.userPrincipalName);
   const [permissions, setPermissions] = useState<CalendarPermission[]>([]);
   const [loading, setLoading] = useState(true);
-  const [email, setEmail] = useState("");
+  const [people, setPeople] = useState<Recipient[]>([]);
   const [role, setRole] = useState<CalendarRoleType>("read");
   const [busy, setBusy] = useState(false);
 
@@ -54,25 +55,32 @@ const ShareCalendarDialog = ({ calendar, onClose }: ShareCalendarDialogProps) =>
   useEffect(load, [calendar.id]);
 
   const personal = isPersonalAccount(ownAddress);
-  const inside = !personal && sameDomain(email, ownAddress);
-  const roles = inviteRoles({ isDefaultCalendar: calendar.isDefaultCalendar, personal, external: !personal && !inside });
-  // The role may no longer be offered once the address turns out to be external
+  const addressOf = (person: Recipient) => (person.emailAddress?.address || "").trim();
+  const isInside = (person: Recipient) => !personal && sameDomain(addressOf(person), ownAddress);
+  const roles = inviteRoles({ isDefaultCalendar: calendar.isDefaultCalendar, personal, external: !personal && !people.every(isInside) });
+  // The role may no longer be offered once an address turns out to be external
   const inviteRole = roles.some(r => r.value === role) ? role : "read";
+  const canShare = people.length > 0 && people.every(p => isValidEmail(addressOf(p)));
 
   const handleAdd = async () => {
-    if (busy || !isValidEmail(email)) return;
+    if (busy || !canShare) return;
     setBusy(true);
-    const address = email.trim();
-    try {
-      await createCalendarPermission(calendar.id!, { emailAddress: { address }, role: inviteRole, isRemovable: true, isInsideOrganization: inside });
-      setEmail("");
-      load();
-      dispatch(pushAlertStack({ message: t("Sharing invitation sent"), severity: "success" }));
-    } catch {
-      dispatch(pushAlertStack({ message: t("The calendar could not be shared with {{address}}. This permission may not be available for this person.", { address }), severity: "error" }));
-    } finally {
-      setBusy(false);
+    // The people that could not be invited stay in the field
+    const failed: Recipient[] = [];
+    for (const person of people) {
+      const address = addressOf(person);
+      try {
+        await createCalendarPermission(calendar.id!, { emailAddress: { address, name: person.emailAddress?.name || undefined }, role: inviteRole, isRemovable: true, isInsideOrganization: isInside(person) });
+      } catch {
+        failed.push(person);
+        dispatch(pushAlertStack({ message: t("The calendar could not be shared with {{address}}. This permission may not be available for this person.", { address }), severity: "error" }));
+      }
     }
+    setPeople(failed);
+    setBusy(false);
+    if (failed.length === people.length) return;
+    load();
+    dispatch(pushAlertStack({ message: t("Sharing invitation sent"), severity: "success" }));
   };
 
   const handleRole = async (permission: CalendarPermission, newRole: CalendarRoleType) => {
@@ -80,6 +88,7 @@ const ShareCalendarDialog = ({ calendar, onClose }: ShareCalendarDialogProps) =>
     try {
       await updateCalendarPermission(calendar.id!, permission.id!, newRole);
       setPermissions(permissions.map(p => p.id === permission.id ? { ...p, role: newRole } : p));
+      dispatch(pushAlertStack({ message: t("Permission changed"), severity: "success" }));
     } catch {
       dispatch(pushAlertStack({ message: t("The permission could not be changed. It may not be available for this person."), severity: "error" }));
     }
@@ -89,6 +98,7 @@ const ShareCalendarDialog = ({ calendar, onClose }: ShareCalendarDialogProps) =>
     try {
       await deleteCalendarPermission(calendar.id!, permission.id!);
       setPermissions(permissions.filter(p => p.id !== permission.id));
+      dispatch(pushAlertStack({ message: t("Sharing ended"), severity: "success" }));
     } catch {
       dispatch(pushAlertStack({ message: t("The permission could not be removed."), severity: "error" }));
     }
@@ -105,19 +115,14 @@ const ShareCalendarDialog = ({ calendar, onClose }: ShareCalendarDialogProps) =>
         <Typography variant="body2" color="text.secondary" sx={{ mb: 2 }}>
           {t("Send a sharing invitation by email. You can choose how much access to allow and change it at any time.")}
         </Typography>
-        <Box sx={{ display: "flex", flexWrap: "wrap", gap: 1, mb: 3 }}>
-          <TextField
-            label={t("Email address")}
-            value={email}
-            onChange={e => setEmail(e.target.value)}
-            onKeyDown={e => e.key === "Enter" && handleAdd()}
-            error={Boolean(email) && !isValidEmail(email)}
-            sx={{ flex: 1, minWidth: 200 }}
-          />
-          <TextField select value={inviteRole} onChange={e => setRole(e.target.value as CalendarRoleType)} sx={{ minWidth: 200 }} label={t("Permission")}>
+        <Box sx={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 1, mb: 3 }}>
+          <Box sx={{ flex: "1 1 220px", minWidth: 0, display: "flex", border: 1, borderColor: "divider", borderRadius: 1, px: 1 }}>
+            <RecipientField label={t("Share with")} value={people} onChange={setPeople} />
+          </Box>
+          <TextField select size="small" value={inviteRole} onChange={e => setRole(e.target.value as CalendarRoleType)} sx={{ flex: "1 1 160px", minWidth: 0 }} label={t("Permission")}>
             {roles.map(r => <MenuItem key={r.value} value={r.value}>{t(r.label)}</MenuItem>)}
           </TextField>
-          <Button variant="contained" onClick={handleAdd} disabled={busy || !isValidEmail(email)}>{t("Share")}</Button>
+          <Button variant="contained" onClick={handleAdd} disabled={busy || !canShare}>{t("Share")}</Button>
         </Box>
         <Typography variant="subtitle2" gutterBottom>{t("People with access")}</Typography>
         {loading ? <CircularProgress size={24} /> : shown.length === 0 ? (
@@ -126,9 +131,9 @@ const ShareCalendarDialog = ({ calendar, onClose }: ShareCalendarDialogProps) =>
           const address = permission.emailAddress?.address || "";
           const name = address ? (permission.emailAddress?.name || address) : t("My organization");
           return (
-            <Box key={permission.id} sx={{ display: "flex", alignItems: "center", gap: 1.5, py: 1, borderBottom: 1, borderColor: "divider" }}>
+            <Box key={permission.id} sx={{ display: "flex", alignItems: "center", flexWrap: "wrap", gap: { xs: 1, sm: 1.5 }, py: 1, borderBottom: 1, borderColor: "divider" }}>
               <PersonAvatar name={name} email={address} size={32} />
-              <Box sx={{ flex: 1, minWidth: 0 }}>
+              <Box sx={{ flex: "1 1 140px", minWidth: 0 }}>
                 <Typography variant="body2" noWrap>{name}</Typography>
                 {address && address !== name && <Typography variant="caption" color="text.secondary" noWrap>{address}</Typography>}
               </Box>
@@ -138,7 +143,7 @@ const ShareCalendarDialog = ({ calendar, onClose }: ShareCalendarDialogProps) =>
                 value={permission.role || "read"}
                 onChange={e => handleRole(permission, e.target.value as CalendarRoleType)}
                 disabled={permission.isRemovable === false && !permission.allowedRoles?.length}
-                sx={{ minWidth: 200 }}
+                sx={{ flex: { xs: "1 1 150px", sm: "0 0 auto" }, minWidth: { xs: 0, sm: 200 } }}
               >
                 {roleOptions(permission).map(r => (
                   <MenuItem key={r.value} value={r.value} disabled={r.disabled}>{t(r.label)}</MenuItem>
