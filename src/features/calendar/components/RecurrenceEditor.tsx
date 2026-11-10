@@ -8,8 +8,9 @@ import { AdapterDayjs } from "@mui/x-date-pickers/AdapterDayjs";
 import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { DayOfWeek, PatternedRecurrence, WeekIndex } from "microsoft-graph";
+import { useTypeSelector } from "../../../store";
 import { dayjs, Dayjs } from "../dates";
-import { WEEKDAYS, weekdayOf, weekIndexOf } from "../eventUtils";
+import { WEEKDAYS, weekdayOf, weekdaysFrom, weekIndexOf, weekStartDay } from "../eventUtils";
 
 // Dynamic translation keys (relativeDayName), picked up by scripts/extractTranslations.py:
 // t("day")
@@ -82,6 +83,7 @@ export function describeRecurrence(recurrence: PatternedRecurrence | null | unde
 
 const RecurrenceEditor = ({ open, start, value, onChange, onClose }: RecurrenceEditorProps) => {
   const { t } = useTranslation();
+  const weekStart = weekStartDay(useTypeSelector(state => state.calendar.prefs.weekStartsOn));
   const [frequency, setFrequency] = useState<Frequency>("weekly");
   const [interval, setInterval] = useState("1");
   const [days, setDays] = useState<DayOfWeek[]>([]);
@@ -122,7 +124,8 @@ const RecurrenceEditor = ({ open, start, value, onChange, onClose }: RecurrenceE
   }, [open]);
 
   const build = (): PatternedRecurrence => {
-    const base = { interval: clampNumber(interval, 99), firstDayOfWeek: value?.pattern?.firstDayOfWeek || "monday" as DayOfWeek };
+    // Decides which weeks "every 2 weeks" counts, so an existing series keeps its own
+    const base = { interval: clampNumber(interval, 99), firstDayOfWeek: value?.pattern?.firstDayOfWeek || weekStart };
     let pattern: PatternedRecurrence["pattern"];
     switch (frequency) {
     case "daily": pattern = { ...base, type: "daily" }; break;
@@ -158,7 +161,7 @@ const RecurrenceEditor = ({ open, start, value, onChange, onClose }: RecurrenceE
         </Box>
         {frequency === "weekly" && (
           <ToggleButtonGroup value={days} onChange={(_e, v: DayOfWeek[]) => v.length && setDays(v)} size="small" sx={{ mb: 2, flexWrap: "wrap" }} aria-label={t("Days of week")}>
-            {WEEKDAYS.map((d, i) => <ToggleButton key={d} value={d} sx={{ width: 40 }}>{dayjs().day(i + 1).format("dd")}</ToggleButton>)}
+            {weekdaysFrom(weekStart).map(d => <ToggleButton key={d} value={d} sx={{ width: 40 }}>{dayjs().day(WEEKDAYS.indexOf(d) + 1).format("dd")}</ToggleButton>)}
           </ToggleButtonGroup>
         )}
         {(frequency === "monthly" || frequency === "yearly") && (

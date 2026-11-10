@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: 2024 grommunio GmbH
 
 import { createAsyncThunk, createSelector, createSlice, PayloadAction } from "@reduxjs/toolkit";
-import type { Attachment, Calendar, Event, PatternedRecurrence } from "microsoft-graph";
+import type { Attachment, Calendar, Event, FileAttachment, PatternedRecurrence } from "microsoft-graph";
 import type { RootState } from "../../store";
 import * as api from "../../api/calendar";
 import { ApiError } from "../../api/graph";
@@ -10,7 +10,7 @@ import { pushAlertStack } from "../../features/alerts/alertsSlice";
 import { CalendarEvent, CalendarGroupInfo, CalendarPrefs, CalendarState, CalendarViewName } from "./types";
 import { isSharedCalendarId, loadSharedCalendars, saveSharedCalendars, sharedCalendarId, SharedCalendarRef, loadCalendarPrefs, loadView, loadVisibleCalendars, saveCalendarPrefs, saveView, saveVisibleCalendars } from "./prefs";
 import { browserTimeZone, graphEventRange } from "./dates";
-import { occurrenceDate, truncateRecurrence } from "./eventUtils";
+import { occurrenceDate, truncateRecurrence, withoutNulls } from "./eventUtils";
 import { EventReponseType } from "../../types/calendar";
 
 const errorMessage = (err: unknown) => err instanceof ApiError || err instanceof Error ? err.message : String(err);
@@ -355,6 +355,46 @@ export const updateEvent = createAsyncThunk<SavedEvent, { event: Event; files?: 
   },
 );
 
+type MoveArg = { id: string; calendarId: string; event: Event; files?: File[]; skipAttachments?: string[] };
+
+// Graph cannot move events: the event is created anew in the other calendar, then the original goes.
+// Whatever fails on the way, the original stays and the copy is taken back.
+export const moveToCalendar = createAsyncThunk<{ id: string; calendarId: string; event: Event }, MoveArg, ThunkApi>(
+  "calendar/moveToCalendar",
+  async ({ id, calendarId, event, files = [], skipAttachments = [] }, { dispatch, rejectWithValue }) => {
+    const fail = (err: unknown) => {
+      dispatch(pushAlertStack({ message: errorMessage(err), severity: "error" }));
+      return rejectWithValue(errorMessage(err));
+    };
+    const attachments: FileAttachment[] = [];
+    try {
+      const saved = (await api.eventAttachments({ id })).filter(a => !skipAttachments.includes(a.id!));
+      for (const attachment of saved) attachments.push(await api.getEventAttachmentContent(id, attachment.id!));
+    } catch (err) {
+      return fail(err);
+    }
+    if (attachments.some(a => !a.contentBytes)) return fail("Attached items and links cannot be moved to another calendar");
+    let created: Event;
+    try {
+      created = await api.postEvent(withoutNulls(event), calendarId, browserTimeZone());
+    } catch (err) {
+      return fail(err);
+    }
+    try {
+      for (const attachment of attachments) await api.copyFileAttachment(created.id!, attachment);
+      for (const file of files) await api.addEventFileAttachment(created.id!, file);
+      await api.deleteEvent(id);
+    } catch (err) {
+      await api.deleteEvent(created.id!).catch(() => undefined);
+      return fail(err);
+    }
+    dispatch(pushAlertStack({ message: "Event moved", severity: "success" }));
+    return { id, calendarId, event: created };
+  },
+);
+// t("Attached items and links cannot be moved to another calendar")
+// t("Event moved")
+
 // cancel notifies attendees, decline answers the organizer, delete is silent
 export type DeleteMode = "cancel" | "decline" | "delete";
 
@@ -666,6 +706,15 @@ const calendarSlice = createSlice({
           state.events[calendarId] = state.events[calendarId].filter(e => e.id !== action.payload && e.seriesMasterId !== action.payload);
         });
         delete state.details[action.payload];
+      })
+      .addCase(moveToCalendar.fulfilled, (state, action) => {
+        const { id, calendarId, event } = action.payload;
+        state.changes++;
+        Object.keys(state.events).forEach(key => {
+          state.events[key] = state.events[key].filter(e => e.id !== id);
+        });
+        delete state.details[id];
+        if (state.events[calendarId]) state.events[calendarId].push(event);
       })
       .addCase(deleteFollowing.fulfilled, state => {
         state.changes++;

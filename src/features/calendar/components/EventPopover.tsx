@@ -14,6 +14,7 @@ import type { CalendarEvent } from "../types";
 import { presetColor } from "../../mail/categories";
 import ConfirmDialog from "../../../components/common/ConfirmDialog";
 import DeclineDeleteDialog from "./DeclineDeleteDialog";
+import CancelMeetingDialog from "./CancelMeetingDialog";
 import EventActionsMenu from "./EventActionsMenu";
 import RsvpBar from "./RsvpBar";
 import type { EditScope } from "./EventEditor";
@@ -199,11 +200,17 @@ const EventPopover = ({ event: snapshot, anchorPosition, onClose, onEdit }: Even
         onDeleteSilently={() => handleDelete("delete")}
         onClose={() => setConfirm(null)}
       />
+      <CancelMeetingDialog
+        open={Boolean(confirm) && deleteMode === "cancel" && cancels}
+        series={confirm === "series"}
+        onCancelMeeting={message => handleDelete("cancel", message)}
+        onClose={() => setConfirm(null)}
+      />
       <ConfirmDialog
-        open={Boolean(confirm) && deleteMode !== "decline"}
-        title={cancels ? t("Cancel meeting") : t("Delete event")}
-        description={cancels ? t("A cancellation will be sent to all attendees.") : confirm === "series" ? t("All occurrences of this series will be deleted.") : confirm === "following" ? t("This event and all following events of the series will be deleted.") : t("This event will be deleted.")}
-        confirmLabel={cancels ? t("Cancel meeting") : t("Delete")}
+        open={Boolean(confirm) && deleteMode !== "decline" && !(deleteMode === "cancel" && cancels)}
+        title={t("Delete event")}
+        description={confirm === "series" ? t("All occurrences of this series will be deleted.") : confirm === "following" ? t("This event and all following events of the series will be deleted.") : t("This event will be deleted.")}
+        confirmLabel={t("Delete")}
         destructive
         onConfirm={() => handleDelete(deleteMode)}
         onClose={() => setConfirm(null)}

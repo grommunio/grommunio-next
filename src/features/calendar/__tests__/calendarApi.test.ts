@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import * as graph from "../../../api/graph";
-import { addEventFileAttachment, CALENDAR_SELECT, createCalendarGroup, createUserCalendar, deleteCalendarGroup, getCalendarGroupCalendarIds, getCalendarView, patchCalendarGroup, getSharedCalendarView, MAX_ATTACHMENT_SIZE, patchEvent, postEvent } from "../../../api/calendar";
+import { addEventFileAttachment, CALENDAR_SELECT, copyFileAttachment, createCalendarGroup, createUserCalendar, deleteCalendarGroup, getCalendarGroupCalendarIds, getCalendarView, patchCalendarGroup, getSharedCalendarView, MAX_ATTACHMENT_SIZE, patchEvent, postEvent } from "../../../api/calendar";
 
 vi.mock("../../../api/graph", async () => {
   const actual = await vi.importActual<typeof import("../../../api/graph")>("../../../api/graph");
@@ -61,5 +61,16 @@ describe("calendar groups api", () => {
 
   it("asks for the online meeting providers of a calendar", () => {
     expect(CALENDAR_SELECT).toEqual(expect.arrayContaining(["allowedOnlineMeetingProviders", "defaultOnlineMeetingProvider"]));
+  });
+});
+
+describe("copyFileAttachment", () => {
+  beforeEach(() => vi.clearAllMocks());
+
+  it("posts a small file as it was read, with its content id", async () => {
+    await copyFileAttachment("e2", { id: "a1", name: "logo.png", contentType: "image/png", contentBytes: "eA==", contentId: "logo", isInline: true });
+    expect(post).toHaveBeenCalledWith("/me/events/e2/attachments", {
+      "@odata.type": "#microsoft.graph.fileAttachment", name: "logo.png", contentType: "image/png", contentBytes: "eA==", contentId: "logo", isInline: true,
+    });
   });
 });

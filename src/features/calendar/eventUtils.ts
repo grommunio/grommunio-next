@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // SPDX-FileCopyrightText: 2024 grommunio GmbH
 
-import type { Calendar, CalendarPermission, CalendarRoleType, DayOfWeek, Event, OnlineMeetingProviderType, PatternedRecurrence, WeekIndex, WorkingHours } from "microsoft-graph";
+import type { Attendee, Calendar, CalendarPermission, CalendarRoleType, DayOfWeek, Event, OnlineMeetingProviderType, PatternedRecurrence, Recipient, WeekIndex, WorkingHours } from "microsoft-graph";
 import { browserTimeZone, dayjs, Dayjs, graphDateToDate, ianaTimeZone } from "./dates";
 import { isSharedCalendarId } from "./prefs";
 import { toDayjsPattern } from "../settings/formats";
@@ -13,6 +13,15 @@ export const WEEKDAYS: DayOfWeek[] = ["monday", "tuesday", "wednesday", "thursda
 export const WEEK_INDEX: WeekIndex[] = ["first", "second", "third", "fourth", "last"];
 
 export const weekdayOf = (d: Dayjs): DayOfWeek => WEEKDAYS[(d.day() + 6) % 7];
+
+// The week start preference (0 Sunday, 1 Monday, 6 Saturday) as Graph names it
+export const weekStartDay = (weekStartsOn: number): DayOfWeek => WEEKDAYS[(weekStartsOn + 6) % 7];
+
+// The seven weekdays in the order of a week that starts with the given one
+export function weekdaysFrom(first: DayOfWeek): DayOfWeek[] {
+  const at = Math.max(WEEKDAYS.indexOf(first), 0);
+  return [...WEEKDAYS.slice(at), ...WEEKDAYS.slice(0, at)];
+}
 
 // The fourth weekday of a month can also be its last one; preferLast picks that reading
 export function weekIndexOf(d: Dayjs, preferLast = false): WeekIndex {
@@ -80,6 +89,24 @@ export function alignRecurrence(recurrence: PatternedRecurrence, start: Dayjs, p
 export function shiftEnd(start: Dayjs, end: Dayjs, newStart: Dayjs, allDay: boolean): Dayjs {
   if (allDay) return newStart.startOf("day").add(Math.max(end.startOf("day").diff(start.startOf("day"), "day"), 0), "day");
   return newStart.add(Math.max(end.diff(start, "minute"), 15), "minute");
+}
+
+// Back from all-day to the times the event had before, on the days it has now
+export function restoreTimes(start: Dayjs, end: Dayjs, timed: { start: Dayjs; end: Dayjs }): { start: Dayjs; end: Dayjs } {
+  const at = (day: Dayjs, time: Dayjs) => day.startOf("day").hour(time.hour()).minute(time.minute());
+  const s = at(start, timed.start);
+  const e = at(end, timed.end);
+  // An end at midnight belongs to the day after the last one shown
+  return { start: s, end: e.isAfter(s) ? e : s.add(Math.max(timed.end.diff(timed.start, "minute"), 15), "minute") };
+}
+
+// Required and optional people as attendees; rooms and equipment stay what they were
+export function attendeeList(required: Recipient[], optional: Recipient[], saved: Attendee[] = []): Attendee[] {
+  const resources = new Set(saved.filter(a => a.type === "resource").map(a => (a.emailAddress?.address || "").toLowerCase()));
+  return [
+    ...required.map(a => ({ emailAddress: a.emailAddress, type: resources.has((a.emailAddress?.address || "").toLowerCase()) ? "resource" as const : "required" as const })),
+    ...optional.map(a => ({ emailAddress: a.emailAddress, type: "optional" as const })),
+  ];
 }
 
 // Sent together, Graph rejects or misreads one without the others
@@ -163,6 +190,12 @@ export function availabilityRanges(view: string): Array<{ from: number; to: numb
   return ranges;
 }
 
+// The mailboxes of the availability grid: the own one first, every address once
+export function scheduleAddresses(own: string | null | undefined, attendees: Recipient[]): string[] {
+  const all = [own, ...attendees.map(a => a.emailAddress?.address)].map(a => (a || "").trim().toLowerCase()).filter(Boolean);
+  return [...new Set(all)];
+}
+
 export const AVAILABILITY_INTERVAL = 30;
 
 // The part of the start day the availability grid shows: the working hours, widened to hold the event
@@ -233,8 +266,8 @@ export const isWritableCalendar = (calendar: Calendar) => Boolean(calendar.id) &
 // Organizers cancel, attendees decline, like Outlook
 export function deleteModeFor(event: Event, hasAttendees = (event.attendees?.length || 0) > 0): "cancel" | "decline" | "delete" {
   if (event.isOrganizer !== false) return hasAttendees ? "cancel" : "delete";
-  // Nothing is left to decline once the organizer cancelled
-  if (event.isCancelled) return "delete";
+  // Nothing is left to decline once the organizer cancelled, and nothing to answer when no response is wanted
+  if (event.isCancelled || event.responseRequested === false) return "delete";
   return event.responseStatus?.response === "declined" ? "delete" : "decline";
 }
 
@@ -283,6 +316,17 @@ export function matchesSearch(event: Event, query: string): boolean {
   if (!q) return true;
   return [event.subject, event.location?.displayName, event.bodyPreview, event.organizer?.emailAddress?.name]
     .some(value => (value || "").toLowerCase().includes(q));
+}
+
+// Only plain events can be copied to another calendar without losing anything
+export function isMovableEvent(event: Event, hasAttendees = (event.attendees?.length || 0) > 0): boolean {
+  return Boolean(event.id) && event.isOrganizer !== false && !hasAttendees && !event.isCancelled && !event.isOnlineMeeting &&
+    event.type === "singleInstance" && !event.recurrence && !event.seriesMasterId;
+}
+
+// POST takes no null values, they only mean something on PATCH
+export function withoutNulls(event: Event): Event {
+  return Object.fromEntries(Object.entries(event).filter(([, value]) => value !== null && value !== undefined)) as Event;
 }
 
 // A stand-alone copy: no attendees, no series

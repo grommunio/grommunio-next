@@ -170,6 +170,18 @@ export async function addEventFileAttachment(eventId: string, file: File): Promi
   return { name: file.name, size: file.size, contentType };
 }
 
+// Attaches a file that was read from another event
+export async function copyFileAttachment(eventId: string, attachment: FileAttachment): Promise<Attachment> {
+  const { name, contentType, contentBytes, contentId, isInline } = attachment;
+  const bytes = atob(contentBytes || "");
+  if (bytes.length <= SMALL_ATTACHMENT_LIMIT) {
+    return uploadAttachment(eventId, { "@odata.type": "#microsoft.graph.fileAttachment", name, contentType, contentBytes, contentId, isInline } as Attachment);
+  }
+  const buffer = new Uint8Array(bytes.length);
+  for (let i = 0; i < bytes.length; i++) buffer[i] = bytes.charCodeAt(i);
+  return addEventFileAttachment(eventId, new File([buffer], name || "attachment", { type: contentType || "application/octet-stream" }));
+}
+
 export async function getEventAttachmentContent(eventId: string, attachmentId: string): Promise<FileAttachment> {
   return get<FileAttachment>(`/me/events/${eventId}/attachments/${attachmentId}`);
 }

@@ -8,7 +8,7 @@ import type { Recipient, ScheduleInformation } from "microsoft-graph";
 import { getCalendarView, getSchedule } from "../../../api/calendar";
 import { useTypeSelector } from "../../../store";
 import { browserTimeZone, dayjs, Dayjs, graphEventRange } from "../dates";
-import { AVAILABILITY_INTERVAL, availabilityFromEvents, availabilityRanges, availabilitySelection, availabilityWindow } from "../eventUtils";
+import { AVAILABILITY_INTERVAL, availabilityFromEvents, availabilityRanges, availabilitySelection, availabilityWindow, scheduleAddresses } from "../eventUtils";
 import PersonAvatar from "../../../components/common/PersonAvatar";
 
 type SchedulingAssistantProps = {
@@ -46,18 +46,18 @@ const SchedulingAssistant = ({ attendees, ownAddress, start, end, onSelect }: Sc
   // Only the own calendar could be read
   const [ownOnly, setOwnOnly] = useState(lookupUnsupported);
   const [failed, setFailed] = useState(false);
-  const others = attendees.map(a => a.emailAddress?.address).filter((a): a is string => Boolean(a));
-  const addresses = ownAddress ? [ownAddress, ...others] : others;
+  const own = ownAddress?.trim().toLowerCase() || OWN;
+  const addresses = scheduleAddresses(ownAddress, attendees);
   const grid = availabilityWindow(start, end, prefs.workDayStart, prefs.workDayEnd);
   const { from, slots } = grid;
   const windowEnd = from.add(slots * INTERVAL, "minute");
 
   useEffect(() => {
     let cancelled = false;
-    const own = async (): Promise<ScheduleInformation[]> => {
+    const ownSchedule = async (): Promise<ScheduleInformation[]> => {
       const events = await getCalendarView(undefined, from.toISOString(), windowEnd.toISOString(), browserTimeZone());
       const ranges = events.map(e => ({ ...graphEventRange(e), showAs: e.showAs, isCancelled: e.isCancelled }));
-      return [{ scheduleId: ownAddress || OWN, availabilityView: availabilityFromEvents(ranges, { from, slots }) }];
+      return [{ scheduleId: own, availabilityView: availabilityFromEvents(ranges, { from, slots }) }];
     };
     const load = async () => {
       if (!lookupUnsupported && addresses.length) {
@@ -75,7 +75,7 @@ const SchedulingAssistant = ({ attendees, ownAddress, start, end, onSelect }: Sc
         }
       }
       try {
-        const result = await own();
+        const result = await ownSchedule();
         if (cancelled) return;
         setSchedules(result);
         setOwnOnly(true);
@@ -103,7 +103,7 @@ const SchedulingAssistant = ({ attendees, ownAddress, start, end, onSelect }: Sc
     return ranges.map(r => `${t(LABELS[r.code] || "Unknown")} ${slotTime(r.from)} – ${slotTime(r.to)}`).join(", ");
   };
   // Without the lookup there is nothing to show for other people
-  const rows = ownOnly ? [ownAddress || OWN] : addresses;
+  const rows = ownOnly ? [own] : addresses;
   // Labels every hour, every second one when the day gets long
   const labelStep = slots > 28 ? 4 : 2;
 
@@ -137,13 +137,13 @@ const SchedulingAssistant = ({ attendees, ownAddress, start, end, onSelect }: Sc
           ))}
         </Box>
         {rows.map(address => {
-          const info = schedules.find(s => s.scheduleId?.toLowerCase() === address.toLowerCase());
+          const info = schedules.find(s => s.scheduleId?.toLowerCase() === address);
           const view = info?.availabilityView || "";
-          const own = address === (ownAddress || OWN);
-          const name = attendees.find(a => a.emailAddress?.address === address)?.emailAddress?.name || (own ? t("You") : address);
+          const isOwn = address === own;
+          const name = isOwn ? t("You") : attendees.find(a => a.emailAddress?.address?.trim().toLowerCase() === address)?.emailAddress?.name || address;
           return [
             <Box key={address + "-n"} sx={{ display: "flex", alignItems: "center", gap: 1, minWidth: 0 }}>
-              <PersonAvatar name={name} email={own ? ownAddress || "" : address} size={24} />
+              <PersonAvatar name={name} email={isOwn ? ownAddress || "" : address} size={24} />
               <Typography variant="body2" noWrap>{name}</Typography>
             </Box>,
             <Box key={address + "-v"} role="img" aria-label={`${name}: ${loading && !info ? t("Loading") : describe(view)}`} sx={{ position: "relative", display: "flex", height: 22, border: 1, borderColor: "divider", borderRadius: 0.5, overflow: "hidden" }}>

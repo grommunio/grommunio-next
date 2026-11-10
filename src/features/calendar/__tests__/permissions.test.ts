@@ -23,6 +23,7 @@ describe("deleteModeFor", () => {
 
   it("only removes a meeting the organizer cancelled", () => {
     expect(deleteModeFor({ isOrganizer: false, isCancelled: true, attendees: [attendee] })).toBe("delete");
+    expect(deleteModeFor({ isOrganizer: false, responseRequested: false, attendees: [attendee] })).toBe("delete");
   });
 });
 

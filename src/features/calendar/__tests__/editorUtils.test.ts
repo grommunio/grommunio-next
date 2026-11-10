@@ -6,8 +6,9 @@ process.env.TZ = "Europe/Berlin";
 
 import { dayjs } from "../dates";
 import {
-  alignRecurrence, availabilityFromEvents, availabilitySelection, availabilityWindow, eventChanges, followingRecurrence, occurrenceDate, onlineMeetingProviderOf,
-  reminderLabel, reminderValues, shiftEnd, showAsOptions, truncateRecurrence, weekIndexOf,
+  alignRecurrence, attendeeList, availabilityFromEvents, availabilitySelection, availabilityWindow, eventChanges, followingRecurrence, isMovableEvent, occurrenceDate,
+  onlineMeetingProviderOf, reminderLabel, reminderValues, restoreTimes, scheduleAddresses, shiftEnd, showAsOptions, truncateRecurrence, weekdaysFrom, weekIndexOf, weekStartDay,
+  withoutNulls,
 } from "../eventUtils";
 import { describeRecurrence } from "../components/RecurrenceEditor";
 
@@ -219,5 +220,81 @@ describe("reminder and show-as options", () => {
   it("keeps a show-as value outside the list selectable", () => {
     expect(showAsOptions("busy")).toHaveLength(5);
     expect(showAsOptions("unknown").at(-1)).toEqual({ label: "Unknown", value: "unknown" });
+  });
+});
+
+describe("week start of a recurrence", () => {
+  it("names the week start preference like Graph", () => {
+    expect(weekStartDay(0)).toBe("sunday");
+    expect(weekStartDay(1)).toBe("monday");
+    expect(weekStartDay(6)).toBe("saturday");
+  });
+
+  it("orders the weekdays from the first day of the week", () => {
+    expect(weekdaysFrom("sunday")).toEqual(["sunday", "monday", "tuesday", "wednesday", "thursday", "friday", "saturday"]);
+    expect(weekdaysFrom("monday")[0]).toBe("monday");
+    expect(weekdaysFrom("saturday").slice(0, 3)).toEqual(["saturday", "sunday", "monday"]);
+  });
+});
+
+describe("restoreTimes", () => {
+  const range = (start: string, end: string) => ({ start: dayjs(start), end: dayjs(end) });
+  const format = (r: { start: ReturnType<typeof dayjs>; end: ReturnType<typeof dayjs> }) => [r.start.format("YYYY-MM-DDTHH:mm"), r.end.format("YYYY-MM-DDTHH:mm")];
+
+  it("brings back the times of day on the same dates", () => {
+    const timed = range("2026-11-30T14:00:00", "2026-11-30T16:00:00");
+    expect(format(restoreTimes(dayjs("2026-11-30T00:00:00"), dayjs("2026-11-30T00:00:00"), timed))).toEqual(["2026-11-30T14:00", "2026-11-30T16:00"]);
+  });
+
+  it("keeps a span of several days and follows changed dates", () => {
+    const timed = range("2026-11-30T22:00:00", "2026-12-02T01:00:00");
+    expect(format(restoreTimes(dayjs("2026-12-07T00:00:00"), dayjs("2026-12-09T00:00:00"), timed))).toEqual(["2026-12-07T22:00", "2026-12-09T01:00"]);
+  });
+
+  it("puts an end at midnight after the start again", () => {
+    const timed = range("2026-11-30T20:00:00", "2026-12-01T00:00:00");
+    expect(format(restoreTimes(dayjs("2026-11-30T00:00:00"), dayjs("2026-11-30T00:00:00"), timed))).toEqual(["2026-11-30T20:00", "2026-12-01T00:00"]);
+  });
+});
+
+describe("attendeeList", () => {
+  const person = (address: string) => ({ emailAddress: { address } });
+
+  it("keeps rooms as resources and types everybody else by their list", () => {
+    const saved = [{ ...person("Room1@example.com"), type: "resource" as const }, { ...person("bob@example.com"), type: "required" as const }];
+    expect(attendeeList([person("room1@example.com"), person("bob@example.com"), person("new@example.com")], [person("eve@example.com")], saved).map(a => a.type))
+      .toEqual(["resource", "required", "required", "optional"]);
+  });
+
+  it("lets a resource be made optional", () => {
+    const saved = [{ ...person("room1@example.com"), type: "resource" as const }];
+    expect(attendeeList([], [person("room1@example.com")], saved)).toEqual([{ ...person("room1@example.com"), type: "optional" }]);
+  });
+});
+
+describe("scheduleAddresses", () => {
+  it("lists every mailbox once, the own one first, whatever the casing", () => {
+    const attendees = [{ emailAddress: { address: "Bob@Example.com" } }, { emailAddress: { address: "ME@example.com" } }, { emailAddress: { address: "bob@example.com" } }, { emailAddress: {} }];
+    expect(scheduleAddresses("Me@Example.com", attendees)).toEqual(["me@example.com", "bob@example.com"]);
+    expect(scheduleAddresses(undefined, attendees)).toEqual(["bob@example.com", "me@example.com"]);
+  });
+});
+
+describe("moving an event to another calendar", () => {
+  const plain = { id: "e1", type: "singleInstance" as const, isOrganizer: true, attendees: [] };
+
+  it("only allows plain single events", () => {
+    expect(isMovableEvent(plain)).toBe(true);
+    expect(isMovableEvent({ ...plain, attendees: [{ emailAddress: { address: "bob@example.com" } }] })).toBe(false);
+    expect(isMovableEvent(plain, true)).toBe(false);
+    expect(isMovableEvent({ ...plain, isOrganizer: false })).toBe(false);
+    expect(isMovableEvent({ ...plain, type: "occurrence", seriesMasterId: "m1" })).toBe(false);
+    expect(isMovableEvent({ ...plain, type: "seriesMaster" })).toBe(false);
+    expect(isMovableEvent({ ...plain, isOnlineMeeting: true })).toBe(false);
+    expect(isMovableEvent({ ...plain, id: undefined })).toBe(false);
+  });
+
+  it("drops the values a new event cannot take", () => {
+    expect(withoutNulls({ subject: "x", location: null, recurrence: undefined, attendees: [], isAllDay: false } as any)).toEqual({ subject: "x", attendees: [], isAllDay: false });
   });
 });

@@ -28,11 +28,14 @@ const RsvpBar = ({ event, onDeclined }: RsvpBarProps) => {
   const [proposing, setProposing] = useState(false);
 
   const response = event.responseStatus?.response;
-  const canPropose = !event.isAllDay && event.allowNewTimeProposals !== false;
+  // Graph refuses to send a response the organizer did not ask for
+  const canNotify = event.responseRequested !== false;
+  const notify = sendResponse && canNotify;
+  const canPropose = canNotify && !event.isAllDay && event.allowNewTimeProposals !== false;
 
   const respond = async (type: EventReponseType) => {
     const series = respondToSeries && Boolean(event.seriesMasterId);
-    const result = await dispatch(respondToEvent({ id: series ? event.seriesMasterId! : event.id!, response: type, comment: comment.trim() || undefined, sendResponse }));
+    const result = await dispatch(respondToEvent({ id: series ? event.seriesMasterId! : event.id!, response: type, comment: notify ? comment.trim() || undefined : undefined, sendResponse: notify }));
     if (!respondToEvent.fulfilled.match(result)) return;
     if (type === EventReponseType.decline) return onDeclined();
     setComment("");
@@ -54,13 +57,13 @@ const RsvpBar = ({ event, onDeclined }: RsvpBarProps) => {
           <IconButton size="small" onClick={e => setMenu(e.currentTarget)} aria-label={t("Response options")} aria-haspopup="menu"><ArrowDropDown fontSize="small" /></IconButton>
         </Tooltip>
       </Box>
-      {showComment && (
+      {showComment && notify && (
         <Box sx={{ px: 1.5, pb: 1.5 }}>
           <TextField fullWidth size="small" multiline maxRows={4} autoFocus placeholder={t("Add a message")} value={comment} onChange={e => setComment(e.target.value)} inputProps={{ "aria-label": t("Add a message") }} />
         </Box>
       )}
       <Menu anchorEl={menu} open={Boolean(menu)} onClose={() => setMenu(null)}>
-        <MenuItem onClick={() => { setShowComment(true); setMenu(null); }} disabled={!sendResponse}>
+        <MenuItem onClick={() => { setShowComment(true); setMenu(null); }} disabled={!notify}>
           <ListItemText inset>{t("Add a message")}</ListItemText>
         </MenuItem>
         {canPropose && (
@@ -69,8 +72,8 @@ const RsvpBar = ({ event, onDeclined }: RsvpBarProps) => {
             <ListItemText>{t("Propose new time")}</ListItemText>
           </MenuItem>
         )}
-        <MenuItem role="menuitemcheckbox" aria-checked={!sendResponse} onClick={() => setSendResponse(!sendResponse)}>
-          <ListItemIcon>{!sendResponse ? <CheckBox fontSize="small" /> : <CheckBoxOutlineBlank fontSize="small" />}</ListItemIcon>
+        <MenuItem role="menuitemcheckbox" aria-checked={!notify} onClick={() => setSendResponse(!sendResponse)} disabled={!canNotify}>
+          <ListItemIcon>{!notify ? <CheckBox fontSize="small" /> : <CheckBoxOutlineBlank fontSize="small" />}</ListItemIcon>
           <ListItemText>{t("Do not send a response")}</ListItemText>
         </MenuItem>
         {event.seriesMasterId && (

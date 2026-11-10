@@ -15,14 +15,14 @@ import { LocalizationProvider } from "@mui/x-date-pickers/LocalizationProvider";
 import { AdapterDayjs } from "@mui/x-date-pickers/AdapterDayjs";
 import { Editor } from "@tinymce/tinymce-react";
 import { useTheme } from "@mui/material/styles";
-import { ChangeEvent, useEffect, useId, useMemo, useRef, useState } from "react";
+import { ChangeEvent, KeyboardEvent, useEffect, useId, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { Attachment, Attendee, Event, FileAttachment, PatternedRecurrence, Recipient, Sensitivity } from "microsoft-graph";
 import { useTypeDispatch, useTypeSelector } from "../../../store";
-import { createEvent, deleteEvent, DeleteMode, loadEventDetails, refreshEvents, splitSeries, updateEvent } from "../calendarSlice";
+import { createEvent, deleteEvent, DeleteMode, loadEventDetails, moveToCalendar, refreshEvents, splitSeries, updateEvent } from "../calendarSlice";
 import {
-  ALL_DAY_REMINDER, alignRecurrence, attendeePatch, deleteModeFor, eventChanges, followingRecurrence, isWritableCalendar, onlineMeetingProviderOf, reminderLabel, reminderValues,
-  safeHttpUrl, shiftEnd, showAsOptions, toExclusiveAllDayEnd, toInclusiveAllDayEnd,
+  ALL_DAY_REMINDER, alignRecurrence, attendeeList, attendeePatch, deleteModeFor, eventChanges, followingRecurrence, isMovableEvent, isWritableCalendar, onlineMeetingProviderOf,
+  reminderLabel, reminderValues, restoreTimes, safeHttpUrl, shiftEnd, showAsOptions, toExclusiveAllDayEnd, toInclusiveAllDayEnd,
 } from "../eventUtils";
 import { browserTimeZone, dateToGraphDate, dayjs, Dayjs, fromZoneWallTime, graphEventRange, ianaTimeZone, roundToStep, timeZoneOptions, toZoneWallTime, utcOffsetLabel } from "../dates";
 import RecipientField from "../../mail/components/RecipientField";
@@ -39,6 +39,8 @@ import { fileToBase64 } from "../../../utils";
 import { presetColor } from "../../mail/categories";
 import ConfirmDialog from "../../../components/common/ConfirmDialog";
 import DeclineDeleteDialog from "./DeclineDeleteDialog";
+import CancelMeetingDialog from "./CancelMeetingDialog";
+import EventBody from "./EventBody";
 import type { CalendarEvent } from "../types";
 
 // following: the occurrence and everything after it become a series of their own
@@ -80,8 +82,9 @@ const EventEditor = ({ target, onClose }: EventEditorProps) => {
   const editorRef = useRef<any>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
-  // New events only go to own writable calendars; editing shows the event's calendar
-  const calendars = useMemo(() => target.mode === "create" ? allCalendars.filter(isWritableCalendar) : allCalendars, [allCalendars, target.mode]);
+  const originalCalendarId = target.mode === "edit" ? target.event.calendarId : undefined;
+  // Events only go to own writable calendars; editing also shows the event's calendar
+  const calendars = useMemo(() => allCalendars.filter(c => isWritableCalendar(c) || c.id === originalCalendarId), [allCalendars, originalCalendarId]);
   const defaultCalendarId = (target.mode === "create" && target.calendarId && calendars.some(c => c.id === target.calendarId) ? target.calendarId : undefined) ||
     calendars.find(c => c.isDefaultCalendar)?.id || calendars[0]?.id || "";
 
@@ -120,6 +123,7 @@ const EventEditor = ({ target, onClose }: EventEditorProps) => {
   const [catAnchor, setCatAnchor] = useState<HTMLElement | null>(null);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [confirmDiscard, setConfirmDiscard] = useState(false);
+  const [confirmMove, setConfirmMove] = useState(false);
   const [initialised, setInitialised] = useState(false);
   const [loadFailed, setLoadFailed] = useState(false);
   const [loadAttempt, setLoadAttempt] = useState(0);
@@ -133,6 +137,8 @@ const EventEditor = ({ target, onClose }: EventEditorProps) => {
   const baseline = useRef<Event | null>(null);
   // The pattern as chosen and the start it was chosen for, date changes realign from here
   const recurrenceAnchor = useRef<{ recurrence: PatternedRecurrence; start: Dayjs } | null>(null);
+  // Start and end before "All day" was switched on
+  const timedRange = useRef<{ start: Dayjs; end: Dayjs } | null>(null);
   const reminderTouched = useRef(false);
   const showAsTouched = useRef(false);
   const initRef = useRef(false);
@@ -221,6 +227,7 @@ const EventEditor = ({ target, onClose }: EventEditorProps) => {
     setLocation(ev.location?.displayName || "");
     recurrenceAnchor.current = repeats ? { recurrence: repeats, start: s } : null;
     setSavedAttendees((ev.attendees?.length || 0) > 0);
+    // Rooms and equipment sit with the required people
     const required = (ev.attendees || []).filter(a => a.type !== "optional").map(a => ({ emailAddress: a.emailAddress }));
     const opt = (ev.attendees || []).filter(a => a.type === "optional").map(a => ({ emailAddress: a.emailAddress }));
     setAttendees(required);
@@ -241,6 +248,10 @@ const EventEditor = ({ target, onClose }: EventEditorProps) => {
   const hasAttendees = attendees.length + optional.length > 0;
   const deleteMode: DeleteMode = deleteModeFor(source || {}, savedAttendees);
   const cancelsMeeting = deleteMode === "cancel";
+  // Graph has no move, so only events that survive being created anew may change their calendar
+  const movable = target.mode === "edit" && target.scope === "occurrence" && Boolean(editId) && !target.event.readOnly &&
+    isMovableEvent(source || {}, savedAttendees || hasAttendees) && !recurrence;
+  const moving = movable && calendarId !== originalCalendarId;
 
   const provider = onlineMeetingProviderOf(allCalendars.find(c => c.id === calendarId));
   const wasOnline = Boolean(source?.isOnlineMeeting);
@@ -267,8 +278,13 @@ const EventEditor = ({ target, onClose }: EventEditorProps) => {
     setAllDay(checked);
     setIncomplete({ start: false, end: false });
     if (checked) {
+      timedRange.current = { start, end };
       setStart(start.startOf("day"));
       setEnd(toInclusiveAllDayEnd(start, end));
+    } else if (timedRange.current) {
+      const restored = restoreTimes(start, end, timedRange.current);
+      setStart(restored.start);
+      setEnd(restored.end);
     } else {
       const s = roundToStep(start.hour(dayjs().hour()));
       setStart(s);
@@ -294,10 +310,7 @@ const EventEditor = ({ target, onClose }: EventEditorProps) => {
 
   // Everything but the body, which only the editor knows to be changed
   const buildEvent = (): Event => {
-    const all: Attendee[] = [
-      ...attendees.map(a => ({ emailAddress: a.emailAddress, type: "required" as const })),
-      ...optional.map(a => ({ emailAddress: a.emailAddress, type: "optional" as const })),
-    ];
+    const all: Attendee[] = attendeeList(attendees, optional, source?.attendees || []);
     const s = allDay ? start.startOf("day") : start;
     const e = allDay ? toExclusiveAllDayEnd(end) : end;
     return {
@@ -321,9 +334,22 @@ const EventEditor = ({ target, onClose }: EventEditorProps) => {
     };
   };
 
-  const handleSave = async () => {
+  const handleSave = async (moveConfirmed = false) => {
+    if (!canSave) return;
+    if (moving && !moveConfirmed) {
+      setConfirmMove(true);
+      return;
+    }
     const current = buildEvent();
     const body = editorRef.current ? { contentType: "html" as const, content: purify(editorRef.current.getContent()) } : undefined;
+    if (moving && savedId) {
+      setBusy(true);
+      const copy = { ...current, body: body || source?.body, importance: source?.importance };
+      const result = await dispatch(moveToCalendar({ id: savedId, calendarId, event: copy, files, skipAttachments: removed }));
+      setBusy(false);
+      if (moveToCalendar.fulfilled.match(result)) onClose();
+      return;
+    }
     let changes: Event = {};
     if (savedId) {
       changes = eventChanges(baseline.current || {}, current);
@@ -426,7 +452,7 @@ const EventEditor = ({ target, onClose }: EventEditorProps) => {
   const canForward = Boolean(editId) && initialised && !source?.isCancelled;
 
   const formSnapshot = JSON.stringify([subject, start.valueOf(), end.valueOf(), allDay, timeZone, removed.length, location, attendees, optional, recurrence, reminder,
-    showAs, sensitivity, selectedCategories, responseRequested, hideAttendees, onlineMeeting]);
+    showAs, sensitivity, selectedCategories, responseRequested, hideAttendees, onlineMeeting, moving]);
   const snapshot = `${formSnapshot}|${files.length}`;
   useEffect(() => {
     if (!initialised || initialSnapshot.current !== null) return;
@@ -434,18 +460,43 @@ const EventEditor = ({ target, onClose }: EventEditorProps) => {
     baseline.current = buildEvent();
   }, [initialised, snapshot]);
 
+  const isDirty = () => initialised && (snapshot !== initialSnapshot.current || Boolean(editorRef.current?.isDirty?.()));
+
   // Confirm before discarding unsaved changes
   const requestClose = () => {
-    const dirty = initialised && (snapshot !== initialSnapshot.current || Boolean(editorRef.current?.isDirty?.()));
-    if (dirty) setConfirmDiscard(true);
+    if (isDirty()) setConfirmDiscard(true);
     else onClose();
   };
 
+  const canSave = !busy && initialised && !(isOrganizer && (!subject.trim() || endInvalid || incomplete.start || incomplete.end));
+
+  // The listeners below are bound once, they reach the current form through this
+  const live = useRef({ isDirty, handleSave });
+  live.current = { isDirty, handleSave };
+
+  // A reload or closed tab would drop the event without a word
+  useEffect(() => {
+    const warn = (e: BeforeUnloadEvent) => {
+      if (!live.current.isDirty()) return;
+      e.preventDefault();
+      e.returnValue = "";
+    };
+    window.addEventListener("beforeunload", warn);
+    return () => window.removeEventListener("beforeunload", warn);
+  }, []);
+
+  // Ctrl+Enter and Ctrl+S save, like Outlook; keys of the dialogs on top of the editor are not meant
+  const handleShortcut = (e: Pick<KeyboardEvent, "key" | "ctrlKey" | "metaKey" | "altKey" | "preventDefault">) => {
+    if (!(e.ctrlKey || e.metaKey) || e.altKey || (e.key !== "Enter" && e.key.toLowerCase() !== "s")) return;
+    e.preventDefault();
+    live.current.handleSave();
+  };
+
   return (
-    <Dialog open onClose={requestClose} aria-labelledby={titleId} maxWidth="md" fullWidth fullScreen={small} PaperProps={{ sx: small ? undefined : { height: "min(860px, 95vh)" } }}>
+    <Dialog open onClose={requestClose} onKeyDown={e => e.currentTarget.contains(e.target as Node) && handleShortcut(e)} aria-labelledby={titleId} maxWidth="md" fullWidth fullScreen={small} PaperProps={{ sx: small ? undefined : { height: "min(860px, 95vh)" } }}>
       <Box sx={{ display: "flex", alignItems: "center", flexWrap: "wrap", gap: { xs: 0.5, sm: 1 }, px: { xs: 1, sm: 2 }, py: 1, borderBottom: 1, borderColor: "divider" }}>
         <Typography id={titleId} component="h2" variant="subtitle1" noWrap sx={{ fontWeight: 600, mr: 1, minWidth: 0, flexBasis: { xs: "100%", sm: "auto" } }}>{title}</Typography>
-        <Button variant="contained" startIcon={busy ? <CircularProgress size={16} color="inherit" /> : <Check />} onClick={handleSave} disabled={busy || !initialised || (isOrganizer && (!subject.trim() || endInvalid || incomplete.start || incomplete.end))}>
+        <Button variant="contained" startIcon={busy ? <CircularProgress size={16} color="inherit" /> : <Check />} onClick={() => handleSave()} disabled={!canSave}>
           {isOrganizer && hasAttendees ? t("Send") : t("Save")}
         </Button>
         {savedId && !small && (
@@ -509,9 +560,9 @@ const EventEditor = ({ target, onClose }: EventEditorProps) => {
                 <TextField
                   select
                   size="small"
-                  value={calendarId}
+                  value={editing && !movable ? originalCalendarId : calendarId}
                   onChange={e => setCalendarId(e.target.value)}
-                  disabled={editing || Boolean(savedId)}
+                  disabled={busy || (!movable && (editing || Boolean(savedId)))}
                   sx={{ minWidth: 180, mr: 1 }}
                   inputProps={{ "aria-label": t("Calendar") }}
                 >
@@ -576,11 +627,11 @@ const EventEditor = ({ target, onClose }: EventEditorProps) => {
               <LocalizationProvider dateAdapter={AdapterDayjs} adapterLocale={dayjs.locale()}>
                 <Box sx={{ display: "flex", alignItems: "center", gap: 2, flexWrap: "wrap" }}>
                   <AccessTime sx={{ color: "text.secondary" }} />
-                  <DatePicker value={start} onChange={handleStart} disabled={!isOrganizer} slotProps={{ textField: { size: "small", sx: { width: 160 } } }} />
-                  {!allDay && <TimePicker value={start} onChange={handleStart} disabled={!isOrganizer} minutesStep={5} slotProps={{ textField: { size: "small", sx: { width: 130 } } }} />}
+                  <DatePicker value={start} onChange={handleStart} disabled={!isOrganizer} slotProps={{ textField: { size: "small", sx: { width: 160 }, inputProps: { "aria-label": t("Start date") } } }} />
+                  {!allDay && <TimePicker value={start} onChange={handleStart} disabled={!isOrganizer} minutesStep={5} slotProps={{ textField: { size: "small", sx: { width: 130 }, inputProps: { "aria-label": t("Start time") } } }} />}
                   <Typography color="text.secondary">–</Typography>
-                  <DatePicker value={end} onChange={handleEnd} minDate={start} disabled={!isOrganizer} slotProps={{ textField: { size: "small", sx: { width: 160 }, ...(endInvalid ? { error: true } : {}) } }} />
-                  {!allDay && <TimePicker value={end} onChange={handleEnd} disabled={!isOrganizer} minutesStep={5} slotProps={{ textField: { size: "small", sx: { width: 130 }, ...(endInvalid ? { error: true } : {}) } }} />}
+                  <DatePicker value={end} onChange={handleEnd} minDate={start} disabled={!isOrganizer} slotProps={{ textField: { size: "small", sx: { width: 160 }, inputProps: { "aria-label": t("End date") }, ...(endInvalid ? { error: true } : {}) } }} />
+                  {!allDay && <TimePicker value={end} onChange={handleEnd} disabled={!isOrganizer} minutesStep={5} slotProps={{ textField: { size: "small", sx: { width: 130 }, inputProps: { "aria-label": t("End time") }, ...(endInvalid ? { error: true } : {}) } }} />}
                   <FormControlLabel control={<Switch size="small" checked={allDay} onChange={e => handleAllDay(e.target.checked)} disabled={!isOrganizer} />} label={t("All day")} sx={{ mr: 0 }} />
                   {!allDay && !foreignZone && (
                     <Tooltip title={t("Time zone")}>
@@ -638,7 +689,7 @@ const EventEditor = ({ target, onClose }: EventEditorProps) => {
                 <TextField fullWidth size="small" placeholder={t("Add a location")} value={location} onChange={e => setLocation(e.target.value)} disabled={!isOrganizer} inputProps={{ "aria-label": t("Location") }} />
                 {(wasOnline || provider) && (
                   <Tooltip title={t("Online meeting")}>
-                    <FormControlLabel control={<Switch size="small" checked={online} onChange={e => setOnlineMeeting(e.target.checked)} disabled={!isOrganizer || onlineLocked} />} label={<Videocam fontSize="small" sx={{ display: "block" }} />} sx={{ mr: 0 }} />
+                    <FormControlLabel control={<Switch size="small" checked={online} onChange={e => setOnlineMeeting(e.target.checked)} disabled={!isOrganizer || onlineLocked} inputProps={{ "aria-label": t("Online meeting") }} />} label={<Videocam fontSize="small" sx={{ display: "block" }} />} sx={{ mr: 0 }} />
                   </Tooltip>
                 )}
               </Box>
@@ -671,11 +722,12 @@ const EventEditor = ({ target, onClose }: EventEditorProps) => {
               <Box sx={{ display: "flex", gap: 2, flex: 1, minWidth: 0, minHeight: 240 }}>
                 <Subject sx={{ color: "text.secondary", mt: 1 }} />
                 <Box sx={{ flex: 1, minWidth: 0, display: "flex", flexDirection: "column", "& .tox-tinymce": { flex: 1, borderRadius: 1 } }}>
-                  <Editor
+                  {/* Somebody else's invitation never gets into the editor, it would fetch its remote content */}
+                  {!isOrganizer ? <EventBody body={source?.body} /> : <Editor
                     tinymceScriptSrc={TINYMCE_SCRIPT_SRC}
                     onInit={(_e, editor) => { editorRef.current = editor; }}
+                    onKeyDown={handleShortcut}
                     initialValue={source?.body?.content || ""}
-                    disabled={!isOrganizer}
                     init={{
                       language: tinymceLanguage(i18n.language),
                       menubar: false, statusbar: false, branding: false, promotion: false,
@@ -688,7 +740,7 @@ const EventEditor = ({ target, onClose }: EventEditorProps) => {
                       placeholder: t("Add a description"),
                       content_style: 'body { font-family: "Segoe UI", Roboto, Helvetica, Arial, sans-serif; font-size: 14px; }',
                     }}
-                  />
+                  />}
                 </Box>
               </Box>
               {editing && (source?.attendees?.length || 0) > 0 && (
@@ -728,14 +780,28 @@ const EventEditor = ({ target, onClose }: EventEditorProps) => {
         onDeleteSilently={() => handleDelete("delete")}
         onClose={() => setConfirmDelete(false)}
       />
+      <CancelMeetingDialog
+        open={confirmDelete && cancelsMeeting}
+        series={editing && target.scope === "series"}
+        onCancelMeeting={comment => handleDelete("cancel", comment)}
+        onClose={() => setConfirmDelete(false)}
+      />
       <ConfirmDialog
-        open={confirmDelete && deleteMode !== "decline"}
-        title={cancelsMeeting ? t("Cancel meeting") : t("Delete event")}
-        description={cancelsMeeting ? t("A cancellation will be sent to all attendees.") : (editing && target.scope === "series" ? t("All occurrences of this series will be deleted.") : t("This event will be deleted."))}
-        confirmLabel={cancelsMeeting ? t("Cancel meeting") : t("Delete")}
+        open={confirmDelete && deleteMode === "delete"}
+        title={t("Delete event")}
+        description={editing && target.scope === "series" ? t("All occurrences of this series will be deleted.") : t("This event will be deleted.")}
+        confirmLabel={t("Delete")}
         destructive
         onConfirm={() => handleDelete()}
         onClose={() => setConfirmDelete(false)}
+      />
+      <ConfirmDialog
+        open={confirmMove}
+        title={t("Move event?")}
+        description={t("The event is created again in {{calendar}} and removed from its current calendar.", { calendar: allCalendars.find(c => c.id === calendarId)?.name || "" })}
+        confirmLabel={t("Move")}
+        onConfirm={() => handleSave(true)}
+        onClose={() => setConfirmMove(false)}
       />
     </Dialog>
   );

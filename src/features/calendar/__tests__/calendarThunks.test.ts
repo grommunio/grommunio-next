@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { combineReducers, configureStore } from "@reduxjs/toolkit";
-import calendarReducer, { addSharedCalendar, ALREADY_OPEN, createEvent, deleteEvent, deleteFollowing, loadEvents, respondToEvent, splitSeries, updateEvent } from "../calendarSlice";
+import calendarReducer, { addSharedCalendar, ALREADY_OPEN, createEvent, deleteEvent, deleteFollowing, loadEvents, moveToCalendar, respondToEvent, splitSeries, updateEvent } from "../calendarSlice";
 import alertsReducer from "../../alerts/alertsSlice";
 import * as calendarApi from "../../../api/calendar";
 import { EventReponseType } from "../../../types/calendar";
@@ -9,6 +9,9 @@ vi.mock("../../../api/calendar", () => ({
   postEvent: vi.fn(),
   patchEvent: vi.fn(),
   addEventFileAttachment: vi.fn(),
+  copyFileAttachment: vi.fn(),
+  eventAttachments: vi.fn(),
+  getEventAttachmentContent: vi.fn(),
   deleteEvent: vi.fn(),
   cancelEvent: vi.fn(),
   respondToEvent: vi.fn(),
@@ -155,6 +158,62 @@ describe("calendar thunks", () => {
     await store.dispatch(respondToEvent({ id: "e1", response: EventReponseType.tentatively, proposedNewTime }) as any);
     expect(api.respondToEvent).toHaveBeenCalledWith("e1", EventReponseType.tentatively, { comment: undefined, sendResponse: undefined, proposedNewTime });
     expect(store.getState().alerts.stack.at(-1)).toMatchObject({ message: "New time proposed" });
+  });
+
+  describe("moving to another calendar", () => {
+    const move = { id: "e1", calendarId: "other", event: { subject: "Dentist", location: null } };
+    const loaded = async () => {
+      const store = makeStore();
+      api.getCalendarView.mockImplementation(async id => id === "cal" ? [{ id: "e1", subject: "Dentist" }] : []);
+      await store.dispatch(loadEvents({ ...week, calendarIds: ["cal", "other"] }) as any);
+      return store;
+    };
+
+    it("creates the event with its files in the other calendar and removes the original", async () => {
+      const store = await loaded();
+      const order: string[] = [];
+      api.eventAttachments.mockResolvedValue([{ id: "a1", name: "keep.txt" }, { id: "a2", name: "gone.txt" }]);
+      api.getEventAttachmentContent.mockImplementation(async (_id, attachmentId) => ({ id: attachmentId, name: "keep.txt", contentBytes: "eA==" }));
+      api.postEvent.mockImplementation(async () => { order.push("post"); return { id: "e2", subject: "Dentist" }; });
+      api.copyFileAttachment.mockImplementation(async () => { order.push("copy"); return {}; });
+      api.addEventFileAttachment.mockImplementation(async () => { order.push("upload"); return {}; });
+      api.deleteEvent.mockImplementation(async () => { order.push("delete"); });
+      const result = await store.dispatch(moveToCalendar({ ...move, files: [file("new.txt")], skipAttachments: ["a2"] }) as any);
+      expect(moveToCalendar.fulfilled.match(result)).toBe(true);
+      expect(order).toEqual(["post", "copy", "upload", "delete"]);
+      expect(api.postEvent.mock.calls[0].slice(0, 2)).toEqual([{ subject: "Dentist" }, "other"]);
+      expect(api.getEventAttachmentContent).toHaveBeenCalledTimes(1);
+      expect(api.copyFileAttachment).toHaveBeenCalledWith("e2", expect.objectContaining({ id: "a1" }));
+      expect(api.deleteEvent).toHaveBeenCalledWith("e1");
+      expect(store.getState().calendar.events.cal).toEqual([]);
+      expect(store.getState().calendar.events.other.map(e => e.id)).toEqual(["e2"]);
+      expect(store.getState().alerts.stack.at(-1)).toMatchObject({ message: "Event moved", severity: "success" });
+    });
+
+    it("leaves everything alone when an attachment is not a file", async () => {
+      const store = await loaded();
+      api.eventAttachments.mockResolvedValue([{ id: "a1", name: "Mail" }]);
+      api.getEventAttachmentContent.mockResolvedValue({ id: "a1", name: "Mail" });
+      const result = await store.dispatch(moveToCalendar(move) as any);
+      expect(moveToCalendar.rejected.match(result)).toBe(true);
+      expect(api.postEvent).not.toHaveBeenCalled();
+      expect(api.deleteEvent).not.toHaveBeenCalled();
+      expect(store.getState().calendar.events.cal.map(e => e.id)).toEqual(["e1"]);
+    });
+
+    it("takes the copy back when it cannot be completed", async () => {
+      const store = await loaded();
+      api.eventAttachments.mockResolvedValue([{ id: "a1", name: "keep.txt" }]);
+      api.getEventAttachmentContent.mockResolvedValue({ id: "a1", name: "keep.txt", contentBytes: "eA==" });
+      api.postEvent.mockResolvedValue({ id: "e2" });
+      api.copyFileAttachment.mockRejectedValue(new Error("too large"));
+      api.deleteEvent.mockResolvedValue();
+      const result = await store.dispatch(moveToCalendar(move) as any);
+      expect(moveToCalendar.rejected.match(result)).toBe(true);
+      expect(api.deleteEvent.mock.calls).toEqual([["e2"]]);
+      expect(store.getState().calendar.events.cal.map(e => e.id)).toEqual(["e1"]);
+      expect(store.getState().alerts.stack.at(-1)).toMatchObject({ message: "too large", severity: "error" });
+    });
   });
 
   describe("this and all following events", () => {
