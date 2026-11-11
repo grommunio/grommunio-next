@@ -56,14 +56,51 @@ function unmanaged<T extends object>(obj: T | null | undefined, managed: readonl
 
 const humanize = (key: string) => key.replace(/([a-z])([A-Z])/g, "$1 $2").toLowerCase();
 
+type T = (k: string, o?: any) => string;
+
+// Dynamic translation keys, picked up by scripts/extractTranslations.py:
+// t("has a category")
+// t("is an approval request")
+// t("is an automatic forward")
+// t("is encrypted")
+// t("is a non-delivery report")
+// t("is permission controlled")
+// t("is a read receipt")
+// t("is signed")
+// t("is a voicemail")
+const UNMANAGED_LABELS: Record<string, string> = {
+  categories: "has a category",
+  isApprovalRequest: "is an approval request",
+  isAutomaticForward: "is an automatic forward",
+  isEncrypted: "is encrypted",
+  isNonDeliveryReport: "is a non-delivery report",
+  isPermissionControlled: "is permission controlled",
+  isReadReceipt: "is a read receipt",
+  isSigned: "is signed",
+  isVoicemail: "is a voicemail",
+};
+
+// Parts Graph may add later have no label yet
+const partLabel = (key: string, t: T) => UNMANAGED_LABELS[key] ? t(UNMANAGED_LABELS[key]) : humanize(key);
+
+// t("High")
+// t("Normal")
+// t("Low")
+// t("Personal")
+// t("Private")
+// t("Confidential")
+const VALUE_LABELS: Record<string, string> = { high: "High", normal: "Normal", low: "Low", personal: "Personal", private: "Private", confidential: "Confidential" };
+
+const valueLabel = (value: string, t: T) => VALUE_LABELS[value] ? t(VALUE_LABELS[value]) : value;
+
 export type UnsupportedParts = { conditions: string[]; actions: string[]; exceptions: string[] };
 
 // Kept unchanged on save
-export function unsupportedParts(rule?: MessageRule): UnsupportedParts {
+export function unsupportedParts(rule: MessageRule | undefined, t: T): UnsupportedParts {
   return {
-    conditions: unmanagedKeys(rule?.conditions, MANAGED_PREDICATES).map(humanize),
-    actions: unmanagedKeys(rule?.actions, MANAGED_ACTIONS).map(humanize),
-    exceptions: unmanagedKeys(rule?.exceptions, MANAGED_PREDICATES).map(humanize),
+    conditions: unmanagedKeys(rule?.conditions, MANAGED_PREDICATES).map(k => partLabel(k, t)),
+    actions: unmanagedKeys(rule?.actions, MANAGED_ACTIONS).map(k => partLabel(k, t)),
+    exceptions: unmanagedKeys(rule?.exceptions, MANAGED_PREDICATES).map(k => partLabel(k, t)),
   };
 }
 
@@ -166,8 +203,6 @@ export function draftHasAction(draft: RuleDraft, original?: MessageRule): boolea
     || unmanagedKeys(original?.actions, MANAGED_ACTIONS).length);
 }
 
-type T = (k: string, o?: any) => string;
-
 const names = (list: Recipient[]) => list.map(r => r.emailAddress?.name || r.emailAddress?.address).join(", ");
 const addresses = (list: Recipient[]) => list.map(r => r.emailAddress?.address).join(", ");
 
@@ -181,8 +216,8 @@ function describePredicates(p: MessageRulePredicates, t: T): string[] {
   if (p.bodyContains?.length) parts.push(t("body contains {{list}}", { list: p.bodyContains.join(", ") }));
   if (p.bodyOrSubjectContains?.length) parts.push(t("subject or body contains {{list}}", { list: p.bodyOrSubjectContains.join(", ") }));
   if (p.headerContains?.length) parts.push(t("header contains {{list}}", { list: p.headerContains.join(", ") }));
-  if (p.importance) parts.push(t("importance is {{value}}", { value: p.importance }));
-  if (p.sensitivity) parts.push(t("sensitivity is {{value}}", { value: p.sensitivity }));
+  if (p.importance) parts.push(t("importance is {{value}}", { value: valueLabel(p.importance, t) }));
+  if (p.sensitivity) parts.push(t("sensitivity is {{value}}", { value: valueLabel(p.sensitivity, t) }));
   if (p.hasAttachments) parts.push(t("has attachments"));
   if (p.messageActionFlag) parts.push(t("is flagged"));
   if (p.sentToMe) parts.push(t("sent to me"));
@@ -197,7 +232,7 @@ function describePredicates(p: MessageRulePredicates, t: T): string[] {
   const max = p.withinSizeRange?.maximumSize;
   if (min) parts.push(t("at least {{size}} KB", { size: min }));
   if (max) parts.push(t("at most {{size}} KB", { size: max }));
-  parts.push(...unmanagedKeys(p, MANAGED_PREDICATES).map(humanize));
+  parts.push(...unmanagedKeys(p, MANAGED_PREDICATES).map(k => partLabel(k, t)));
   return parts;
 }
 
@@ -212,11 +247,16 @@ export function describeRule(rule: MessageRule, folderName: (id: string) => stri
   if (a.redirectTo?.length) acts.push(t("redirect to {{list}}", { list: addresses(a.redirectTo) }));
   if (a.assignCategories?.length) acts.push(t("categorize as {{list}}", { list: a.assignCategories.join(", ") }));
   if (a.markAsRead) acts.push(t("mark as read"));
-  if (a.markImportance) acts.push(t("mark importance {{value}}", { value: a.markImportance }));
+  if (a.markImportance) acts.push(t("mark importance {{value}}", { value: valueLabel(a.markImportance, t) }));
   if (a.delete) acts.push(t("delete"));
   if (a.permanentDelete) acts.push(t("delete permanently"));
-  acts.push(...unmanagedKeys(a, MANAGED_ACTIONS).map(humanize));
+  acts.push(...unmanagedKeys(a, MANAGED_ACTIONS).map(k => partLabel(k, t)));
   const excepts = describePredicates(rule.exceptions || {}, t);
   const exceptions = excepts.length ? ` (${t("except if {{list}}", { list: excepts.join(" · ") })})` : "";
   return `${conds.join(" · ") || t("all messages")} → ${acts.join(", ")}${exceptions}`;
+}
+
+// Folders a rule moves or copies to that are not in the given list, i.e. were deleted
+export function missingFolders(rule: MessageRule, folderIds: ReadonlySet<string>): string[] {
+  return [rule.actions?.moveToFolder, rule.actions?.copyToFolder].filter((id): id is string => Boolean(id) && !folderIds.has(id!));
 }

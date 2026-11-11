@@ -1,23 +1,28 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // SPDX-FileCopyrightText: 2024 grommunio GmbH
 
-import { Alert, Autocomplete, Box, Button, Checkbox, Chip, Collapse, Dialog, DialogActions, DialogContent, DialogTitle, Divider, FormControlLabel, IconButton, MenuItem, Switch, TextField, Tooltip, Typography } from "@mui/material";
+import { Alert, Autocomplete, Box, Button, Checkbox, Chip, CircularProgress, Collapse, Dialog, DialogActions, DialogContent, DialogTitle, Divider, FormControlLabel, IconButton, MenuItem, Switch, TextField, Tooltip, Typography } from "@mui/material";
 import { Add, ArrowDownward, ArrowUpward, DeleteOutline, Edit, ExpandLess, ExpandMore, RuleOutlined } from "@mui/icons-material";
 import { useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { Importance, MessageRule, Sensitivity } from "microsoft-graph";
 import { useTypeDispatch, useTypeSelector } from "../../../store";
 import { createRule, deleteRule, loadRules, updateRule } from "../settingsSlice";
-import { loadFolders } from "../../mail/mailSlice";
+import { loadAllFolders, loadFolders } from "../../mail/mailSlice";
+import { pushAlertStack } from "../../alerts/alertsSlice";
 import { selectFlatFolders } from "../../mail/selectors";
 import { folderLabel } from "../../mail/components/FolderPane";
 import RecipientField from "../../mail/components/RecipientField";
 import { Section } from "./GeneralSettings";
 import EmptyState from "../../../components/common/EmptyState";
 import ConfirmDialog from "../../../components/common/ConfirmDialog";
-import { cleanPhrases, describeRule, draftHasAction, draftHasCondition, FLAG_PREDICATES, hasPredicates, hasUnsupported, PHRASE_PREDICATES, type PredicatesDraft, type RuleDraft, toDraft, toPredicatesDraft, toRule, unsupportedParts, validSizeRange } from "../rules";
+import { cleanPhrases, describeRule, draftHasAction, draftHasCondition, FLAG_PREDICATES, hasPredicates, hasUnsupported, missingFolders, PHRASE_PREDICATES, type PredicatesDraft, type RuleDraft, toDraft, toPredicatesDraft, toRule, unsupportedParts, validSizeRange } from "../rules";
 
 // Dynamic translation keys, picked up by scripts/extractTranslations.py:
+// t("Rule saved")
+// t("Rule deleted")
+// t("a folder")
+// t("a deleted folder")
 // t("Sender name or address contains")
 // t("Recipient name or address contains")
 // t("Subject contains")
@@ -130,7 +135,7 @@ const RuleEditor = ({ rule, sequence, onClose }: { rule?: MessageRule; sequence:
 
   const hasCondition = draftHasCondition(draft, rule);
   const hasAction = draftHasAction(draft, rule);
-  const unsupported = useMemo(() => unsupportedParts(rule), [rule]);
+  const unsupported = useMemo(() => unsupportedParts(rule, t), [rule, t]);
   const valid = Boolean(draft.displayName.trim()) && hasAction && validSizeRange(draft.conditions) && validSizeRange(draft.exceptions);
 
   const save = async () => {
@@ -138,7 +143,9 @@ const RuleEditor = ({ rule, sequence, onClose }: { rule?: MessageRule; sequence:
     const payload = toRule(draft, rule?.sequence || sequence, rule);
     const result = rule?.id ? await dispatch(updateRule({ id: rule.id, rule: payload })) : await dispatch(createRule(payload));
     setBusy(false);
-    if (createRule.fulfilled.match(result) || updateRule.fulfilled.match(result)) onClose();
+    if (!createRule.fulfilled.match(result) && !updateRule.fulfilled.match(result)) return;
+    dispatch(pushAlertStack({ message: "Rule saved", severity: "success" }));
+    onClose();
   };
 
   const folderItems = folders.map(f => <MenuItem key={f.id} value={f.id!} sx={{ pl: 2 + f.depth * 1.5 }}>{folderLabel(f, t)}</MenuItem>);
@@ -211,18 +218,37 @@ const RuleEditor = ({ rule, sequence, onClose }: { rule?: MessageRule; sequence:
 export const RulesSettings = () => {
   const { t } = useTranslation();
   const dispatch = useTypeDispatch();
-  const { rules, rulesLoaded } = useTypeSelector(state => state.settings);
+  const { rules, rulesLoaded, rulesLoading, rulesError } = useTypeSelector(state => state.settings);
   const folders = useTypeSelector(selectFlatFolders);
   const [editor, setEditor] = useState<{ rule?: MessageRule } | null>(null);
   const [confirmDelete, setConfirmDelete] = useState<MessageRule | null>(null);
   const [moving, setMoving] = useState(false);
+  const [toggling, setToggling] = useState<string[]>([]);
+  // The folder tree loads branches on demand, a target is only missing once all of them are in
+  const [allFolders, setAllFolders] = useState(false);
 
   useEffect(() => {
     dispatch(loadRules());
-    if (folders.length === 0) dispatch(loadFolders());
+    const loadTargets = async () => {
+      if (folders.length === 0) await dispatch(loadFolders());
+      if (loadAllFolders.fulfilled.match(await dispatch(loadAllFolders()))) setAllFolders(true);
+    };
+    loadTargets();
   }, []);
 
-  const folderName = useMemo(() => (id: string) => { const f = folders.find(x => x.id === id); return f ? folderLabel(f, t) : t("a folder"); }, [folders, t]);
+  const folderIds = useMemo(() => new Set(folders.map(f => f.id!)), [folders]);
+
+  const toggle = async (rule: MessageRule, isEnabled: boolean) => {
+    setToggling(list => [...list, rule.id!]);
+    await dispatch(updateRule({ id: rule.id!, rule: { isEnabled } }));
+    setToggling(list => list.filter(id => id !== rule.id));
+  };
+
+  const remove = async (rule: MessageRule) => {
+    if (deleteRule.fulfilled.match(await dispatch(deleteRule(rule.id!)))) dispatch(pushAlertStack({ message: "Rule deleted", severity: "success" }));
+  };
+
+  const folderName = useMemo(() => (id: string) => { const f = folders.find(x => x.id === id); return f ? folderLabel(f, t) : t(allFolders ? "a deleted folder" : "a folder"); }, [folders, allFolders, t]);
   const sorted = useMemo(() => [...rules].sort((a, b) => (a.sequence || 0) - (b.sequence || 0)), [rules]);
 
   // Renumber from the new order one request at a time, then reload the server's numbering
@@ -243,19 +269,24 @@ export const RulesSettings = () => {
 
   return (
     <Section title={t("Inbox rules")} description={t("Rules are applied by the server to messages arriving in your inbox, in the order shown.")}>
-      <Button variant="contained" startIcon={<Add />} onClick={() => setEditor({})} sx={{ mb: 2 }}>{t("Add new rule")}</Button>
+      <Button variant="contained" startIcon={<Add />} onClick={() => setEditor({})} disabled={!rulesLoaded} sx={{ mb: 2 }}>{t("Add new rule")}</Button>
+      {!rulesLoaded && (rulesError && !rulesLoading
+        ? <Alert severity="error" action={<Button color="inherit" size="small" onClick={() => dispatch(loadRules())}>{t("Retry")}</Button>}>{t("Your rules could not be loaded.")}</Alert>
+        : <Box sx={{ display: "flex", alignItems: "center", gap: 1.5, py: 1 }}><CircularProgress size={18} /><Typography variant="body2" color="text.secondary">{t("Loading rules...")}</Typography></Box>)}
       {rulesLoaded && sorted.length === 0 && <EmptyState icon={<RuleOutlined />} title={t("No rules yet")} description={t("Create a rule to move, categorize or forward incoming mail automatically.")} />}
       {sorted.map((rule, idx) => {
         const locked = Boolean(rule.isReadOnly);
+        const broken = allFolders && missingFolders(rule, folderIds).length > 0;
         // Moving renumbers the neighbour too
         const canMove = (direction: -1 | 1) => !moving && !locked && Boolean(sorted[idx + direction]) && !sorted[idx + direction].isReadOnly;
         return (
           <Box key={rule.id} sx={{ display: "flex", alignItems: "center", gap: 1, py: 1, borderBottom: 1, borderColor: "divider" }}>
-            <Switch size="small" checked={rule.isEnabled !== false} disabled={locked} onChange={e => dispatch(updateRule({ id: rule.id!, rule: { isEnabled: e.target.checked } }))} inputProps={{ "aria-label": t("Enable rule {{name}}", { name: rule.displayName }) }} />
+            <Switch size="small" checked={rule.isEnabled !== false} disabled={locked || toggling.includes(rule.id!)} onChange={e => toggle(rule, e.target.checked)} inputProps={{ "aria-label": t("Enable rule {{name}}", { name: rule.displayName }) }} />
             <Box sx={{ flex: 1, minWidth: 0 }}>
               <Typography variant="body2" sx={{ fontWeight: 600 }} noWrap>
                 {rule.displayName}
                 {rule.hasError && <Chip size="small" color="error" label={t("Error")} sx={{ ml: 1 }} />}
+                {broken && <Tooltip title={t("The folder this rule moves or copies messages to no longer exists. Edit the rule to choose another one.")}><Chip size="small" color="warning" label={t("Folder not found")} sx={{ ml: 1 }} /></Tooltip>}
                 {locked && <Tooltip title={t("This rule is managed by the server and can't be changed here.")}><Chip size="small" label={t("Read-only")} sx={{ ml: 1 }} /></Tooltip>}
               </Typography>
               <Typography variant="caption" color="text.secondary" sx={{ display: "block" }}>{describeRule(rule, folderName, t)}</Typography>
@@ -273,7 +304,7 @@ export const RulesSettings = () => {
         description={t("The rule is removed from the server and cannot be restored.")}
         confirmLabel={t("Delete")}
         destructive
-        onConfirm={() => confirmDelete?.id && dispatch(deleteRule(confirmDelete.id))}
+        onConfirm={() => confirmDelete?.id && remove(confirmDelete)}
         onClose={() => setConfirmDelete(null)}
       />
       {editor && <RuleEditor rule={editor.rule} sequence={(sorted[sorted.length - 1]?.sequence || 0) + 1} onClose={() => setEditor(null)} />}

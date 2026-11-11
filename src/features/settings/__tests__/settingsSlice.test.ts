@@ -35,6 +35,15 @@ describe("settings reducer", () => {
     expect(state.mailboxSettingsError).toBeNull();
   });
 
+  it("tracks loading and failure of the rules", () => {
+    let state = reducer(initial, loadRules.pending("req"));
+    expect(state.rulesLoading).toBe(true);
+    state = reducer(state, loadRules.rejected(null, "req", undefined, "Network error"));
+    expect(state).toMatchObject({ rulesLoaded: false, rulesLoading: false, rulesError: "Network error" });
+    state = reducer(reducer(state, loadRules.pending("req")), loadRules.fulfilled([], "req"));
+    expect(state).toMatchObject({ rulesLoaded: true, rulesLoading: false, rulesError: null });
+  });
+
   it("remembers the time zone naming standard", () => {
     let state = reducer(initial, loadTimeZones.pending("req", "Windows"));
     expect(state.timeZoneStandard).toBe("Windows");

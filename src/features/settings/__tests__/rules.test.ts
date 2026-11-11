@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { MessageRule } from "microsoft-graph";
-import { cleanPhrases, describeRule, draftHasAction, draftHasCondition, hasUnsupported, toDraft, toPredicatesDraft, toRule, unsupportedParts, validSizeRange } from "../rules";
+import { cleanPhrases, describeRule, draftHasAction, draftHasCondition, hasUnsupported, missingFolders, toDraft, toPredicatesDraft, toRule, unsupportedParts, validSizeRange } from "../rules";
 
 const t = (k: string, o?: Record<string, string>) => k.replace(/\{\{(\w+)\}\}/g, (_, n) => o?.[n] ?? "");
 
@@ -91,15 +91,29 @@ describe("rule editor payload", () => {
   });
 
   it("lists unsupported parts", () => {
-    const parts = unsupportedParts(outlookRule);
-    expect(parts).toEqual({ conditions: ["is encrypted"], actions: [], exceptions: ["categories"] });
+    const parts = unsupportedParts(outlookRule, k => `<${k}>`);
+    expect(parts).toEqual({ conditions: ["<is encrypted>"], actions: [], exceptions: ["<has a category>"] });
+    expect(unsupportedParts({ conditions: { someNewPredicate: true } as never }, t).conditions).toEqual(["some new predicate"]);
     expect(hasUnsupported(parts)).toBe(true);
-    expect(hasUnsupported(unsupportedParts({ conditions: { sentToMe: true }, actions: { markAsRead: true }, exceptions: { headerContains: ["x"] } }))).toBe(false);
+    expect(hasUnsupported(unsupportedParts({ conditions: { sentToMe: true }, actions: { markAsRead: true }, exceptions: { headerContains: ["x"] } }, t))).toBe(false);
   });
 
   it("describes conditions, actions and exceptions", () => {
-    expect(describeRule(outlookRule, () => "", t)).toBe("from A · is encrypted → redirect to b@x.com, delete (except if subject contains keep · categories)");
+    expect(describeRule(outlookRule, () => "", t)).toBe("from A · is encrypted → redirect to b@x.com, delete (except if subject contains keep · has a category)");
     expect(describeRule({ actions: { permanentDelete: true }, conditions: { withinSizeRange: { minimumSize: 5 }, sentOnlyToMe: true } }, () => "", t))
       .toBe("sent only to me · at least 5 KB → delete permanently");
+  });
+
+  it("translates importance and sensitivity values", () => {
+    const de = (k: string, o?: Record<string, string>) => t(({ High: "Hoch", Low: "Niedrig", Private: "Privat" } as Record<string, string>)[k] || k, o);
+    expect(describeRule({ conditions: { importance: "high", sensitivity: "private" }, actions: { markImportance: "low" } }, () => "", de))
+      .toBe("importance is Hoch · sensitivity is Privat → mark importance Niedrig");
+  });
+
+  it("finds targets that are not among the folders", () => {
+    const known = new Set(["inbox", "archive"]);
+    expect(missingFolders({ actions: { moveToFolder: "archive", copyToFolder: "gone" } }, known)).toEqual(["gone"]);
+    expect(missingFolders({ actions: { moveToFolder: "inbox" } }, known)).toEqual([]);
+    expect(missingFolders({ actions: { markAsRead: true } }, known)).toEqual([]);
   });
 });

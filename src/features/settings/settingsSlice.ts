@@ -27,6 +27,8 @@ export type SettingsState = {
   mailboxSettingsError: string | null;
   rules: MessageRule[];
   rulesLoaded: boolean;
+  rulesLoading: boolean;
+  rulesError: string | null;
   timeZones: Array<{ alias: string; displayName: string }>;
   timeZoneStandard: TimeZoneStandard | null;
   languages: Array<{ locale: string; displayName: string }>;
@@ -84,8 +86,12 @@ export const loadTimeZones = createAsyncThunk<Array<{ alias: string; displayName
   try { return await settingsApi.getSupportedTimeZones(standard); } catch (err) { return rejectWithValue(errorMessage(err)); }
 }, { condition: (standard, { getState }) => getState().settings.timeZoneStandard !== standard });
 
-export const loadRules = createAsyncThunk<MessageRule[], void, ThunkApi>("settings/loadRules", async (_a, { dispatch, rejectWithValue }) => {
-  try { return await rulesApi.getMessageRules(); } catch (err) { dispatch(pushAlertStack({ message: errorMessage(err), severity: "error" })); return rejectWithValue(errorMessage(err)); }
+export const loadRules = createAsyncThunk<MessageRule[], void, ThunkApi>("settings/loadRules", async (_a, { dispatch, getState, rejectWithValue }) => {
+  try { return await rulesApi.getMessageRules(); } catch (err) {
+    // The first load fails visibly on the page itself
+    if (getState().settings.rulesLoaded) dispatch(pushAlertStack({ message: errorMessage(err), severity: "error" }));
+    return rejectWithValue(errorMessage(err));
+  }
 });
 
 export const createRule = createAsyncThunk<MessageRule, MessageRule, ThunkApi>("settings/createRule", async (rule, { dispatch, rejectWithValue }) => {
@@ -120,6 +126,8 @@ const initialState: SettingsState = {
   mailboxSettingsError: null,
   rules: [],
   rulesLoaded: false,
+  rulesLoading: false,
+  rulesError: null,
   timeZones: [],
   timeZoneStandard: null,
   languages: [],
@@ -166,7 +174,17 @@ const settingsSlice = createSlice({
       .addCase(loadTimeZones.pending, (state, action) => { state.timeZoneStandard = action.meta.arg; })
       .addCase(loadTimeZones.fulfilled, (state, action) => { state.timeZones = action.payload; })
       .addCase(loadTimeZones.rejected, state => { state.timeZoneStandard = null; })
-      .addCase(loadRules.fulfilled, (state, action) => { state.rules = [...action.payload].sort((a, b) => (a.sequence || 0) - (b.sequence || 0)); state.rulesLoaded = true; })
+      .addCase(loadRules.pending, state => { state.rulesLoading = true; })
+      .addCase(loadRules.fulfilled, (state, action) => {
+        state.rules = [...action.payload].sort((a, b) => (a.sequence || 0) - (b.sequence || 0));
+        state.rulesLoaded = true;
+        state.rulesLoading = false;
+        state.rulesError = null;
+      })
+      .addCase(loadRules.rejected, (state, action) => {
+        state.rulesLoading = false;
+        state.rulesError = action.payload || action.error.message || "Request failed";
+      })
       .addCase(createRule.fulfilled, (state, action) => { state.rules.push(action.payload); })
       .addCase(updateRule.fulfilled, (state, action) => { state.rules = state.rules.map(r => r.id === action.payload.id ? { ...r, ...action.payload } : r); })
       .addCase(deleteRule.fulfilled, (state, action) => { state.rules = state.rules.filter(r => r.id !== action.payload); })
