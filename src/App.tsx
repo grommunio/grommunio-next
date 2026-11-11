@@ -48,6 +48,7 @@ function AppFrame() {
 
   useEffect(() => {
     document.documentElement.lang = i18n.language;
+    document.documentElement.dir = i18n.dir(i18n.language);
     // Dates are formatted during render, so re-render once the locale is in
     setDayjsLocale(i18n.language).then(setDayjsLocaleKey);
   }, [i18n.language]);

@@ -10,6 +10,9 @@ export function externalReplyMessage(sameExternal: boolean, internal: string, ed
   return edited ?? stored ?? "";
 }
 
+// Personal mailboxes have no organization, "none" would send no replies at all
+export const personalAudience = (contactsOnly: boolean): NonNullable<AutomaticRepliesSetting["externalAudience"]> => contactsOnly ? "contactsOnly" : "all";
+
 // A schedule counts only while it is running
 export function autoRepliesActive(setting: AutomaticRepliesSetting | null | undefined, now = new Date()): boolean {
   if (!setting || !setting.status || setting.status === "disabled") return false;

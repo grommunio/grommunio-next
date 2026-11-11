@@ -7,6 +7,8 @@ import { dayjs, graphDateToDate } from "./features/calendar/dates";
 import { TRANSLATED_LANGUAGES } from "./i18n";
 
 const LANGS = [
+  { key: 'ar-DZ', value: 'العربية (الجزائر)' },
+  { key: 'ar-SA', value: 'العربية (السعودية)' },
   { key: 'ca-ES', value: 'Català' },
   { key: 'cs-CZ', value: 'Čeština' },
   { key: 'da-DK', value: 'Dansk' },
@@ -17,11 +19,13 @@ const LANGS = [
   { key: 'fi-FI', value: 'Suomi' },
   { key: 'fr-FR', value: 'Français' },
   { key: 'hu-HU', value: 'Magyar' },
+  { key: 'is-IS', value: 'Íslenska' },
   { key: 'it-IT', value: 'Italiano' },
   { key: 'ja-JP', value: '日本語' },
   { key: 'nb-NO', value: 'Norsk (bokmål)'},
   { key: 'nl-NL', value: 'Nederlands' },
   { key: 'pl-PL', value: 'Polski' },
+  { key: 'pt-BR', value: 'Português (Brasil)' },
   { key: 'pt-PT', value: 'Português (Portugal)' },
   { key: 'ru-RU', value: 'Русский' },
   { key: 'sl-SI', value: 'Slovenščina' },

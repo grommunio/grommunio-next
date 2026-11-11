@@ -13,6 +13,7 @@ import { loadMailboxSettings, loadTimeZones, saveMailboxSettings, setLanguage } 
 import { timeZoneStandardOf } from "../../../api/settings";
 import { dateFormatOptions, formatExample, isValidFormat, timeFormatOptions } from "../formats";
 import { clearExplicitLanguage } from "../language";
+import { isMacPlatform, keyLabel } from "../shortcutKeys";
 import { setDayjsLocale } from "../../calendar/dates";
 import { updatePrefs } from "../../mail/mailSlice";
 import { useAppContext } from "../../../azure/AppContext";
@@ -200,13 +201,14 @@ export const NotificationSettings = () => {
 // t("Delete selection")
 const SHORTCUTS: Array<{ group: string; items: Array<[string, string]> }> = [
   { group: "Everywhere", items: [["/, Alt + q", "Focus the search box"], ["Esc", "Clear selection / search"], ["Ctrl + Shift + 1 … 5", "Mail, calendar, people, tasks, notes"], ["?", "Show keyboard shortcuts"]] },
-  { group: "Mail", items: [["n", "New mail"], ["r", "Reply"], ["Shift + a", "Reply all"], ["f", "Forward"], ["Delete", "Delete"], ["e", "Archive"], ["u", "Mark as read/unread"], ["i", "Flag"], ["j / k, ↑ / ↓", "Next / previous message"], ["Ctrl + a", "Select all"], ["Ctrl + Enter", "Send (in the editor)"]] },
+  { group: "Mail", items: [["n", "New mail"], ["r", "Reply"], ["Shift + a", "Reply all"], ["f", "Forward"], ["Del", "Delete"], ["e", "Archive"], ["u", "Mark as read/unread"], ["i", "Flag"], ["j / k, ↑ / ↓", "Next / previous message"], ["Ctrl + a", "Select all"], ["Ctrl + Enter", "Send (in the editor)"]] },
   { group: "Calendar", items: [["n", "New event"], ["t", "Today"], ["← / →", "Previous / next period"], ["1 … 5", "Day, work week, week, month, agenda"]] },
-  { group: "People and tasks", items: [["n", "New contact / focus task input"], ["Delete", "Delete selection"]] },
+  { group: "People and tasks", items: [["n", "New contact / focus task input"], ["Del", "Delete selection"]] },
 ];
 
 export const ShortcutsHelp = () => {
   const { t } = useTranslation();
+  const mac = isMacPlatform();
   return <>
     {SHORTCUTS.map(group => (
       <Section key={group.group} title={t(group.group)}>
@@ -214,7 +216,7 @@ export const ShortcutsHelp = () => {
           <tbody>
             {group.items.map(([keys, desc]) => (
               <tr key={keys}>
-                <td><Box component="kbd" sx={{ fontFamily: "inherit", fontSize: 12, px: 0.75, py: 0.25, border: 1, borderColor: "divider", borderRadius: 1, bgcolor: "background.default", whiteSpace: "nowrap" }}>{keys}</Box></td>
+                <td><Box component="kbd" sx={{ fontFamily: "inherit", fontSize: 12, px: 0.75, py: 0.25, border: 1, borderColor: "divider", borderRadius: 1, bgcolor: "background.default", whiteSpace: "nowrap" }}>{keyLabel(keys, t, mac)}</Box></td>
                 <td><Typography variant="body2">{t(desc)}</Typography></td>
               </tr>
             ))}

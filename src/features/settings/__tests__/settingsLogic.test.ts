@@ -2,7 +2,8 @@ import { afterEach, describe, expect, it } from "vitest";
 import { dateFormatOptions, formatExample, isValidFormat, timeFormatOptions, toDayjsPattern } from "../formats";
 import { cachedLanguage, clearExplicitLanguage, getExplicitLanguage, matchUiLanguage, resolveLanguage, setExplicitLanguage } from "../language";
 import { buildWorkingHours, formatTimeOfDay, parseTimeOfDay, timeChoices } from "../workingHours";
-import { externalReplyMessage } from "../autoReplies";
+import { externalReplyMessage, personalAudience } from "../autoReplies";
+import { isMacPlatform, keyLabel } from "../shortcutKeys";
 import { timeZoneStandardOf } from "../../../api/settings";
 import { dayjs } from "../../calendar/dates";
 import { getLangs } from "../../../utils";
@@ -55,6 +56,7 @@ describe("UI language", () => {
 
   it("offers only languages that are translated", () => {
     expect(getLangs(["de-DE", "en-US"]).map(l => l.key)).toEqual(["de-DE", "en-US"]);
+    expect(getLangs(["pt-BR", "ar-SA", "ar-DZ", "is-IS"]).map(l => l.key).sort()).toEqual(["ar-DZ", "ar-SA", "is-IS", "pt-BR"]);
     expect(getLangs().map(l => l.key)).toContain("de-DE");
     expect(getLangs().every(l => TRANSLATED_LANGUAGES.includes(l.key))).toBe(true);
     // A mailbox in a language without translation keeps the current one
@@ -110,5 +112,31 @@ describe("automatic replies", () => {
     expect(externalReplyMessage(false, "<p>in</p>", null, "<p>out</p>")).toBe("<p>out</p>");
     expect(externalReplyMessage(false, "<p>in</p>", "<p>edited</p>", "<p>out</p>")).toBe("<p>edited</p>");
     expect(externalReplyMessage(true, "<p>in</p>", "<p>edited</p>", "<p>out</p>")).toBe("<p>in</p>");
+  });
+});
+
+describe("automatic replies of a personal mailbox", () => {
+  it("never keep everyone outside from getting a reply", () => {
+    expect(personalAudience(true)).toBe("contactsOnly");
+    expect(personalAudience(false)).toBe("all");
+  });
+});
+
+describe("shortcut key labels", () => {
+  const de = (k: string) => ({ Ctrl: "Strg", Shift: "Umschalt", Del: "Entf", Enter: "Eingabe" } as Record<string, string>)[k] || k;
+
+  it("translates the key names and leaves the characters alone", () => {
+    expect(keyLabel("Ctrl + Shift + 1 … 5", de, false)).toBe("Strg + Umschalt + 1 … 5");
+    expect(keyLabel("Ctrl + Enter", de, false)).toBe("Strg + Eingabe");
+    expect(keyLabel("Del", de, false)).toBe("Entf");
+    expect(keyLabel("j / k, ↑ / ↓", de, false)).toBe("j / k, ↑ / ↓");
+    expect(keyLabel("/, Alt + q", de, false)).toBe("/, Alt + q");
+  });
+
+  it("shows the Mac modifiers", () => {
+    expect(keyLabel("Ctrl + Shift + a", de, true)).toBe("⌘ + ⇧ + a");
+    expect(keyLabel("/, Alt + q", de, true)).toBe("/, ⌥ + q");
+    expect(isMacPlatform("MacIntel")).toBe(true);
+    expect(isMacPlatform("Win32")).toBe(false);
   });
 });

@@ -135,6 +135,7 @@ function storedLanguage() {
 
 const initialLanguage = storedLanguage() || browserLanguage() || "en-US";
 document.documentElement.lang = initialLanguage;
+document.documentElement.dir = initialLanguage.startsWith('ar-') ? 'rtl' : 'ltr';
 
 // Init i18n
 i18n
