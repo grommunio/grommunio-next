@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // SPDX-FileCopyrightText: 2024 grommunio GmbH
 
-import { Box, Button, Link, Typography } from "@mui/material";
-import { ImageNotSupportedOutlined } from "@mui/icons-material";
+import { Box, Button, IconButton, Link, Tooltip, Typography } from "@mui/material";
+import { ImageNotSupportedOutlined, MoreHoriz } from "@mui/icons-material";
 import { useTheme } from "@mui/material/styles";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { Attachment, Message } from "microsoft-graph";
-import { prepareMailHtml } from "../utils";
+import { prepareMailHtml, uniqueBodyContent } from "../utils";
 import { useTypeSelector } from "../../../store";
 
 type MessageBodyProps = {
@@ -16,10 +16,12 @@ type MessageBodyProps = {
   // Inline images are still being fetched
   inlinePending?: boolean;
   onHtml?: (html: string) => void;
+  // Hide the quoted history of a reply until asked for
+  trimQuoted?: boolean;
 };
 
 // Sandboxed without allow-scripts, the iframe grows with its content
-const MessageBody = ({ message, inlineAttachments, inlinePending, onHtml }: MessageBodyProps) => {
+const MessageBody = ({ message, inlineAttachments, inlinePending, onHtml, trimQuoted }: MessageBodyProps) => {
   const { t } = useTranslation();
   const theme = useTheme();
   const frameRef = useRef<HTMLIFrameElement>(null);
@@ -29,24 +31,29 @@ const MessageBody = ({ message, inlineAttachments, inlinePending, onHtml }: Mess
   const [imagesFor, setImagesFor] = useState<string>();
   const showOriginal = originalFor === message.id;
   const showImages = imagesFor === message.id;
+  const [quotedFor, setQuotedFor] = useState<string>();
+  const showQuoted = quotedFor === message.id;
+  const unique = useMemo(() => trimQuoted ? uniqueBodyContent(message) : null, [trimQuoted, message.id, message.body?.content, message.uniqueBody?.content]);
+  const trimmed = unique !== null && !showQuoted;
+  const content = (trimmed ? unique : message.body?.content) || "";
   const blockImages = useTypeSelector(state => state.mail.prefs.blockRemoteImages) && !showImages;
   const dark = theme.palette.mode === "dark";
 
-  const prepared = useMemo(() => prepareMailHtml(message.body?.content || "", {
+  const prepared = useMemo(() => prepareMailHtml(content, {
     contentType: message.body?.contentType,
     dark,
     keepColors: showOriginal,
     inlineAttachments,
     inlinePending,
     blockRemote: blockImages,
-  }), [message.id, message.body?.content, dark, showOriginal, inlineAttachments, inlinePending, blockImages]);
+  }), [message.id, content, dark, showOriginal, inlineAttachments, inlinePending, blockImages]);
 
-  // Printing always uses the light version, dark text would vanish on paper
-  const printable = useMemo(() => dark ? prepareMailHtml(message.body?.content || "", {
+  // Printing always uses the whole mail in the light version, dark text would vanish on paper
+  const printable = useMemo(() => dark || trimmed ? prepareMailHtml(message.body?.content || "", {
     contentType: message.body?.contentType,
     inlineAttachments,
     blockRemote: blockImages,
-  }).html : prepared.html, [dark, prepared.html, blockImages]);
+  }).html : prepared.html, [dark, trimmed, prepared.html, blockImages]);
 
   useEffect(() => {
     onHtml?.(printable);
@@ -135,6 +142,19 @@ const MessageBody = ({ message, inlineAttachments, inlinePending, onHtml }: Mess
         referrerPolicy="no-referrer"
         style={{ width: "100%", height, border: "none", display: "block", colorScheme: dark && !showOriginal ? "dark" : "light", background: "transparent" }}
       />
+      {unique !== null && (
+        <Tooltip title={showQuoted ? t("Hide quoted text") : t("Show quoted text")}>
+          <IconButton
+            size="small"
+            onClick={() => setQuotedFor(showQuoted ? undefined : message.id!)}
+            aria-label={showQuoted ? t("Hide quoted text") : t("Show quoted text")}
+            aria-expanded={showQuoted}
+            sx={{ mt: 0.5, py: 0, borderRadius: 1, bgcolor: "action.hover" }}
+          >
+            <MoreHoriz fontSize="small" />
+          </IconButton>
+        </Tooltip>
+      )}
     </Box>
   );
 };

@@ -14,7 +14,7 @@ import { useTypeDispatch, useTypeSelector } from "../../../store";
 import { loadMessageDetails } from "../mailSlice";
 import { getAttachment, getAttachments } from "../../../api/messages";
 import { attachmentCacheKey, cacheAttachments, cachedAttachments, getAttachmentRaw } from "../attachments";
-import { formatFullDate, formatRecipient, inlineCandidates, hasMeetingDetails, recipientName, senderAddress, senderName, flagDueDate } from "../utils";
+import { formatFullDate, formatRecipient, inlineCandidates, hasMeetingDetails, listedAttachments, recipientName, senderAddress, senderName, flagDueDate } from "../utils";
 import { categoryColor } from "../categories";
 import CategoryDot from "./CategoryDot";
 
@@ -128,7 +128,7 @@ export const MessageHeader = ({ message, onReply, onReplyAll, onForward, onMore,
 
 const NO_ATTACHMENTS: Attachment[] = [];
 
-export const MessageContent = ({ message, onBodyHtml }: { message: Message; onBodyHtml?: (html: string) => void }) => {
+export const MessageContent = ({ message, onBodyHtml, trimQuoted }: { message: Message; onBodyHtml?: (html: string) => void; trimQuoted?: boolean }) => {
   const { t } = useTranslation();
   const dispatch = useTypeDispatch();
   const loaded = useTypeSelector(state => state.mail.loadedDetails[message.id!]);
@@ -138,7 +138,8 @@ export const MessageContent = ({ message, onBodyHtml }: { message: Message; onBo
   const [fetched, setFetched] = useState<{ key: string; list: Attachment[]; complete: boolean }>();
   const [attachmentsFailed, setAttachmentsFailed] = useState(false);
   const [attachmentsTry, setAttachmentsTry] = useState(0);
-  const needsInline = /cid:/i.test(message.body?.content || "");
+  const body = message.body?.content || "";
+  const needsInline = /cid:/i.test(body);
   const current = fetched?.key === cacheKey ? fetched : undefined;
   const cached = cachedAttachments(cacheKey);
   const attachments = cached || current?.list || NO_ATTACHMENTS;
@@ -148,11 +149,11 @@ export const MessageContent = ({ message, onBodyHtml }: { message: Message; onBo
     if (!loaded && !error) dispatch(loadMessageDetails(message.id!));
   }, [message.id, loaded]);
 
-  // Metadata first, content only for inline cid: attachments
+  // Metadata first, content only for inline cid: attachments. hasAttachments does not count
+  // files sent with an inline disposition, so every message is asked.
   useEffect(() => {
     let cancelled = false;
     setAttachmentsFailed(false);
-    if (!message.hasAttachments && !needsInline) return;
     if (!loaded || cachedAttachments(cacheKey)) return;
     (async () => {
       let list = await getAttachments(message.id!);
@@ -167,11 +168,13 @@ export const MessageContent = ({ message, onBodyHtml }: { message: Message; onBo
       }
       cacheAttachments(cacheKey, list);
       setFetched({ key: cacheKey, list, complete: true });
-    })().catch(() => { if (!cancelled) setAttachmentsFailed(true); });
+    })().catch(() => { if (!cancelled && (message.hasAttachments || needsInline)) setAttachmentsFailed(true); });
     return () => { cancelled = true; };
   }, [cacheKey, loaded, attachmentsTry]);
 
   const inlineAttachments = useMemo(() => attachments.filter(a => a.isInline || (a as FileAttachment).contentId), [attachments]);
+  const contentLoaded = Boolean(cached || current?.complete || attachmentsFailed);
+  const listed = useMemo(() => listedAttachments(attachments, body, contentLoaded), [attachments, body, contentLoaded]);
 
   const fetchContent = async (attachment: Attachment) => {
     const file = attachment as FileAttachment;
@@ -188,7 +191,7 @@ export const MessageContent = ({ message, onBodyHtml }: { message: Message; onBo
         {t("The attachments could not be loaded.")}
       </Alert>
     )}
-    {attachments.length > 0 && <Box sx={{ mb: 2 }}><AttachmentList attachments={attachments} fetchContent={fetchContent} fetchRaw={fetchRaw} /></Box>}
+    {listed.length > 0 && <Box sx={{ mb: 2 }}><AttachmentList attachments={listed} fetchContent={fetchContent} fetchRaw={fetchRaw} /></Box>}
     {!loaded && loading ? (
       <Box sx={{ display: "flex", justifyContent: "center", py: 6 }}><CircularProgress size={28} /></Box>
     ) : !loaded && error ? (
@@ -196,7 +199,7 @@ export const MessageContent = ({ message, onBodyHtml }: { message: Message; onBo
         {t("The message could not be loaded.")} {error}
       </Alert>
     ) : (
-      <MessageBody message={message} inlineAttachments={inlineAttachments} inlinePending={inlinePending} onHtml={onBodyHtml} />
+      <MessageBody message={message} inlineAttachments={inlineAttachments} inlinePending={inlinePending} onHtml={onBodyHtml} trimQuoted={trimQuoted} />
     )}
   </>;
 };

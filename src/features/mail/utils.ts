@@ -248,10 +248,29 @@ const CSS_REMOTE_URL = /url\(\s*(['"]?)\s*(https?:)?\/\/[^)]*\)/gi;
 const CSS_REMOTE_STRING = /(['"])\s*(https?:)?\/\/[^'"]*\1/gi;
 const CSS_IMPORT = /@import[^;]*(;|$)/gi;
 const REMOTE_ATTRS = ["src", "href", "xlink:href", "poster", "data"];
-const REMOTE_SELECTOR = "img, image, use, video, audio, source, track, input, embed, object, iframe, frame";
+const REMOTE_SELECTOR = "img, image, use, feImage, video, audio, source, track, input, embed, object, iframe, frame";
+
+// \68ttps:// is a valid url() token too
+const CSS_ESCAPE = /\\([0-9a-f]{1,6})[ \t\n\f\r]?|\\([^\n\r\f0-9a-f])/gi;
+function cssUnescape(css: string): string {
+  if (!css.includes("\\")) return css;
+  return css.replace(CSS_ESCAPE, (_m, hex: string | undefined, char: string | undefined) => {
+    if (char !== undefined) return char;
+    const code = parseInt(hex!, 16);
+    return code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : "\ufffd";
+  });
+}
+
+const hasRemoteCss = (css: string) => /url\(\s*['"]?\s*(https?:)?\/\//i.test(css) || /(['"])\s*(https?:)?\/\/[^'"]*\1/i.test(css);
+
+// The frame's own policy: whatever the DOM pass misses still cannot load
+const CSP_BLOCKED = "default-src 'none'; style-src 'unsafe-inline'; img-src data: blob:; media-src data:; font-src data:";
+const CSP_IMAGES = "default-src 'none'; style-src 'unsafe-inline'; img-src data: blob: http: https:; media-src data: http: https:; font-src data:";
 
 // null when nothing was remote
-function blockRemoteCss(css: string, isStylesheet: boolean): string | null {
+function blockRemoteCss(source: string, isStylesheet: boolean): string | null {
+  // Escaped schemes only show after decoding
+  const css = hasRemoteCss(source) ? source : cssUnescape(source);
   const hasImport = isStylesheet && /@import/i.test(css);
   const hasUrl = CSS_REMOTE_URL.test(css);
   CSS_REMOTE_URL.lastIndex = 0;
@@ -310,6 +329,43 @@ export function inlineCandidates(list: Attachment[]): Attachment[] {
   return inline.length ? inline : list.filter(a => (a.contentType || "").toLowerCase().startsWith("image/"));
 }
 
+// Content-IDs the body shows as images
+export function referencedCids(html: string): Set<string> {
+  const ids = new Set<string>();
+  for (const match of html.matchAll(/cid:([^"'\s)>]+)/gi)) ids.add(normalizeCid(match[1]));
+  return ids;
+}
+
+// The attachment well: everything the body does not already show. Senders mark plain files
+// as inline too, so isInline alone says nothing. contentLoaded: the inline candidates were fetched.
+export function listedAttachments(list: Attachment[], body: string, contentLoaded: boolean): Attachment[] {
+  const referenced = referencedCids(body);
+  if (referenced.size === 0) return list;
+  return list.filter(a => {
+    const contentId = (a as FileAttachment).contentId;
+    if (contentId) return !referenced.has(normalizeCid(contentId));
+    return !a.isInline || contentLoaded;
+  });
+}
+
+const htmlText = (html: string) => html
+  .replace(/<(style|script|head)\b[\s\S]*?<\/\1>/gi, " ")
+  .replace(/<[^>]+>/g, " ")
+  .replace(/&nbsp;|&#160;/gi, " ")
+  .replace(/\s+/g, " ")
+  .trim();
+
+// The part of a reply that is new, or null when Graph has nothing shorter than the whole body
+export function uniqueBodyContent(message: Message): string | null {
+  const unique = message.uniqueBody?.content;
+  const body = message.body?.content;
+  if (!unique || !body || (message.uniqueBody?.contentType || "html").toLowerCase() !== "html") return null;
+  const uniqueLength = htmlText(unique).length;
+  const bodyLength = htmlText(body).length;
+  if (uniqueLength === 0 || bodyLength - uniqueLength < 40 || uniqueLength > bodyLength * 0.9) return null;
+  return unique;
+}
+
 export function normalizeCid(cid: string): string {
   let key = cid;
   try {
@@ -364,6 +420,11 @@ export function prepareMailHtml(content: string, options: {
   const style = doc.createElement("style");
   style.textContent = BASE_STYLE + (converted ? DARK_STYLE : options.dark ? ORIGINAL_STYLE : LIGHT_STYLE);
   doc.head.appendChild(style);
+  // Mails cannot bring a policy of their own, meta is removed above
+  const policy = doc.createElement("meta");
+  policy.setAttribute("http-equiv", "Content-Security-Policy");
+  policy.setAttribute("content", options.blockRemote ? CSP_BLOCKED : CSP_IMAGES);
+  doc.head.insertBefore(policy, doc.head.firstChild);
   return { html: "<!DOCTYPE html>" + doc.documentElement.outerHTML, missingInline, blockedRemote };
 }
 

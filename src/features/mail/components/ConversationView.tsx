@@ -186,7 +186,7 @@ const ConversationView = ({ message, currentFolderId, onBack, onMore, onBodyHtml
                   {folder && <Typography variant="caption" color="text.secondary" sx={{ display: "block", mt: 0.5, ml: 6.5 }}>{t("In {{folder}}", { folder })}</Typography>}
                 </Box>
                 <Box sx={{ px: 2, pb: 2 }}>
-                  <MessageContent message={m} onBodyHtml={handleBody(id)} />
+                  <MessageContent message={m} onBodyHtml={handleBody(id)} trimQuoted={messages.length > 1} />
                 </Box>
               </> : (
                 <Box
