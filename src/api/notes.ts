@@ -80,6 +80,11 @@ export async function patchNoteColor(noteId: string, color: number): Promise<voi
   await patch(`${await notesPath()}/${noteId}`, { singleValueExtendedProperties: [{ id: NOTE_COLOR, value: String(color) }] });
 }
 
+// Unlike subject and body, categories can be changed on notes that are no drafts
+export async function patchNoteCategories(noteId: string, categories: string[]): Promise<void> {
+  await patch(`${await notesPath()}/${noteId}`, { categories });
+}
+
 // PidTagMessageClass. Outlook only treats IPM.StickyNote items as notes,
 // a plain message in the Notes folder shows up there as a draft mail.
 const MESSAGE_CLASS = "String 0x001A";

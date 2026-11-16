@@ -1,11 +1,11 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import reducer, { createNote, deleteNote, isEmptyNote, loadNotes, noteColor, notePreview, noteSubject, setNoteColor, updateNote } from "../notesSlice";
+import reducer, { createNote, deleteNote, isEmptyNote, loadNotes, noteColor, notePreview, noteSubject, noteText, setNoteCategories, setNoteColor, setNoteSort, sortNotes, updateNote } from "../notesSlice";
 import * as api from "../../../api/notes";
 import { ApiError } from "../../../api/graph";
 
 vi.mock("../../../api/notes", async () => {
   const actual = await vi.importActual<typeof import("../../../api/notes")>("../../../api/notes");
-  return { isNonDraftUpdateError: actual.isNonDraftUpdateError, noteColorValue: actual.noteColorValue, NOTE_COLOR: actual.NOTE_COLOR, patchNote: vi.fn(), patchNoteColor: vi.fn(), postNote: vi.fn(), deleteNote: vi.fn(), getNotes: vi.fn() };
+  return { isNonDraftUpdateError: actual.isNonDraftUpdateError, noteColorValue: actual.noteColorValue, NOTE_COLOR: actual.NOTE_COLOR, patchNote: vi.fn(), patchNoteColor: vi.fn(), patchNoteCategories: vi.fn(), postNote: vi.fn(), deleteNote: vi.fn(), getNotes: vi.fn() };
 });
 const mocked = vi.mocked(api);
 
@@ -88,6 +88,60 @@ describe("setNoteColor", () => {
     const state = await run("purple");
     expect(state.colors.a).toBe("purple");
     expect(noteColor(state.notes[0], state.colors)).toBe("purple");
+  });
+});
+
+describe("noteText", () => {
+  it("returns the text of the whole note, far beyond the preview", () => {
+    const html = "<p>Title</p><ul><li>one</li><li>two</li></ul><p>" + "x ".repeat(300) + "<b>needle</b></p>";
+    const text = noteText(html);
+    expect(text.startsWith("Title one two x x")).toBe(true);
+    expect(text.endsWith("needle")).toBe(true);
+    expect(noteText("")).toBe("");
+  });
+});
+
+describe("sortNotes", () => {
+  const notes = [
+    { id: "a", subject: "beta", createdDateTime: "2026-01-01T00:00:00Z", lastModifiedDateTime: "2026-03-01T00:00:00Z" },
+    { id: "b", subject: "Alpha", createdDateTime: "2026-02-01T00:00:00Z", lastModifiedDateTime: "2026-02-01T00:00:00Z" },
+    { id: "c", subject: "gamma", createdDateTime: "2026-03-01T00:00:00Z", lastModifiedDateTime: "2026-01-01T00:00:00Z" },
+  ];
+
+  it("sorts by change, creation or title", () => {
+    expect(sortNotes(notes, "modified").map(n => n.id)).toEqual(["a", "b", "c"]);
+    expect(sortNotes(notes, "created").map(n => n.id)).toEqual(["c", "b", "a"]);
+    expect(sortNotes(notes, "title").map(n => n.id)).toEqual(["b", "a", "c"]);
+  });
+
+  it("remembers the chosen order", () => {
+    const state = reducer(undefined, setNoteSort("title"));
+    expect(state.sort).toBe("title");
+    expect(window.localStorage.getItem("notes.sort")).toBe("title");
+  });
+});
+
+describe("setNoteCategories", () => {
+  beforeEach(() => vi.clearAllMocks());
+
+  const run = async (categories: string[]) => {
+    let state = { notes: reducer(reducer(undefined, { type: "init" }), loadNotes.fulfilled([{ id: "a", categories: ["Old"] }], "r")) } as any;
+    const dispatch = vi.fn((action: any) => { if (action?.type) state = { notes: reducer(state.notes, action) }; return action; });
+    await setNoteCategories({ id: "a", categories })(dispatch as any, () => state, undefined);
+    return state.notes;
+  };
+
+  it("saves the categories with the note", async () => {
+    mocked.patchNoteCategories.mockResolvedValue();
+    const state = await run(["Old", "Work"]);
+    expect(mocked.patchNoteCategories).toHaveBeenCalledWith("a", ["Old", "Work"]);
+    expect(state.notes[0].categories).toEqual(["Old", "Work"]);
+  });
+
+  it("puts them back when saving fails", async () => {
+    mocked.patchNoteCategories.mockRejectedValue(new ApiError("Busy", 503, "ServiceUnavailable"));
+    const state = await run([]);
+    expect(state.notes[0].categories).toEqual(["Old"]);
   });
 });
 

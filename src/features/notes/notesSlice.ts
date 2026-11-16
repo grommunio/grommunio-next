@@ -40,6 +40,25 @@ export function noteColor(note: Message, cache: Record<string, NoteColor>): Note
   return local && MAPI_COLORS[local] === stored ? local : FROM_MAPI[stored];
 }
 
+export type NoteSort = "modified" | "created" | "title";
+// t("Last modified")
+// t("Creation date")
+// t("Title")
+export const NOTE_SORTS: Array<{ value: NoteSort; label: string }> = [
+  { value: "modified", label: "Last modified" },
+  { value: "created", label: "Creation date" },
+  { value: "title", label: "Title" },
+];
+
+export function sortNotes(notes: Message[], sort: NoteSort): Message[] {
+  const copy = [...notes];
+  switch (sort) {
+  case "created": return copy.sort((a, b) => (b.createdDateTime || "").localeCompare(a.createdDateTime || ""));
+  case "title": return copy.sort((a, b) => (a.subject || "").localeCompare(b.subject || "", undefined, { sensitivity: "base" }));
+  default: return copy.sort((a, b) => (b.lastModifiedDateTime || "").localeCompare(a.lastModifiedDateTime || ""));
+  }
+}
+
 export type NotesState = {
   notes: Message[];
   loaded: boolean;
@@ -48,23 +67,35 @@ export type NotesState = {
   colors: Record<string, NoteColor>;
   // Non-drafts get saved as new notes: old id -> new id
   replaced: Record<string, string>;
+  sort: NoteSort;
   error?: string;
 };
 
 const COLORS_KEY = "notes.colors";
-const loadColors = (): Record<string, NoteColor> => { try { return JSON.parse(window.localStorage.getItem(COLORS_KEY) || "{}"); } catch { return {}; } };
+const SORT_KEY = "notes.sort";
+// Storage can be blocked or full, the app then runs without remembering
+const readItem = (key: string): string | null => { try { return window.localStorage.getItem(key); } catch { return null; } };
+const writeItem = (key: string, value: string) => { try { window.localStorage.setItem(key, value); } catch { /* not kept */ } };
+const loadColors = (): Record<string, NoteColor> => { try { return JSON.parse(readItem(COLORS_KEY) || "{}") || {}; } catch { return {}; } };
+const loadSort = (): NoteSort => NOTE_SORTS.find(s => s.value === readItem(SORT_KEY))?.value || "modified";
 
 export const loadNotes = createAsyncThunk<Message[], void, ThunkApi>("notes/load", async (_a, { rejectWithValue }) => {
   try { return await api.getNotes(); } catch (err) { return rejectWithValue(errorMessage(err)); }
 });
 
+// Block ends become line breaks, so every paragraph is a line of its own
+function noteLines(html: string): string[] {
+  const doc = document.implementation.createHTMLDocument("");
+  doc.body.innerHTML = html.replace(/<br\s*\/?>|<\/(p|div|li|h[1-6]|tr)>/gi, "\n");
+  return (doc.body.textContent || "").split("\n").map(l => l.replace(/\s+/g, " ").trim()).filter(Boolean);
+}
+
+// The whole note as text; bodyPreview ends after 255 characters
+export const noteText = (html: string): string => noteLines(html).join(" ");
+
 // First line goes into the subject so other clients show a title
 export function noteSubject(html: string): string {
-  const doc = document.implementation.createHTMLDocument("");
-  // Block ends become line breaks so the first paragraph is the title
-  doc.body.innerHTML = html.replace(/<br\s*\/?>|<\/(p|div|li|h[1-6]|tr)>/gi, "\n");
-  const text = (doc.body.textContent || "").trim();
-  const first = text.split("\n").map(l => l.trim()).find(Boolean) || "";
+  const first = noteLines(html)[0] || "";
   return first.length > 80 ? first.slice(0, 79) + "…" : first;
 }
 
@@ -131,7 +162,19 @@ export const setNoteColor = createAsyncThunk<void, { id: string; color: NoteColo
   }
 });
 
-const initialState: NotesState = { notes: [], loaded: false, loading: false, colors: loadColors(), replaced: {} };
+export const setNoteCategories = createAsyncThunk<void, { id: string; categories: string[] }, ThunkApi>("notes/setCategories", async ({ id, categories }, { dispatch, getState, rejectWithValue }) => {
+  const previous = getState().notes.notes.find(n => n.id === id)?.categories || [];
+  dispatch(notesSlice.actions.categoriesSet({ id, categories }));
+  try {
+    await api.patchNoteCategories(id, categories);
+  } catch (err) {
+    dispatch(notesSlice.actions.categoriesSet({ id, categories: previous }));
+    dispatch(pushAlertStack({ message: errorMessage(err), severity: "error" }));
+    return rejectWithValue(errorMessage(err));
+  }
+});
+
+const initialState: NotesState = { notes: [], loaded: false, loading: false, colors: loadColors(), replaced: {}, sort: loadSort() };
 
 const notesSlice = createSlice({
   name: "notes",
@@ -140,10 +183,17 @@ const notesSlice = createSlice({
     colorSet(state, action: PayloadAction<{ id: string; color: NoteColor }>) {
       const { id, color } = action.payload;
       state.colors[id] = color;
-      window.localStorage.setItem(COLORS_KEY, JSON.stringify(state.colors));
+      writeItem(COLORS_KEY, JSON.stringify(state.colors));
       const note = state.notes.find(n => n.id === id);
       if (note) note.singleValueExtendedProperties = [{ id: api.NOTE_COLOR, value: String(MAPI_COLORS[color]) }];
     },
+    categoriesSet(state, action: PayloadAction<{ id: string; categories: string[] }>) {
+      // The note may have been saved under a new id meanwhile
+      const id = state.replaced[action.payload.id] || action.payload.id;
+      const note = state.notes.find(n => n.id === id);
+      if (note) note.categories = action.payload.categories;
+    },
+    setNoteSort(state, action: PayloadAction<NoteSort>) { state.sort = action.payload; writeItem(SORT_KEY, action.payload); },
   },
   extraReducers: builder => {
     builder
@@ -159,7 +209,7 @@ const notesSlice = createSlice({
           if (state.colors[replacedId]) {
             state.colors[note.id] = state.colors[replacedId];
             delete state.colors[replacedId];
-            window.localStorage.setItem(COLORS_KEY, JSON.stringify(state.colors));
+            writeItem(COLORS_KEY, JSON.stringify(state.colors));
           }
         } else {
           // The answer comes without the extended properties
@@ -170,9 +220,10 @@ const notesSlice = createSlice({
       .addCase(deleteNote.fulfilled, (state, action) => {
         state.notes = state.notes.filter(n => n.id !== action.payload);
         delete state.colors[action.payload];
-        window.localStorage.setItem(COLORS_KEY, JSON.stringify(state.colors));
+        writeItem(COLORS_KEY, JSON.stringify(state.colors));
       });
   },
 });
 
+export const { setNoteSort } = notesSlice.actions;
 export default notesSlice.reducer;

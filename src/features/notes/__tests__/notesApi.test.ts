@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { getNotes, NOTE_CLASS, NOTE_COLOR, noteColorValue, patchNoteColor, postNote, resetNoteClassSupport, resetNoteColorSupport, resetNotesFolderCache } from "../../../api/notes";
+import { getNotes, NOTE_CLASS, NOTE_COLOR, noteColorValue, patchNoteCategories, patchNoteColor, postNote, resetNoteClassSupport, resetNoteColorSupport, resetNotesFolderCache } from "../../../api/notes";
 import * as graph from "../../../api/graph";
 
 vi.mock("../../../api/graph", async () => {
@@ -80,5 +80,18 @@ describe("note colors", () => {
     mocked.patch.mockResolvedValue({});
     await patchNoteColor("n", 3);
     expect(mocked.patch).toHaveBeenCalledWith("/me/mailFolders/folder/messages/n", { singleValueExtendedProperties: [{ id: NOTE_COLOR, value: "3" }] });
+  });
+});
+
+describe("note categories", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    resetNotesFolderCache();
+  });
+
+  it("patches only the categories", async () => {
+    mocked.patch.mockResolvedValue({});
+    await patchNoteCategories("n1", ["Work"]);
+    expect(mocked.patch).toHaveBeenCalledWith("/me/mailFolders/folder/messages/n1", { categories: ["Work"] });
   });
 });

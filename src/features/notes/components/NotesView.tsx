@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // SPDX-FileCopyrightText: 2024 grommunio GmbH
 
-import { Box, Button, CircularProgress, IconButton, Menu, Skeleton, Tooltip, Typography, useMediaQuery } from "@mui/material";
-import { Add, ArrowBack, DeleteOutline, ErrorOutline, Palette, StickyNote2Outlined } from "@mui/icons-material";
+import { Box, Button, Chip, CircularProgress, IconButton, ListItemIcon, ListItemText, Menu, MenuItem, Skeleton, Tooltip, Typography, useMediaQuery } from "@mui/material";
+import { Add, ArrowBack, Check, DeleteOutline, ErrorOutline, LabelOutlined, Palette, StickyNote2Outlined, SwapVert } from "@mui/icons-material";
 import { useTheme } from "@mui/material/styles";
 import { Editor } from "@tinymce/tinymce-react";
 import { KeyboardEvent, useEffect, useMemo, useRef, useState } from "react";
@@ -14,12 +14,25 @@ import { useGlobalSearch } from "../../../components/layout/SearchContext";
 import useKeyboardShortcuts from "../../../hooks/useKeyboardShortcuts";
 import EmptyState from "../../../components/common/EmptyState";
 import ConfirmDialog from "../../../components/common/ConfirmDialog";
-import { createNote, deleteNote, isEmptyNote, loadNotes, NOTE_COLORS, NoteColor, noteColor, notePreview, setNoteColor, updateNote } from "../notesSlice";
+import { createNote, deleteNote, isEmptyNote, loadNotes, NOTE_COLORS, NOTE_SORTS, NoteColor, noteColor, notePreview, noteText, setNoteCategories, setNoteColor, setNoteSort, sortNotes, updateNote } from "../notesSlice";
 import { TINYMCE_SCRIPT_SRC } from "../../../constants";
 import { purify, tinymceLanguage } from "../../mail/utils-compose";
 import { formatListDate } from "../../mail/utils";
+import { loadCategories } from "../../mail/mailSlice";
+import { presetColor } from "../../mail/categories";
 
 const AUTOSAVE_DELAY = 1500;
+
+// Plain text per note for the search, parsed once per saved version
+const textCache = new WeakMap<Message, string>();
+function searchText(note: Message): string {
+  let text = textCache.get(note);
+  if (text === undefined) {
+    text = noteText(note.body?.content || "").toLowerCase();
+    textCache.set(note, text);
+  }
+  return text;
+}
 
 function moveOptionFocus(e: KeyboardEvent<HTMLElement>) {
   if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(e.key)) return;
@@ -39,9 +52,12 @@ const NotesView = () => {
   const navigate = useNavigate();
   const { noteId } = useParams<{ noteId?: string }>();
   const isMobile = useMediaQuery(theme.breakpoints.down("md"));
-  const { notes, loaded, loading, colors, replaced, error } = useTypeSelector(state => state.notes);
+  const { notes, loaded, loading, colors, replaced, sort, error } = useTypeSelector(state => state.notes);
+  const categories = useTypeSelector(state => state.mail.categories);
   const [search, setSearch] = useState("");
   const [colorAnchor, setColorAnchor] = useState<HTMLElement | null>(null);
+  const [catAnchor, setCatAnchor] = useState<HTMLElement | null>(null);
+  const [sortAnchor, setSortAnchor] = useState<HTMLElement | null>(null);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [saving, setSaving] = useState(false);
   const [dirty, setDirty] = useState(false);
@@ -64,6 +80,7 @@ const NotesView = () => {
   const mounted = useRef(true);
   useEffect(() => {
     mounted.current = true;
+    dispatch(loadCategories());
     dispatch(loadNotes()).then(result => { if (mounted.current && loadNotes.fulfilled.match(result)) setFresh(true); });
     return () => { mounted.current = false; };
   }, []);
@@ -75,7 +92,12 @@ const NotesView = () => {
 
   useGlobalSearch(t("Search notes"), q => setSearch(q.toLowerCase()), () => setSearch(""));
 
-  const shown = useMemo(() => search ? notes.filter(n => (n.bodyPreview || "").toLowerCase().includes(search) || (n.subject || "").toLowerCase().includes(search)) : notes, [notes, search]);
+  const shown = useMemo(() => {
+    const matches = (n: Message) => (n.subject || "").toLowerCase().includes(search)
+      || searchText(n).includes(search)
+      || Boolean(n.categories?.some(c => c.toLowerCase().includes(search)));
+    return sortNotes(search ? notes.filter(matches) : notes, sort);
+  }, [notes, search, sort]);
 
   // Read once per note, or a save response would reset what's being typed
   const editorSession = useRef<{ id: string; key: string; initial: string } | null>(null);
@@ -205,6 +227,12 @@ const NotesView = () => {
     { key: "Delete", handler: () => selected && setConfirmDelete(true) },
   ]);
 
+  const toggleCategory = (note: Message, name: string) => dispatch(setNoteCategories({
+    id: note.id!,
+    categories: note.categories?.includes(name) ? note.categories.filter(c => c !== name) : [...(note.categories || []), name],
+  }));
+  const categoryDot = (name: string, size: number) => <Box sx={{ width: size, height: size, borderRadius: "50%", flexShrink: 0, bgcolor: presetColor(categories.find(c => c.displayName === name)?.color) }} />;
+
   const colorOf = (note: Message): NoteColor => noteColor(note, colors);
   const bg = (color: NoteColor) => dark ? NOTE_COLORS[color].dark : NOTE_COLORS[color].light;
 
@@ -216,9 +244,24 @@ const NotesView = () => {
       <Box role="toolbar" aria-label={t("Note actions")} sx={{ display: "flex", alignItems: "center", gap: 0.5, px: 1, minHeight: 48, borderBottom: 1, borderColor: "divider", bgcolor: "background.paper" }}>
         <Button variant="contained" startIcon={<Add />} onClick={() => handleNew()} sx={{ mx: 1 }}>{t("New note")}</Button>
         <Tooltip title={t("Color")}><span><IconButton size="small" disabled={!selected} onClick={e => setColorAnchor(e.currentTarget)} aria-label={t("Color")}><Palette /></IconButton></span></Tooltip>
+        <Tooltip title={t("Categorize")}><span><IconButton size="small" disabled={!selected} onClick={e => setCatAnchor(e.currentTarget)} aria-label={t("Categorize")} aria-haspopup="menu"><LabelOutlined /></IconButton></span></Tooltip>
         <Tooltip title={t("Delete")}><span><IconButton size="small" disabled={!selected} onClick={() => setConfirmDelete(true)} aria-label={t("Delete")}><DeleteOutline /></IconButton></span></Tooltip>
         <Box sx={{ flex: 1 }} />
         <Typography variant="caption" color="text.secondary" sx={{ mr: 1 }}>{saving ? t("Saving…") : dirty ? t("Unsaved changes") : selected ? t("Saved") : ""}</Typography>
+        <Tooltip title={t("Sort")}><IconButton size="small" onClick={e => setSortAnchor(e.currentTarget)} aria-label={t("Sort")} aria-haspopup="menu"><SwapVert /></IconButton></Tooltip>
+        <Menu anchorEl={sortAnchor} open={Boolean(sortAnchor)} onClose={() => setSortAnchor(null)}>
+          {NOTE_SORTS.map(s => <MenuItem key={s.value} selected={s.value === sort} onClick={() => { dispatch(setNoteSort(s.value)); setSortAnchor(null); }}><ListItemIcon>{s.value === sort && <Check fontSize="small" />}</ListItemIcon><ListItemText>{t(s.label)}</ListItemText></MenuItem>)}
+        </Menu>
+        <Menu anchorEl={catAnchor} open={Boolean(catAnchor) && Boolean(selected)} onClose={() => setCatAnchor(null)}>
+          {categories.length === 0 && <MenuItem disabled>{t("No categories yet")}</MenuItem>}
+          {selected && categories.map(c => (
+            <MenuItem key={c.id} onClick={() => toggleCategory(selected, c.displayName!)}>
+              <ListItemIcon>{categoryDot(c.displayName!, 12)}</ListItemIcon>
+              <ListItemText>{c.displayName}</ListItemText>
+              {selected.categories?.includes(c.displayName!) && <Check fontSize="small" />}
+            </MenuItem>
+          ))}
+        </Menu>
         <Menu anchorEl={colorAnchor} open={Boolean(colorAnchor)} onClose={() => setColorAnchor(null)}>
           <Box sx={{ display: "flex", gap: 1, p: 1.5 }}>
             {(Object.keys(NOTE_COLORS) as NoteColor[]).map(c => (
@@ -255,7 +298,12 @@ const NotesView = () => {
                   <Typography variant="body2" sx={{ color: dark ? "rgba(255,255,255,0.75)" : "rgba(0,0,0,0.65)", display: "-webkit-box", WebkitLineClamp: 3, WebkitBoxOrient: "vertical", overflow: "hidden", minHeight: 20 }}>
                     {preview}
                   </Typography>
-                  <Typography variant="caption" sx={{ display: "block", mt: 0.5, color: dark ? "rgba(255,255,255,0.6)" : "rgba(0,0,0,0.5)" }}>{formatListDate(note.lastModifiedDateTime)}</Typography>
+                  {Boolean(note.categories?.length) && (
+                    <Box sx={{ display: "flex", flexWrap: "wrap", gap: 0.5, mt: 0.5 }}>
+                      {note.categories!.map(c => <Chip key={c} size="small" label={c} icon={<Box sx={{ display: "flex", ml: 0.75 }}>{categoryDot(c, 8)}</Box>} sx={{ height: 18, fontSize: 11 }} />)}
+                    </Box>
+                  )}
+                  <Typography variant="caption" sx={{ display: "block", mt: 0.5, color: dark ? "rgba(255,255,255,0.6)" : "rgba(0,0,0,0.5)" }}>{formatListDate(sort === "created" ? note.createdDateTime : note.lastModifiedDateTime)}</Typography>
                 </Box>
               );
             })}
@@ -266,7 +314,7 @@ const NotesView = () => {
             {selected ? (
               <>
                 {isMobile && <Box sx={{ p: 1 }}><IconButton onClick={() => navigate("/notes")} aria-label={t("Back")}><ArrowBack /></IconButton></Box>}
-                <Box sx={{ flex: 1, minHeight: 0, display: "flex", flexDirection: "column", p: 2, "& .tox-tinymce": { border: "none !important", background: "transparent", flex: 1 }, "& .tox .tox-edit-area__iframe": { background: "transparent !important" }, "& .tox:not(.tox-tinymce-inline) .tox-editor-header": { background: "transparent", boxShadow: "none", borderBottom: "1px solid rgba(0,0,0,0.08)" }, "& .tox .tox-toolbar__primary": { background: "transparent" } }}>
+                <Box sx={{ flex: 1, minHeight: 0, display: "flex", flexDirection: "column", p: 2, "& .tox-tinymce": { border: "none !important", background: "transparent", flex: 1 }, "& .tox .tox-edit-area__iframe": { background: "transparent !important" }, "& .tox:not(.tox-tinymce-inline) .tox-editor-header": { background: "transparent", boxShadow: "none", borderBottom: `1px solid ${theme.palette.divider}` }, "& .tox .tox-toolbar__primary": { background: "transparent" } }}>
                   <Editor
                     key={editorSession.current?.key}
                     tinymceScriptSrc={TINYMCE_SCRIPT_SRC}
@@ -290,6 +338,11 @@ const NotesView = () => {
                     }}
                   />
                 </Box>
+                {Boolean(selected.categories?.length) && (
+                  <Box sx={{ display: "flex", flexWrap: "wrap", gap: 0.5, px: 2, pb: 0.5 }}>
+                    {selected.categories!.map(c => <Chip key={c} size="small" label={c} onDelete={() => toggleCategory(selected, c)} icon={<Box sx={{ display: "flex", ml: 1 }}>{categoryDot(c, 10)}</Box>} />)}
+                  </Box>
+                )}
                 <Typography variant="caption" sx={{ px: 2, pb: 1, color: dark ? "rgba(255,255,255,0.6)" : "rgba(0,0,0,0.5)" }}>
                   {t("Last modified")}: {selected.lastModifiedDateTime ? new Intl.DateTimeFormat(i18n.language, { dateStyle: "medium", timeStyle: "short" }).format(new Date(selected.lastModifiedDateTime)) : ""}
                 </Typography>
