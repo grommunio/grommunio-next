@@ -10,6 +10,7 @@ import { useTypeDispatch, useTypeSelector } from "../../../store";
 import { loadAllContacts, selectAllContacts } from "../../contacts/contactsSlice";
 import { searchPeople } from "../../../api/contacts";
 import { formatRecipient, isValidEmail, splitAddresses, toRecipient } from "../utils";
+import { matchRank } from "../utils-compose";
 import PersonAvatar from "../../../components/common/PersonAvatar";
 
 type RecipientFieldProps = {
@@ -85,8 +86,8 @@ const RecipientField = ({ label, value, onChange, autoFocus, endAdornment, onBlu
     return () => clearTimeout(timer.current);
   }, [input]);
 
+  const term = input.trim().toLowerCase();
   const options = useMemo(() => {
-    const term = input.trim().toLowerCase();
     const seen = new Set(value.map(v => (v.emailAddress?.address || "").toLowerCase()));
     const result: Option[] = [];
     const add = (o: Option) => {
@@ -95,11 +96,16 @@ const RecipientField = ({ label, value, onChange, autoFocus, endAdornment, onBlu
       result.push(o);
     };
     if (term) {
-      local.filter(o => o.key.includes(term) || (o.emailAddress?.name || "").toLowerCase().includes(term)).slice(0, 8).forEach(add);
-      people.forEach(add);
+      const ranked = (list: Option[]) => list.map(option => ({ option, rank: matchRank(option.key, option.emailAddress?.name || "", term) }));
+      const contacts = ranked(local).filter(r => r.rank !== -1).sort((a, b) => a.rank - b.rank).slice(0, 8);
+      // The people search is fuzzy, hits without a literal match go last
+      const found = ranked(people).map(r => r.rank === -1 ? { ...r, rank: 4 } : r);
+      [...contacts, ...found].sort((a, b) => a.rank - b.rank).forEach(r => add(r.option));
     }
     return result;
-  }, [local, people, input, value]);
+  }, [local, people, term, value]);
+  // Enter takes a completely typed address as it is, not a suggestion that merely contains it
+  const typedAddress = isValidEmail(term) && options[0]?.key !== term;
 
   const commitInput = (text: string) => {
     const parts = splitAddresses(text);
@@ -146,7 +152,7 @@ const RecipientField = ({ label, value, onChange, autoFocus, endAdornment, onBlu
       multiple
       freeSolo
       disableClearable
-      autoHighlight
+      autoHighlight={!typedAddress}
       value={value.map(v => toOption(v))}
       inputValue={input}
       options={options}

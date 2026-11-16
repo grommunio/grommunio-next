@@ -170,6 +170,13 @@ export async function sendDraft(id: string): Promise<void> {
   await post(`/me/messages/${id}/send`);
 }
 
+// PidTagDeferredSendTime: the sent message waits in the outbox until then
+const DEFERRED_SEND_TIME = "SystemTime 0x3FEF";
+
+export async function setDeferredSendTime(id: string, sendAt: string): Promise<void> {
+  await patch(`/me/messages/${id}`, { singleValueExtendedProperties: [{ id: DEFERRED_SEND_TIME, value: sendAt }] });
+}
+
 export async function sendMail(message: Message, saveToSentItems = true): Promise<void> {
   await post("/me/sendMail", { message, saveToSentItems });
 }

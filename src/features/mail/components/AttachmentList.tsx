@@ -15,6 +15,7 @@ import { useTypeDispatch } from "../../../store";
 import { pushAlertStack } from "../../alerts/alertsSlice";
 
 type AttachmentListProps = {
+  // Without the images the body shows, see listedAttachments
   attachments: Attachment[];
   fetchContent: (attachment: Attachment) => Promise<FileAttachment>;
   // MIME for attached messages, needed for item attachments
@@ -61,7 +62,7 @@ const AttachmentList = ({ attachments, fetchContent, fetchRaw, onRemove, dense }
   const [busy, setBusy] = useState<string | null>(null);
   const [preview, setPreview] = useState<{ name: string; url: string; type: "image" | "pdf" | "text" } | null>(null);
 
-  const visible = attachments.filter(a => !a.isInline);
+  const visible = attachments;
   if (visible.length === 0) return null;
 
   const load = async (attachment: Attachment): Promise<FileAttachment | null> => {

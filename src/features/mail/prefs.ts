@@ -25,14 +25,22 @@ export const DEFAULT_MAIL_PREFS: MailPrefs = {
   desktopNotifications: false,
   blockRemoteImages: false,
   listWidth: 380,
+  listHeight: 320,
   folderPaneWidth: 248,
   folderPaneVisible: true,
   conversationView: true,
   conversationOrder: "newestFirst",
+  undoSendDelay: 0,
 };
 
 export const FOLDER_PANE_WIDTH = { min: 180, max: 480 };
 export const LIST_WIDTH = { min: 280, max: 900 };
+export const LIST_HEIGHT = { min: 160, max: 900 };
+// What the reading pane keeps next to or below the list
+export const READING_PANE_MIN = { width: 420, height: 200 };
+// Below this window width the folder pane opens as a drawer
+export const FOLDER_PANE_BREAKPOINT = 1100;
+export const UNDO_SEND_DELAYS = [0, 5, 10];
 
 export const clampWidth = (width: number, limits: { min: number; max: number }) =>
   Math.round(Math.min(limits.max, Math.max(limits.min, Number.isFinite(width) ? width : limits.min)));

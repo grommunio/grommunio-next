@@ -992,9 +992,10 @@ const createdDrafts = new Map<number, string>();
 
 export const draftSavesSettled = () => saveQueue.then(() => undefined, () => undefined);
 
-export const saveDraft = createAsyncThunk<{ draftId: string; key: number }, { patch: DraftPatch; silent?: boolean }, ThunkApi>(
+// silent: no success message. quiet: no error message either, for repeated attempts.
+export const saveDraft = createAsyncThunk<{ draftId: string; key: number }, { patch: DraftPatch; silent?: boolean; quiet?: boolean }, ThunkApi>(
   "mail/saveDraft",
-  async ({ patch, silent }, { dispatch, getState, rejectWithValue }) => {
+  async ({ patch, silent, quiet }, { dispatch, getState, rejectWithValue }) => {
     const run = async () => {
       const compose = getState().mail.compose;
       if (!compose) throw new Error("No open draft");
@@ -1016,7 +1017,7 @@ export const saveDraft = createAsyncThunk<{ draftId: string; key: number }, { pa
       if (!silent) dispatch(pushAlertStack({ message: "Draft saved", severity: "success" }));
       return result;
     } catch (err) {
-      dispatch(pushAlertStack({ message: errorMessage(err), severity: "error" }));
+      if (!quiet) dispatch(pushAlertStack({ message: errorMessage(err), severity: "error" }));
       return rejectWithValue(errorMessage(err));
     }
   },
@@ -1132,9 +1133,13 @@ export const removeDraftAttachment = createAsyncThunk<{ key: number; attachmentI
   },
 );
 
-export const sendCompose = createAsyncThunk<number, { patch: DraftPatch }, ThunkApi>(
+// Statuses a mailbox answers with when it does not take the deferred send time
+const SCHEDULE_REJECTED = [400, 403, 404, 405, 501];
+
+// sendAt (UTC, ISO) leaves the message in the outbox until then
+export const sendCompose = createAsyncThunk<number, { patch: DraftPatch; sendAt?: string }, ThunkApi>(
   "mail/sendCompose",
-  async ({ patch }, { dispatch, getState, rejectWithValue }) => {
+  async ({ patch, sendAt }, { dispatch, getState, rejectWithValue }) => {
     const compose = getState().mail.compose;
     if (!compose) return rejectWithValue("No open draft");
     try {
@@ -1147,8 +1152,19 @@ export const sendCompose = createAsyncThunk<number, { patch: DraftPatch }, Thunk
         return rejectWithValue("Attachments not uploaded");
       }
       const draftId = getState().mail.compose?.draftId || createdDrafts.get(compose.key);
-      if (draftId || compose.initial.attachments.length) {
+      if (sendAt || draftId || compose.initial.attachments.length) {
         const saved = await dispatch(saveDraft({ patch, silent: true })).unwrap();
+        if (sendAt) {
+          try {
+            await messagesApi.setDeferredSendTime(saved.draftId, sendAt);
+          } catch (err) {
+            if (!(err instanceof ApiError) || !SCHEDULE_REJECTED.includes(err.status)) throw err;
+            dispatch(mailSlice.actions.scheduleSendRejected());
+            // t("This mailbox cannot send messages later. The message was kept as a draft.")
+            dispatch(pushAlertStack({ message: "This mailbox cannot send messages later. The message was kept as a draft.", severity: "warning" }));
+            return rejectWithValue("Scheduled sending not supported");
+          }
+        }
         await messagesApi.sendDraft(saved.draftId);
         dispatch(mailSlice.actions.messagesRemoved([saved.draftId]));
       } else {
@@ -1156,7 +1172,8 @@ export const sendCompose = createAsyncThunk<number, { patch: DraftPatch }, Thunk
       }
       createdDrafts.delete(compose.key);
       // t("Message sent")
-      dispatch(pushAlertStack({ message: "Message sent", severity: "success" }));
+      // t("Message scheduled")
+      dispatch(pushAlertStack({ message: sendAt ? "Message scheduled" : "Message sent", severity: "success" }));
       dispatch(loadFolders());
       return compose.key;
     } catch (err) {
@@ -1219,6 +1236,7 @@ const initialState: MailState = {
   removedIds: [],
   movedIds: [],
   deleteConfirm: null,
+  scheduleSendUnsupported: false,
 };
 
 function mergeMessages(state: MailState, messages: Message[]) {
@@ -1536,6 +1554,9 @@ const mailSlice = createSlice({
     },
     deleteConfirmClosed(state) {
       state.deleteConfirm = null;
+    },
+    scheduleSendRejected(state) {
+      state.scheduleSendUnsupported = true;
     },
   },
   extraReducers: builder => {

@@ -60,10 +60,14 @@ export type MailPrefs = {
   desktopNotifications: boolean;
   blockRemoteImages: boolean;
   listWidth: number;
+  // Of the list above a reading pane at the bottom
+  listHeight: number;
   folderPaneWidth: number;
   folderPaneVisible: boolean;
   conversationView: boolean;
   conversationOrder: ConversationOrder;
+  // Seconds a sent message can still be taken back, 0 sends at once
+  undoSendDelay: number;
 };
 
 export type ConversationOrder = "newestFirst" | "oldestFirst";
@@ -170,4 +174,6 @@ export type MailState = {
   // Never announced as new mail
   movedIds: string[];
   deleteConfirm: DeleteRequest | null;
+  // The mailbox rejected a deferred send time
+  scheduleSendUnsupported: boolean;
 };

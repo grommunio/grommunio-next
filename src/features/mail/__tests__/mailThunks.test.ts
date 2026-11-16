@@ -22,6 +22,7 @@ vi.mock("../../../api/messages", () => ({
   createDraft: vi.fn(),
   updateDraft: vi.fn(),
   sendDraft: vi.fn(),
+  setDeferredSendTime: vi.fn(),
   sendMail: vi.fn(),
   createReply: vi.fn(),
   createForward: vi.fn(),
@@ -672,6 +673,45 @@ describe("compose", () => {
     await run(store, addDraftAttachments({ retryId: failed[0].id, patch: {} }));
     expect(store.getState().mail.compose?.uploads).toEqual([]);
     expect(store.getState().mail.compose?.initial.attachments).toEqual([{ id: "att", name: "a.txt" }]);
+  });
+
+  it("schedules through a draft and sets the send time before sending", async () => {
+    const store = makeStore();
+    await openNew(store);
+    const order: string[] = [];
+    api.createDraft.mockResolvedValue({ id: "d" });
+    api.setDeferredSendTime.mockImplementation(async () => { order.push("time"); });
+    api.sendDraft.mockImplementation(async () => { order.push("send"); });
+    await run(store, sendCompose({ patch: { subject: "later" }, sendAt: "2030-01-01T08:00:00.000Z" }));
+    expect(api.sendMail).not.toHaveBeenCalled();
+    expect(api.setDeferredSendTime).toHaveBeenCalledWith("d", "2030-01-01T08:00:00.000Z");
+    expect(order).toEqual(["time", "send"]);
+    expect(store.getState().mail.compose).toBeNull();
+  });
+
+  it("keeps the draft when the mailbox rejects the send time", async () => {
+    const store = makeStore();
+    await openNew(store);
+    api.createDraft.mockResolvedValue({ id: "d" });
+    api.setDeferredSendTime.mockRejectedValue(new ApiError("Property not supported", 400));
+    await run(store, sendCompose({ patch: { subject: "later" }, sendAt: "2030-01-01T08:00:00.000Z" }));
+    expect(api.sendDraft).not.toHaveBeenCalled();
+    expect(store.getState().mail.compose).toMatchObject({ draftId: "d", status: "ready" });
+    expect(store.getState().mail.scheduleSendUnsupported).toBe(true);
+  });
+
+  it("reports a failed save only when asked to", async () => {
+    const store = makeStore();
+    await openNew(store);
+    api.createDraft.mockRejectedValue(new Error("offline"));
+    const alerts = () => store.getState().alerts;
+    const before = JSON.stringify(alerts());
+    const quiet = await run(store, saveDraft({ patch: { subject: "a" }, silent: true, quiet: true }));
+    expect(saveDraft.rejected.match(quiet)).toBe(true);
+    expect(JSON.stringify(alerts())).toBe(before);
+    await run(store, saveDraft({ patch: { subject: "a" }, silent: true }));
+    expect(JSON.stringify(alerts())).not.toBe(before);
+    expect(store.getState().mail.compose?.status).toBe("ready");
   });
 
   it("ignores a reply that finishes after the compose was closed", async () => {

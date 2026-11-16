@@ -3,6 +3,7 @@
 
 import DOMPurify from "dompurify";
 import { normalizeCid } from "./utils";
+import type { ComposeDraft, ComposeMode } from "./types";
 export { isValidEmail } from "./utils";
 
 export function purify(html: string): string {
@@ -39,4 +40,55 @@ export function resolveCidSources(html: string, urls: Map<string, string>): { ht
     return `${pre}${url}${post}`;
   });
   return { html: result, sources };
+}
+
+// Where the caret starts: replies are written, forwards need a recipient first
+export function composeFocusTarget(mode: ComposeMode, initial: Pick<ComposeDraft, "toRecipients" | "subject">): "to" | "subject" | "body" {
+  if (mode === "reply" || mode === "replyAll") return "body";
+  if (initial.toRecipients.length === 0) return "to";
+  return initial.subject ? "body" : "subject";
+}
+
+// Files dragged from the desktop, not text or images moved inside the editor
+export function carriesFiles(transfer: Pick<DataTransfer, "types"> | null | undefined): boolean {
+  return Boolean(transfer && Array.from(transfer.types || []).includes("Files"));
+}
+
+// The editor embeds dropped images itself, everything else becomes an attachment
+export function dropsAsAttachments(files: ArrayLike<Pick<File, "type">>): boolean {
+  return Array.from(files).some(file => !file.type.startsWith("image/"));
+}
+
+// 0 exact address, 1 address or name starts with the term, 2 a later word starts with it, 3 found somewhere, -1 no match
+export function matchRank(address: string, name: string, term: string): number {
+  const a = address.toLowerCase();
+  const n = name.toLowerCase();
+  if (a === term) return 0;
+  if (a.startsWith(term) || n.startsWith(term)) return 1;
+  if (n.split(/[\s,.\-_]+/).some(word => word.startsWith(term))) return 2;
+  return a.includes(term) || n.includes(term) ? 3 : -1;
+}
+
+const QUOTE_START = /<hr\b|<blockquote\b|id\s*=\s*["']?(divRplyFwdMsg|appendonsend|mail-editor-reference-message-container)|class\s*=\s*["'][^"']*\b(gmail_quote|signature)\b/i;
+const ATTACHMENT_WORDS = ["attach", "enclosed", "anhang", "anhäng", "angehängt", "angehangen", "beigefügt", "anbei"];
+
+// Looks only at what was written, not at the quoted mail or the signature
+export function mentionsAttachment(html: string): boolean {
+  const cut = html.search(QUOTE_START);
+  const text = (cut === -1 ? html : html.slice(0, cut)).replace(/<[^>]+>/g, " ").toLowerCase();
+  return ATTACHMENT_WORDS.some(word => text.includes(word));
+}
+
+// Local date and time as a datetime-local input takes it
+export function toDateTimeLocal(date: Date): string {
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`;
+}
+
+// Tomorrow morning, the usual reason to hold a mail back
+export function defaultSendTime(now: Date = new Date()): Date {
+  const date = new Date(now);
+  date.setDate(date.getDate() + 1);
+  date.setHours(8, 0, 0, 0);
+  return date;
 }
