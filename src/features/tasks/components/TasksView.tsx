@@ -15,10 +15,10 @@ import EmptyState from "../../../components/common/EmptyState";
 import ConfirmDialog from "../../../components/common/ConfirmDialog";
 import TaskDetail from "./TaskDetail";
 import TaskReminders from "./TaskReminders";
-import { createTask, createTaskList, deleteTask, deleteTaskList, loadCompletedTasks, loadMyDay, loadTaskLists, loadTasks, moveTask, orderTasks, renameTaskList, reorderIds, setMyDay, setShowCompleted, setTaskOrder, setTaskSort, TaskSort, todayKey, updateTask } from "../tasksSlice";
+import { createTask, createTaskList, deleteTask, deleteTaskList, loadCompletedTasks, loadMyDay, loadTaskLists, loadTasks, moveTask, orderTasks, renameTaskList, reorderIds, setCompletedOpen, setListsVisible, setMyDay, setShowCompleted, setTaskOrder, setTaskSort, sortCompleted, TaskSort, todayKey, updateTask } from "../tasksSlice";
 import { loadCategories } from "../../mail/mailSlice";
 import { dayjs } from "../../calendar/dates";
-import { dueDateValue, moveRecurrence, taskDueDate } from "../taskDates";
+import { dueDateValue, formatDueDate, groupPlanned, moveRecurrence, PlannedBucket, taskDueDate, taskPlannedDate } from "../taskDates";
 import { presetColor } from "../../mail/categories";
 
 // Dynamic translation keys, picked up by scripts/extractTranslations.py:
@@ -44,10 +44,17 @@ type SmartList = { id: string; label: string; icon: typeof Star; completed?: boo
 const SMART_LISTS: SmartList[] = [
   { id: "myday", label: "My Day", icon: WbSunnyOutlined, match: (_task, inMyDay) => inMyDay, defaults: () => ({}) },
   { id: "important", label: "Important", icon: StarBorder, match: task => task.importance === "high", defaults: () => ({ importance: "high" }) },
-  { id: "planned", label: "Planned", icon: CalendarTodayOutlined, match: task => Boolean(task.dueDateTime?.dateTime), defaults: () => ({ dueDateTime: { dateTime: dayjs().format("YYYY-MM-DD") + "T00:00:00", timeZone: "UTC" } }) },
+  { id: "planned", label: "Planned", icon: CalendarTodayOutlined, match: task => Boolean(taskPlannedDate(task)), defaults: () => ({ dueDateTime: { dateTime: dayjs().format("YYYY-MM-DD") + "T00:00:00", timeZone: "UTC" } }) },
   { id: "all", label: "All", icon: AllInclusive, match: () => true, defaults: () => ({}) },
   { id: "completed", label: "Completed", icon: CheckCircleOutline, completed: true, match: task => task.status === "completed", defaults: () => ({}) },
 ];
+
+// t("Overdue")
+// t("Today")
+// t("Tomorrow")
+// t("Next 7 days")
+// t("Later")
+const BUCKET_LABELS: Record<PlannedBucket, string> = { overdue: "Overdue", today: "Today", tomorrow: "Tomorrow", week: "Next 7 days", later: "Later" };
 
 const TASK_DRAG_TYPE = "application/x-grommunio-task";
 
@@ -68,9 +75,9 @@ function sortTasks(tasks: TodoTask[], sort: TaskSort, order?: string[]): TodoTas
   }
 }
 
-function moveOptionFocus(e: KeyboardEvent<HTMLElement>) {
+function moveRowFocus(e: KeyboardEvent<HTMLElement>) {
   if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(e.key)) return;
-  const options = Array.from(e.currentTarget.querySelectorAll<HTMLElement>('[role="option"]'));
+  const options = Array.from(e.currentTarget.querySelectorAll<HTMLElement>("[data-task-id]"));
   if (!options.length) return;
   e.preventDefault();
   const current = options.findIndex(o => o.contains(document.activeElement));
@@ -79,7 +86,7 @@ function moveOptionFocus(e: KeyboardEvent<HTMLElement>) {
   options[next]?.focus();
 }
 
-function dueLabel(task: TodoTask, t: (k: string, o?: any) => string): { text: string; overdue: boolean } | null {
+function dueLabel(task: TodoTask, t: (k: string, o?: any) => string, locale: string): { text: string; overdue: boolean } | null {
   const date = taskDueDate(task.dueDateTime);
   if (!date) return null;
   const due = dayjs(date).startOf("day");
@@ -88,17 +95,17 @@ function dueLabel(task: TodoTask, t: (k: string, o?: any) => string): { text: st
   if (due.isSame(today)) return { text: t("Today"), overdue: false };
   if (due.isSame(today.add(1, "day"))) return { text: t("Tomorrow"), overdue: false };
   if (due.isSame(today.subtract(1, "day"))) return { text: t("Yesterday"), overdue };
-  return { text: due.format(due.isSame(today, "year") ? "ddd, D MMM" : "LL"), overdue };
+  return { text: formatDueDate(date, locale), overdue };
 }
 
 const TasksView = () => {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const theme = useTheme();
   const dispatch = useTypeDispatch();
   const navigate = useNavigate();
   const params = useParams<{ listId?: string; taskId?: string }>();
   const isMobile = useMediaQuery(theme.breakpoints.down("md"));
-  const { lists, listsLoaded, listsError, tasks, loading, loaded, completedLoaded, completedLoading, completedNext, errors, sort, showCompleted, myDay, order } = useTypeSelector(state => state.tasks);
+  const { lists, listsLoaded, listsError, tasks, loading, loaded, completedLoaded, completedLoading, completedNext, errors, sort, showCompleted, completedOpen, listsVisible, myDay, order } = useTypeSelector(state => state.tasks);
   const categories = useTypeSelector(state => state.mail.categories);
   const [search, setSearch] = useState("");
   const [newTitle, setNewTitle] = useState("");
@@ -107,8 +114,6 @@ const TasksView = () => {
   // header: renamed in the title above the tasks instead of the list pane
   const [editingList, setEditingList] = useState<{ id?: string; value: string; header?: boolean } | null>(null);
   const [confirmDeleteList, setConfirmDeleteList] = useState<TodoTaskList | null>(null);
-  const [completedOpen, setCompletedOpen] = useState(true);
-  const [listsVisible, setListsVisible] = useState(true);
   // Mobile: the list pane opens as a drawer
   const [listDrawer, setListDrawer] = useState(false);
   // Ctrl/Shift+click picks several tasks for the context menu and the shortcuts
@@ -123,6 +128,7 @@ const TasksView = () => {
   const taskId = params.taskId ? decodeURIComponent(params.taskId) : undefined;
   const list = lists.find(l => l.id === listId);
   const smart = SMART_LISTS.find(s => s.id === listId);
+  const planned = smart?.id === "planned";
   const defaultListId = (lists.find(l => l.wellknownListName === "defaultList") || lists[0])?.id;
 
   // Smart lists span all lists, remember where each task lives
@@ -183,12 +189,11 @@ const TasksView = () => {
     };
   }, []);
 
+  // No list in the URL, or one that is gone (deleted elsewhere, old bookmark)
   useEffect(() => {
-    if (listsLoaded && !listId) {
-      const def = lists.find(l => l.wellknownListName === "defaultList") || lists[0];
-      if (def?.id) navigate(`/tasks/${encodeURIComponent(def.id)}`, { replace: true });
-    }
-  }, [listsLoaded, listId, lists.length]);
+    if (!listsLoaded || (listId && (list || smart))) return;
+    if (defaultListId) navigate(`/tasks/${encodeURIComponent(defaultListId)}`, { replace: true });
+  }, [listsLoaded, listId, lists]);
 
   useEffect(() => {
     if (listId && !smart) reload([listId], SWITCH_MAX_AGE);
@@ -218,8 +223,11 @@ const TasksView = () => {
 
   const filtered = useMemo(() => {
     const items = search ? listTasks.filter(x => (x.title || "").toLowerCase().includes(search) || (x.body?.content || "").toLowerCase().includes(search)) : listTasks;
-    return { open: sortTasks(items.filter(x => x.status !== "completed"), sort, order[listId || ""]), done: sortTasks(items.filter(x => x.status === "completed"), "default") };
-  }, [listTasks, search, sort, order, listId]);
+    const open = items.filter(x => x.status !== "completed");
+    // Planned is always in date order, section by section
+    const groups = planned ? groupPlanned(open, today) : [];
+    return { open: planned ? groups.flatMap(g => g.tasks) : sortTasks(open, sort, order[listId || ""]), groups, done: sortCompleted(items.filter(x => x.status === "completed")) };
+  }, [listTasks, search, sort, order, listId, planned, today]);
 
   const handleAdd = async () => {
     const title = newTitle.trim();
@@ -227,6 +235,8 @@ const TasksView = () => {
     if (!title || !target) return;
     setNewTitle("");
     const result = await dispatch(createTask({ listId: target, task: { title, ...(smart?.defaults() || {}) } }));
+    // Nothing typed since is overwritten
+    if (createTask.rejected.match(result)) setNewTitle(current => current || title);
     if (smart?.id === "myday" && createTask.fulfilled.match(result) && result.payload.task.id) dispatch(setMyDay({ listId: target, taskId: result.payload.task.id, on: true }));
   };
 
@@ -259,7 +269,7 @@ const TasksView = () => {
 
   const newList = () => {
     setEditingList({ value: "" });
-    setListsVisible(true);
+    dispatch(setListsVisible(true));
     if (isMobile) setListDrawer(true);
   };
 
@@ -368,7 +378,7 @@ const TasksView = () => {
   };
   const endDrag = () => { dragging.current = []; setDropTarget(null); };
   const isTaskDrag = (e: DragEvent) => dragging.current.length > 0 && e.dataTransfer.types.includes(TASK_DRAG_TYPE);
-  const canReorder = sort === "manual" && !search;
+  const canReorder = sort === "manual" && !search && !planned;
   const overTask = (task: TodoTask) => (e: DragEvent) => {
     if (!canReorder || !isTaskDrag(e) || dragging.current.length !== 1 || task.status === "completed" || dragging.current[0] === task.id) return;
     e.preventDefault();
@@ -397,13 +407,14 @@ const TasksView = () => {
 
   const renderTask = (task: TodoTask) => {
     const completed = task.status === "completed";
-    const due = dueLabel(task, t);
+    const due = dueLabel(task, t, i18n.language);
+    const owner = smart ? lists.find(l => l.id === ownerOf.get(task.id!)) : undefined;
     const steps = task.checklistItems || [];
     const active = task.id === taskId || selection.includes(task.id!);
     return (
       <Box
         key={task.id}
-        role="option"
+        role="row"
         aria-selected={active}
         data-task-id={task.id}
         tabIndex={task.id === focusId ? 0 : -1}
@@ -415,13 +426,20 @@ const TasksView = () => {
         onDrop={dropOnTask(task)}
         onContextMenu={openTaskMenu(task)}
         onClick={clickTask(task)}
-        onKeyDown={e => { if (e.target === e.currentTarget && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); openTask(task); } }}
+        onKeyDown={e => {
+          if (e.target !== e.currentTarget) return;
+          if (e.key === "Enter") { e.preventDefault(); openTask(task); }
+          if (e.key === " ") { e.preventDefault(); setCompleted([task]); }
+        }}
         sx={{ "&:focus-visible": { outline: 2, outlineColor: "primary.main", outlineOffset: -2 }, display: "flex", alignItems: "center", gap: 0.5, px: 1, py: 0.5, mb: 0.5, borderRadius: 1.5, cursor: "pointer", bgcolor: active ? (theme.palette.mode === "dark" ? "rgba(255,255,255,0.08)" : "primary.main" + "14") : "background.paper", border: 1, borderColor: active ? "primary.main" : "divider", boxShadow: dropTarget === task.id ? `0 -2px 0 ${theme.palette.primary.main}` : "none", "&:hover": { bgcolor: active ? undefined : "action.hover" } }}
       >
-        <Checkbox icon={<RadioButtonUnchecked />} checkedIcon={<CheckCircle />} checked={completed} onClick={toggleComplete(task)} inputProps={{ "aria-label": t("Mark as completed") }} />
-        <Box sx={{ flex: 1, minWidth: 0 }}>
+        <Box role="gridcell" sx={{ display: "flex" }}>
+          <Checkbox icon={<RadioButtonUnchecked />} checkedIcon={<CheckCircle />} checked={completed} onClick={toggleComplete(task)} inputProps={{ "aria-label": t("Mark \"{{title}}\" as completed", { title: task.title }) }} />
+        </Box>
+        <Box role="gridcell" sx={{ flex: 1, minWidth: 0 }}>
           <Typography variant="body2" noWrap sx={{ textDecoration: completed ? "line-through" : "none", color: completed ? "text.secondary" : "text.primary" }}>{task.title}</Typography>
           <Box sx={{ display: "flex", alignItems: "center", gap: 1, color: "text.secondary", fontSize: 12, flexWrap: "wrap" }}>
+            {owner && <span>{listName(owner)}</span>}
             {steps.length > 0 && <span>{t("{{done}} of {{total}}", { done: steps.filter(s => s.isChecked).length, total: steps.length })}</span>}
             {due && <Box component="span" sx={{ display: "inline-flex", alignItems: "center", gap: 0.5, color: due.overdue ? "error.main" : "inherit" }}><CalendarTodayOutlined sx={{ fontSize: 13 }} />{due.text}</Box>}
             {smart?.id !== "myday" && inMyDay(task) && <Box component="span" sx={{ display: "inline-flex", alignItems: "center", gap: 0.5 }}><WbSunnyOutlined sx={{ fontSize: 13 }} />{t("My Day")}</Box>}
@@ -431,12 +449,17 @@ const TasksView = () => {
             {task.categories?.map(c => <Chip key={c} size="small" label={c} sx={{ height: 18, fontSize: 11 }} icon={<Box sx={{ width: 8, height: 8, borderRadius: "50%", bgcolor: presetColor(categories.find(x => x.displayName === c)?.color), ml: 0.75 }} />} />)}
           </Box>
         </Box>
-        <IconButton size="small" onClick={toggleImportant(task)} aria-label={t("Important")} aria-pressed={task.importance === "high"}>
-          {task.importance === "high" ? <Star color="primary" fontSize="small" /> : <StarBorder fontSize="small" />}
-        </IconButton>
+        <Box role="gridcell" sx={{ display: "flex" }}>
+          <IconButton size="small" onClick={toggleImportant(task)} aria-label={t("Mark \"{{title}}\" as important", { title: task.title })} aria-pressed={task.importance === "high"}>
+            {task.importance === "high" ? <Star color="primary" fontSize="small" /> : <StarBorder fontSize="small" />}
+          </IconButton>
+        </Box>
       </Box>
     );
   };
+  const renderTasks = (label: string, items: TodoTask[]) => items.length > 0 && (
+    <Box role="grid" aria-multiselectable="true" aria-label={label}>{items.map(renderTask)}</Box>
+  );
 
   const moreCompleted = allCompleted ? lists.some(l => completedNext[l.id!]) : wantCompleted && Boolean(completedNext[listId!]);
   const loadMoreCompleted = () => (allCompleted ? lists.map(l => l.id!) : [listId!]).forEach(id => dispatch(loadCompletedTasks({ listId: id, more: true })));
@@ -509,13 +532,13 @@ const TasksView = () => {
   return (
     <Box sx={{ display: "flex", flexDirection: "column", height: "100%", overflow: "hidden" }}>
       <Box role="toolbar" aria-label={t("Task actions")} sx={{ display: "flex", alignItems: "center", gap: 0.5, px: 1, minHeight: 48, borderBottom: 1, borderColor: "divider", bgcolor: "background.paper" }}>
-        <Tooltip title={t("Toggle lists")}><IconButton size="small" onClick={() => isMobile ? setListDrawer(true) : setListsVisible(!listsVisible)} aria-label={t("Toggle lists")}><MenuOpen /></IconButton></Tooltip>
+        <Tooltip title={t("Toggle lists")}><IconButton size="small" onClick={() => isMobile ? setListDrawer(true) : dispatch(setListsVisible(!listsVisible))} aria-label={t("Toggle lists")}><MenuOpen /></IconButton></Tooltip>
         <Button variant="contained" startIcon={<Add />} onClick={newList} sx={{ mx: 1 }}>{t("New list")}</Button>
         <Box sx={{ flex: 1 }} />
         <Tooltip title={showCompleted ? t("Hide completed tasks") : t("Show completed tasks")}>
           <IconButton size="small" onClick={() => dispatch(setShowCompleted(!showCompleted))} aria-label={showCompleted ? t("Hide completed tasks") : t("Show completed tasks")}>{showCompleted ? <VisibilityOutlined /> : <VisibilityOffOutlined />}</IconButton>
         </Tooltip>
-        <Button size="small" color="inherit" startIcon={<SwapVert />} onClick={e => setSortAnchor(e.currentTarget)}>{t(SORTS.find(s => s.value === sort)?.label || "Sort")}</Button>
+        <Button size="small" color="inherit" startIcon={<SwapVert />} disabled={planned} onClick={e => setSortAnchor(e.currentTarget)}>{t(planned ? "Due date" : SORTS.find(s => s.value === sort)?.label || "Sort")}</Button>
         <Menu anchorEl={sortAnchor} open={Boolean(sortAnchor)} onClose={() => setSortAnchor(null)}>
           {SORTS.map(s => <MenuItem key={s.value} selected={s.value === sort} onClick={() => { dispatch(setTaskSort(s.value)); setSortAnchor(null); }}><ListItemIcon>{s.value === sort && <Check fontSize="small" />}</ListItemIcon><ListItemText>{t(s.label)}</ListItemText></MenuItem>)}
         </Menu>
@@ -555,30 +578,35 @@ const TasksView = () => {
                 )}
               </Box>
             )}
-            <Box sx={{ flex: 1, overflowY: "auto", px: 2, pb: 2 }} role="listbox" aria-multiselectable="true" aria-label={t("Tasks")} onKeyDown={moveOptionFocus}>
+            <Box sx={{ flex: 1, overflowY: "auto", px: 2, pb: 2 }} onKeyDown={moveRowFocus}>
               {listLoading && Array.from({ length: 6 }).map((_, i) => <Skeleton key={i} variant="rounded" height={52} sx={{ mb: 0.5 }} />)}
-              {listId && !smart && errors[listId] && !loading[listId] && (
-                <EmptyState icon={<ErrorOutline />} title={t("Could not load tasks")} description={errors[listId]} action={<Button variant="outlined" onClick={() => dispatch(loadTasks({ listId, force: true }))}>{t("Retry")}</Button>} />
+              {list && !listsError && errors[listId!] && !loading[listId!] && (
+                <EmptyState icon={<ErrorOutline />} title={t("Could not load tasks")} description={errors[listId!]} action={<Button variant="outlined" onClick={() => dispatch(loadTasks({ listId: listId!, force: true }))}>{t("Retry")}</Button>} />
               )}
-              {!listId && listsError && (
+              {listsError && (
                 <EmptyState icon={<ErrorOutline />} title={t("Could not load task lists")} description={listsError} action={<Button variant="outlined" onClick={() => dispatch(loadTaskLists())}>{t("Retry")}</Button>} />
               )}
-              {listLoaded && !listLoading && (!allCompleted || completedReady) && !(listId && errors[listId]) && filtered.open.length === 0 && filtered.done.length === 0 && (
+              {(list || smart) && !listsError && listLoaded && !listLoading && (!allCompleted || completedReady) && !(listId && errors[listId]) && filtered.open.length === 0 && filtered.done.length === 0 && (
                 <EmptyState icon={<TaskAltOutlined />} title={search ? t("No results") : t("No tasks")} description={search || allCompleted ? undefined : smart?.id === "myday" ? t("Add tasks to My Day to focus on them today.") : t("Add a task above to get started.")} />
               )}
-              {filtered.open.map(renderTask)}
-              {allCompleted && filtered.done.map(renderTask)}
+              {planned ? filtered.groups.map(group => (
+                <Box key={group.bucket} sx={{ mb: 1.5 }}>
+                  <Typography variant="subtitle2" component="h2" sx={{ px: 0.5, mb: 0.5, color: group.bucket === "overdue" ? "error.main" : "text.secondary" }}>{t(BUCKET_LABELS[group.bucket])} ({group.tasks.length})</Typography>
+                  {renderTasks(t(BUCKET_LABELS[group.bucket]), group.tasks)}
+                </Box>
+              )) : renderTasks(t("Tasks"), filtered.open)}
+              {allCompleted && renderTasks(t("Completed"), filtered.done)}
               {allCompleted && moreCompleted && <Button size="small" disabled={loadingMoreCompleted} onClick={loadMoreCompleted}>{t("Load more")}</Button>}
               {!allCompleted && showCompleted && filtered.done.length > 0 && (
                 <Box sx={{ mt: 2 }}>
-                  <Button size="small" color="inherit" onClick={() => setCompletedOpen(!completedOpen)} startIcon={completedOpen ? <ExpandMore /> : <ChevronRight />} sx={{ mb: 0.5 }}>{t("Completed")} ({filtered.done.length}{moreCompleted ? "+" : ""})</Button>
+                  <Button size="small" color="inherit" onClick={() => dispatch(setCompletedOpen(!completedOpen))} aria-expanded={completedOpen} startIcon={completedOpen ? <ExpandMore /> : <ChevronRight />} sx={{ mb: 0.5 }}>{t("Completed")} ({filtered.done.length}{moreCompleted ? "+" : ""})</Button>
                   <Collapse in={completedOpen}>
-                    {filtered.done.map(renderTask)}
+                    {renderTasks(t("Completed"), filtered.done)}
                     {moreCompleted && <Button size="small" disabled={loadingMoreCompleted} onClick={loadMoreCompleted}>{t("Load more")}</Button>}
                   </Collapse>
                 </Box>
               )}
-              {!listId && listsLoaded && lists.length === 0 && <EmptyState icon={<TaskAltOutlined />} title={t("No task lists")} />}
+              {!smart && listsLoaded && lists.length === 0 && <EmptyState icon={<TaskAltOutlined />} title={t("No task lists")} />}
             </Box>
           </Box>
         )}

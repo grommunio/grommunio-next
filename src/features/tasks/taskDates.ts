@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // SPDX-FileCopyrightText: 2024 grommunio GmbH
 
-import type { DateTimeTimeZone, DayOfWeek, NullableOption, PatternedRecurrence } from "microsoft-graph";
+import type { DateTimeTimeZone, DayOfWeek, NullableOption, PatternedRecurrence, TodoTask } from "microsoft-graph";
 import { graphDateToDate } from "../calendar/dates";
 
 const localDate = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
@@ -24,6 +24,42 @@ export const dueDateValue = (date: string | null): DateTimeTimeZone | null => da
 export function formatDateOnly(date: string | null, locale?: string, options: Intl.DateTimeFormatOptions = { dateStyle: "medium" }): string {
   if (!date) return "";
   return new Intl.DateTimeFormat(locale, { ...options, timeZone: "UTC" }).format(new Date(date + "T00:00:00Z"));
+}
+
+// Weekday, day and month in the order of the locale; the year only when it is not the current one
+export function formatDueDate(date: string, locale?: string, today: string = localDate(new Date())): string {
+  const year = date.slice(0, 4) === today.slice(0, 4) ? {} : { year: "numeric" as const };
+  return formatDateOnly(date, locale, { weekday: "short", day: "numeric", month: "short", ...year });
+}
+
+// The day a task is planned for: its due date, else the day its reminder goes off
+export function taskPlannedDate(task: TodoTask): string | null {
+  const due = taskDueDate(task.dueDateTime);
+  if (due || !task.isReminderOn || !task.reminderDateTime?.dateTime) return due;
+  const reminder = graphDateToDate(task.reminderDateTime);
+  return isNaN(reminder.getTime()) ? null : localDate(reminder);
+}
+
+export type PlannedBucket = "overdue" | "today" | "tomorrow" | "week" | "later";
+export const PLANNED_BUCKETS: PlannedBucket[] = ["overdue", "today", "tomorrow", "week", "later"];
+
+const dayNumber = (date: string) => Date.parse(date + "T00:00:00Z") / 86400000;
+
+export function plannedBucket(date: string, today: string = localDate(new Date())): PlannedBucket {
+  const days = Math.round(dayNumber(date) - dayNumber(today));
+  if (days < 0) return "overdue";
+  if (days === 0) return "today";
+  if (days === 1) return "tomorrow";
+  return days <= 7 ? "week" : "later";
+}
+
+// Planned tasks by day, split into the sections of the Planned list
+export function groupPlanned(tasks: TodoTask[], today: string = localDate(new Date())): Array<{ bucket: PlannedBucket; tasks: TodoTask[] }> {
+  const dated = tasks.map(task => ({ task, date: taskPlannedDate(task) })).filter((x): x is { task: TodoTask; date: string } => Boolean(x.date));
+  dated.sort((a, b) => a.date.localeCompare(b.date) || (b.task.createdDateTime || "").localeCompare(a.task.createdDateTime || ""));
+  return PLANNED_BUCKETS
+    .map(bucket => ({ bucket, tasks: dated.filter(x => plannedBucket(x.date, today) === bucket).map(x => x.task) }))
+    .filter(group => group.tasks.length > 0);
 }
 
 // Half-typed years such as 0002 are valid dates for the pickers

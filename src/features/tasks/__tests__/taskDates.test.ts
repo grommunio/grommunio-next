@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import dayjs from "dayjs";
-import { buildRecurrence, dueDateValue, formatDateOnly, graphCalendarDate, isSavableDate, moveRecurrence, repeatKey } from "../taskDates";
+import { buildRecurrence, dueDateValue, formatDateOnly, formatDueDate, graphCalendarDate, groupPlanned, isSavableDate, moveRecurrence, plannedBucket, repeatKey, taskPlannedDate } from "../taskDates";
 
 describe("task dates", () => {
   it("reads midnight values as date-only in every zone", () => {
@@ -81,5 +81,48 @@ describe("isSavableDate", () => {
     expect(isSavableDate(dayjs("2026-12-01"))).toBe(true);
     expect(isSavableDate(dayjs("2026-12-01").year(2))).toBe(false);
     expect(isSavableDate(dayjs("nope"))).toBe(false);
+  });
+});
+
+describe("due date labels", () => {
+  it("follows the locale and adds the year only for other years", () => {
+    expect(formatDueDate("2026-12-01", "de-DE", "2026-11-30")).toBe("Di., 1. Dez.");
+    expect(formatDueDate("2026-12-01", "en-US", "2026-11-30")).toBe("Tue, Dec 1");
+    expect(formatDueDate("2027-01-05", "de-DE", "2026-11-30")).toBe("Di., 5. Jan. 2027");
+  });
+});
+
+describe("Planned list", () => {
+  const due = (date: string) => ({ dateTime: `${date}T00:00:00`, timeZone: "UTC" });
+
+  it("takes the due date, else the day of an active reminder", () => {
+    expect(taskPlannedDate({ dueDateTime: due("2026-12-01") })).toBe("2026-12-01");
+    expect(taskPlannedDate({ isReminderOn: true, reminderDateTime: { dateTime: "2026-12-03T12:00:00", timeZone: "UTC" } })).toBe("2026-12-03");
+    expect(taskPlannedDate({ isReminderOn: false, reminderDateTime: { dateTime: "2026-12-03T12:00:00", timeZone: "UTC" } })).toBeNull();
+    expect(taskPlannedDate({})).toBeNull();
+  });
+
+  it("sorts days into sections", () => {
+    const today = "2026-11-30";
+    expect(plannedBucket("2026-11-29", today)).toBe("overdue");
+    expect(plannedBucket("2026-11-30", today)).toBe("today");
+    expect(plannedBucket("2026-12-01", today)).toBe("tomorrow");
+    expect(plannedBucket("2026-12-07", today)).toBe("week");
+    expect(plannedBucket("2026-12-08", today)).toBe("later");
+  });
+
+  it("groups tasks in date order and leaves out empty sections", () => {
+    const groups = groupPlanned([
+      { id: "later", dueDateTime: due("2027-02-01") },
+      { id: "old2", dueDateTime: due("2026-11-20") },
+      { id: "none" },
+      { id: "today", dueDateTime: due("2026-11-30") },
+      { id: "old1", dueDateTime: due("2026-11-01") },
+    ], "2026-11-30");
+    expect(groups.map(g => [g.bucket, g.tasks.map(t => t.id)])).toEqual([
+      ["overdue", ["old1", "old2"]],
+      ["today", ["today"]],
+      ["later", ["later"]],
+    ]);
   });
 });

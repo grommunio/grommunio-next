@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import * as api from "../../../api/tasks";
 import { taskNotesText } from "../taskNotes";
 import { ApiError } from "../../../api/graph";
-import reducer, { addChecklistItem, createTask, deleteTask, loadCompletedTasks, loadMyDay, loadTaskLists, loadTasks, moveTask, orderTasks, reorderIds, setMyDay, setTaskOrder, setTaskSort, taskAttachmentsChanged, todayKey, updateChecklistItem, updateTask } from "../tasksSlice";
+import reducer, { addChecklistItem, createTask, deleteTask, loadCompletedTasks, loadMyDay, loadTaskLists, loadTasks, moveTask, orderTasks, reorderIds, setCompletedOpen, setListsVisible, setMyDay, setTaskOrder, setTaskSort, sortCompleted, taskAttachmentsChanged, todayKey, updateChecklistItem, updateTask } from "../tasksSlice";
 
 vi.mock("../../../api/tasks", () => ({ setMyDayDate: vi.fn(), patchTask: vi.fn(), patchChecklistItem: vi.fn(), getUserTasks: vi.fn(async () => []), getCompletedTasks: vi.fn() }));
 const mocked = vi.mocked(api);
@@ -81,6 +81,35 @@ describe("tasks reducer", () => {
     const state = reducer(initial, setTaskSort("dueDate"));
     expect(state.sort).toBe("dueDate");
     expect(window.localStorage.getItem("tasks.sort")).toBe("dueDate");
+  });
+
+  it("remembers the collapsed sections and the hidden list pane", () => {
+    expect(initial.completedOpen).toBe(true);
+    expect(initial.listsVisible).toBe(true);
+    const state = reducer(reducer(initial, setCompletedOpen(false)), setListsVisible(false));
+    expect(state.completedOpen).toBe(false);
+    expect(state.listsVisible).toBe(false);
+    expect(window.localStorage.getItem("tasks.completedOpen")).toBe("false");
+    expect(window.localStorage.getItem("tasks.listsVisible")).toBe("false");
+  });
+
+  it("keeps working when the storage refuses to write", () => {
+    const setItem = vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => { throw new DOMException("denied", "SecurityError"); });
+    try {
+      expect(reducer(initial, setTaskSort("importance")).sort).toBe("importance");
+      expect(reducer(initial, setTaskOrder({ listId: "L", ids: ["a"] })).order.L).toEqual(["a"]);
+    } finally {
+      setItem.mockRestore();
+    }
+  });
+
+  it("lists the most recently completed tasks first", () => {
+    const done = (id: string, dateTime?: string, lastModifiedDateTime?: string) => ({ id, lastModifiedDateTime, completedDateTime: dateTime ? { dateTime, timeZone: "UTC" } : undefined });
+    expect(sortCompleted([
+      done("old", "2026-01-05T00:00:00.0000000"),
+      done("new", "2026-03-01T00:00:00.0000000"),
+      done("unknown", undefined, "2026-02-01T10:00:00Z"),
+    ]).map(t => t.id)).toEqual(["new", "unknown", "old"]);
   });
 });
 

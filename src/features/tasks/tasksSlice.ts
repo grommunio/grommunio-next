@@ -25,6 +25,8 @@ export type TasksState = {
   completedNext: Record<string, string>;
   sort: TaskSort;
   showCompleted: boolean;
+  completedOpen: boolean;
+  listsVisible: boolean;
   // Task id -> the day it was added to My Day
   myDay: Record<string, string>;
   myDayLoaded: Record<string, boolean>;
@@ -138,13 +140,16 @@ const MY_DAY_KEY = "tasks.myDay";
 const MY_DAY_LOCAL_KEY = "tasks.myDayLocal";
 const ORDER_KEY = "tasks.order";
 
-const readJson = <T>(key: string, fallback: T): T => { try { return JSON.parse(window.localStorage.getItem(key) || "") ?? fallback; } catch { return fallback; } };
+// Storage can be blocked or full, the app then runs without remembering
+const readItem = (key: string): string | null => { try { return window.localStorage.getItem(key); } catch { return null; } };
+const writeItem = (key: string, value: string) => { try { window.localStorage.setItem(key, value); } catch { /* not kept */ } };
+const readJson = <T>(key: string, fallback: T): T => { try { return JSON.parse(readItem(key) || "") ?? fallback; } catch { return fallback; } };
 const loadMyDayCache = (): Record<string, string> => {
   const today = todayKey();
   return Object.fromEntries(Object.entries(readJson<Record<string, string>>(MY_DAY_KEY, {})).filter(([, date]) => date === today));
 };
 // Set once the server refused the extension, My Day then only lives in this browser
-const myDayLocalOnly = () => window.localStorage.getItem(MY_DAY_LOCAL_KEY) === "true";
+const myDayLocalOnly = () => readItem(MY_DAY_LOCAL_KEY) === "true";
 
 export const loadMyDay = createAsyncThunk<{ listId: string; dates: Record<string, string | null> }, string, ThunkApi>(
   "tasks/loadMyDay",
@@ -161,7 +166,7 @@ export const setMyDay = createAsyncThunk<void, { listId: string; taskId: string;
   try {
     await api.setMyDayDate(listId, taskId, date);
   } catch (err) {
-    if (err instanceof ApiError && [400, 403, 405, 501].includes(err.status)) window.localStorage.setItem(MY_DAY_LOCAL_KEY, "true");
+    if (err instanceof ApiError && [400, 403, 405, 501].includes(err.status)) writeItem(MY_DAY_LOCAL_KEY, "true");
   }
 });
 
@@ -184,6 +189,12 @@ export function orderTasks(tasks: TodoTask[], order: string[] = []): TodoTask[] 
     if (ia === undefined || ib === undefined) return ia !== undefined ? 1 : ib !== undefined ? -1 : (b.createdDateTime || "").localeCompare(a.createdDateTime || "");
     return ia - ib;
   });
+}
+
+// Most recently completed first
+export function sortCompleted(tasks: TodoTask[]): TodoTask[] {
+  const done = (task: TodoTask) => task.completedDateTime?.dateTime || task.lastModifiedDateTime || "";
+  return [...tasks].sort((a, b) => done(b).localeCompare(done(a)));
 }
 
 // ids with one of them moved in front of another, or to the end
@@ -215,6 +226,10 @@ export const deleteChecklistItem = createAsyncThunk<{ listId: string; taskId: st
 
 const SORT_KEY = "tasks.sort";
 const COMPLETED_KEY = "tasks.showCompleted";
+const COMPLETED_OPEN_KEY = "tasks.completedOpen";
+const LISTS_VISIBLE_KEY = "tasks.listsVisible";
+const SORTS: TaskSort[] = ["default", "importance", "dueDate", "alphabetical", "created", "manual"];
+const storedSort = (): TaskSort => { const sort = readItem(SORT_KEY) as TaskSort; return SORTS.includes(sort) ? sort : "default"; };
 
 const initialState: TasksState = {
   lists: [],
@@ -225,8 +240,10 @@ const initialState: TasksState = {
   completedLoaded: {},
   completedLoading: {},
   completedNext: {},
-  sort: (window.localStorage.getItem(SORT_KEY) as TaskSort) || "default",
-  showCompleted: window.localStorage.getItem(COMPLETED_KEY) !== "false",
+  sort: storedSort(),
+  showCompleted: readItem(COMPLETED_KEY) !== "false",
+  completedOpen: readItem(COMPLETED_OPEN_KEY) !== "false",
+  listsVisible: readItem(LISTS_VISIBLE_KEY) !== "false",
   myDay: loadMyDayCache(),
   myDayLoaded: {},
   order: readJson<Record<string, string[]>>(ORDER_KEY, {}),
@@ -249,8 +266,10 @@ const tasksSlice = createSlice({
   name: "tasks",
   initialState,
   reducers: {
-    setTaskSort(state, action: PayloadAction<TaskSort>) { state.sort = action.payload; window.localStorage.setItem(SORT_KEY, action.payload); },
-    setShowCompleted(state, action: PayloadAction<boolean>) { state.showCompleted = action.payload; window.localStorage.setItem(COMPLETED_KEY, String(action.payload)); },
+    setTaskSort(state, action: PayloadAction<TaskSort>) { state.sort = action.payload; writeItem(SORT_KEY, action.payload); },
+    setShowCompleted(state, action: PayloadAction<boolean>) { state.showCompleted = action.payload; writeItem(COMPLETED_KEY, String(action.payload)); },
+    setCompletedOpen(state, action: PayloadAction<boolean>) { state.completedOpen = action.payload; writeItem(COMPLETED_OPEN_KEY, String(action.payload)); },
+    setListsVisible(state, action: PayloadAction<boolean>) { state.listsVisible = action.payload; writeItem(LISTS_VISIBLE_KEY, String(action.payload)); },
     taskPatched(state, action: PayloadAction<{ listId: string; task: TodoTask }>) {
       const { listId, task } = action.payload;
       state.tasks[listId] = (state.tasks[listId] || []).map(t => t.id === task.id ? { ...t, ...task } : t);
@@ -259,11 +278,11 @@ const tasksSlice = createSlice({
       const { taskId, date } = action.payload;
       if (date) state.myDay[taskId] = date;
       else delete state.myDay[taskId];
-      window.localStorage.setItem(MY_DAY_KEY, JSON.stringify(state.myDay));
+      writeItem(MY_DAY_KEY, JSON.stringify(state.myDay));
     },
     setTaskOrder(state, action: PayloadAction<{ listId: string; ids: string[] }>) {
       state.order[action.payload.listId] = action.payload.ids;
-      window.localStorage.setItem(ORDER_KEY, JSON.stringify(state.order));
+      writeItem(ORDER_KEY, JSON.stringify(state.order));
     },
     taskAttachmentsChanged(state, action: PayloadAction<{ listId: string; taskId: string; hasAttachments: boolean }>) {
       const { listId, taskId, hasAttachments } = action.payload;
@@ -291,7 +310,7 @@ const tasksSlice = createSlice({
         delete state.myDayLoaded[action.payload];
         if (state.order[action.payload]) {
           delete state.order[action.payload];
-          window.localStorage.setItem(ORDER_KEY, JSON.stringify(state.order));
+          writeItem(ORDER_KEY, JSON.stringify(state.order));
         }
       })
       .addCase(loadTasks.pending, (state, action) => { state.loading[action.meta.arg.listId] = true; delete state.errors[action.meta.arg.listId]; })
@@ -336,7 +355,7 @@ const tasksSlice = createSlice({
         state.tasks[action.payload.listId] = (state.tasks[action.payload.listId] || []).filter(t => t.id !== action.payload.taskId);
         if (state.myDay[action.payload.taskId]) {
           delete state.myDay[action.payload.taskId];
-          window.localStorage.setItem(MY_DAY_KEY, JSON.stringify(state.myDay));
+          writeItem(MY_DAY_KEY, JSON.stringify(state.myDay));
         }
       })
       .addCase(moveTask.fulfilled, (state, action) => {
@@ -345,7 +364,7 @@ const tasksSlice = createSlice({
         state.tasks[toListId] = [task, ...(state.tasks[toListId] || [])];
         if (state.myDay[taskId]) {
           delete state.myDay[taskId];
-          window.localStorage.setItem(MY_DAY_KEY, JSON.stringify(state.myDay));
+          writeItem(MY_DAY_KEY, JSON.stringify(state.myDay));
         }
       })
       .addCase(loadMyDay.pending, (state, action) => { state.myDayLoaded[action.meta.arg] = true; })
@@ -356,7 +375,7 @@ const tasksSlice = createSlice({
           if (date === today) state.myDay[taskId] = date;
           else delete state.myDay[taskId];
         });
-        window.localStorage.setItem(MY_DAY_KEY, JSON.stringify(state.myDay));
+        writeItem(MY_DAY_KEY, JSON.stringify(state.myDay));
       })
       .addCase(addChecklistItem.fulfilled, (state, action) => {
         const { listId, taskId, item } = action.payload;
@@ -373,5 +392,5 @@ const tasksSlice = createSlice({
   },
 });
 
-export const { setTaskSort, setShowCompleted, setTaskOrder, taskAttachmentsChanged } = tasksSlice.actions;
+export const { setTaskSort, setShowCompleted, setCompletedOpen, setListsVisible, setTaskOrder, taskAttachmentsChanged } = tasksSlice.actions;
 export default tasksSlice.reducer;
