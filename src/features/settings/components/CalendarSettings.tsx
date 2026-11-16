@@ -28,10 +28,10 @@ export const CalendarSettings = () => {
   const workingHours = useTypeSelector(state => state.settings.mailboxSettings.workingHours);
   const mailboxTimeZone = useTypeSelector(state => state.settings.mailboxSettings.timeZone);
   const ready = useMailboxSettingsReady();
-  const [days, setDays] = useState<DayOfWeek[]>(prefs.workDays.map(d => DAYS[(d + 6) % 7]));
-  // Minutes after midnight
-  const [start, setStart] = useState(prefs.workDayStart * 60);
-  const [end, setEnd] = useState(Math.min(prefs.workDayEnd * 60, DAY_END));
+  const [days, setDays] = useState<DayOfWeek[]>(() => workingHours?.daysOfWeek?.length ? workingHours.daysOfWeek : prefs.workDays.map(d => DAYS[(d + 6) % 7]));
+  // Minutes after midnight. The local preferences only know whole hours, so prefer the mailbox value
+  const [start, setStart] = useState(() => parseTimeOfDay(workingHours?.startTime) ?? prefs.workDayStart * 60);
+  const [end, setEnd] = useState(() => parseTimeOfDay(workingHours?.endTime) ?? Math.min(prefs.workDayEnd * 60, DAY_END));
   const [edited, setEdited] = useState(false);
 
   // Mailbox working hours win over the local defaults

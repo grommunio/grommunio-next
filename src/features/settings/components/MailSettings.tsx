@@ -17,7 +17,8 @@ import { TINYMCE_SCRIPT_SRC } from "../../../constants";
 import { purify, tinymceLanguage } from "../../mail/utils-compose";
 import { browserTimeZone, dayjs, Dayjs, graphDateToDate } from "../../calendar/dates";
 import { MailboxSettingsStatus, Section, useMailboxSettingsReady } from "./GeneralSettings";
-import { externalReplyMessage } from "../autoReplies";
+import { externalReplyMessage, personalAudience } from "../autoReplies";
+import { isPersonalAccount } from "../../../azure/msal";
 import type { ConversationOrder, ReadingPanePosition } from "../../mail/types";
 import { pushAlertStack } from "../../alerts/alertsSlice";
 import { useUnsavedChanges } from "./UnsavedChanges";
@@ -146,6 +147,8 @@ export const AutoRepliesSettings = () => {
   const dispatch = useTypeDispatch();
   const current = useTypeSelector(state => state.settings.mailboxSettings.automaticRepliesSetting);
   const ready = useMailboxSettingsReady();
+  // A personal mailbox has no organization: one message and one choice of who gets it
+  const personal = useMemo(isPersonalAccount, []);
   const [enabled, setEnabled] = useState(false);
   const [scheduled, setScheduled] = useState(false);
   const [start, setStart] = useState<Dayjs>(dayjs().add(1, "hour").startOf("hour"));
@@ -171,7 +174,8 @@ export const AutoRepliesSettings = () => {
   }, [current]);
 
   const validRange = !scheduled || end.isAfter(start);
-  const showExternalEditor = external !== "none" && !sameExternal;
+  const endPassed = scheduled && validRange && end.isBefore(dayjs());
+  const showExternalEditor = !personal && external !== "none" && !sameExternal;
   // Snapshot on (re)mount: a changing initialValue would reset the editor while typing
   const externalInitial = useMemo(() => externalEdited ?? current?.externalReplyMessage ?? "", [current, showExternalEditor]);
 
@@ -185,10 +189,10 @@ export const AutoRepliesSettings = () => {
   const save = async () => {
     if (!ready || (enabled && !validRange)) return false;
     const internal = internalRef.current ? purify(internalRef.current.getContent()) : current?.internalReplyMessage || "";
-    const externalMsg = externalReplyMessage(sameExternal, internal, externalEdited === null ? null : purify(externalEdited), current?.externalReplyMessage);
+    const externalMsg = externalReplyMessage(personal || sameExternal, internal, externalEdited === null ? null : purify(externalEdited), current?.externalReplyMessage);
     const setting: AutomaticRepliesSetting = {
       status: !enabled ? "disabled" : scheduled ? "scheduled" : "alwaysEnabled",
-      externalAudience: external,
+      externalAudience: personal ? personalAudience(external === "contactsOnly") : external,
       internalReplyMessage: internal,
       externalReplyMessage: externalMsg,
       ...(enabled && scheduled ? {
@@ -227,23 +231,25 @@ export const AutoRepliesSettings = () => {
             <Box sx={{ display: "flex", gap: 2, flexWrap: "wrap" }}>
               <DateTimePicker label={t("Start time")} value={start} onChange={v => v && changeStart(v)} disabled={disabled} slotProps={{ textField: { size: "small" } }} />
               <DateTimePicker label={t("End time")} value={end} onChange={v => v && edit(setEnd)(v)} minDateTime={start} disabled={disabled}
-                slotProps={{ textField: { size: "small", error: !validRange, helperText: validRange ? undefined : t("The end time must be after the start time") } }} />
+                slotProps={{ textField: { size: "small", error: !validRange, helperText: !validRange ? t("The end time must be after the start time") : endPassed ? t("This time has already passed, no replies will be sent") : undefined } }} />
             </Box>
+            <Typography variant="caption" color="text.secondary">{t("Times are in your current time zone ({{zone}}).", { zone: browserTimeZone() })}</Typography>
           </LocalizationProvider>
         )}
-        <Typography variant="subtitle2">{t("Reply inside my organization")}</Typography>
+        <Typography variant="subtitle2">{personal ? t("Reply message") : t("Reply inside my organization")}</Typography>
         <Box sx={{ "& .tox-tinymce": { borderRadius: 1 } }}>
           <Editor key={"i" + (current?.internalReplyMessage || "").length} tinymceScriptSrc={TINYMCE_SCRIPT_SRC} onInit={(_e, ed) => { internalRef.current = ed; }} onDirty={() => setEdited(true)} initialValue={current?.internalReplyMessage || ""} init={editorInit} disabled={disabled} />
         </Box>
-        <FormControl disabled={disabled}>
+        {personal && <FormControlLabel disabled={disabled} control={<Checkbox checked={external === "contactsOnly"} onChange={e => edit(setExternal)(e.target.checked ? "contactsOnly" : "all")} />} label={t("Send replies only to my contacts")} />}
+        {!personal && <FormControl disabled={disabled}>
           <FormLabel sx={{ fontSize: 14, fontWeight: 600, color: "text.primary" }}>{t("Reply to people outside my organization")}</FormLabel>
           <RadioGroup value={external} onChange={e => edit(setExternal)(e.target.value as typeof external)}>
             <FormControlLabel value="none" control={<Radio size="small" />} label={t("Don't send replies outside my organization")} />
             <FormControlLabel value="contactsOnly" control={<Radio size="small" />} label={t("Send replies only to my contacts")} />
             <FormControlLabel value="all" control={<Radio size="small" />} label={t("Send replies to everyone")} />
           </RadioGroup>
-        </FormControl>
-        {external !== "none" && <>
+        </FormControl>}
+        {!personal && external !== "none" && <>
           <FormControlLabel disabled={disabled} control={<Checkbox checked={sameExternal} onChange={e => edit(setSameExternal)(e.target.checked)} />} label={t("Use the same message for people outside my organization")} />
           {!sameExternal && (
             <Box sx={{ "& .tox-tinymce": { borderRadius: 1 } }}>
@@ -255,7 +261,6 @@ export const AutoRepliesSettings = () => {
       <Box sx={{ mt: 2 }}>
         <Button variant="contained" onClick={save} disabled={!ready || busy || (enabled && !validRange)}>{t("Save")}</Button>
       </Box>
-      <Box sx={{ display: "none" }}>{browserTimeZone()}</Box>
     </Section>
   );
 };

@@ -47,6 +47,14 @@ export async function createMsalInstance(config: AppConfig): Promise<PublicClien
   return app;
 }
 
+// The tenant every personal Microsoft account signs in to
+const CONSUMER_TENANT = "9188040d-6c67-4c5b-b112-36a304b66dad";
+
+// Personal mailboxes belong to no organization
+export function isPersonalAccount(): boolean {
+  return instance?.getActiveAccount()?.tenantId === CONSUMER_TENANT;
+}
+
 export function getMsalInstance(): PublicClientApplication {
   if (!instance) {
     throw new Error("MSAL has not been initialised");
