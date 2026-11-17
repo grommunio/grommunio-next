@@ -31,6 +31,18 @@ describe("clearUserStorage", () => {
     expect(takeUserPrefs("account-a")).toEqual({});
   });
 
+  it("puts the signatures of an account back in place", () => {
+    const signatures = JSON.stringify({ signatures: [{ id: "a", name: "Work", html: "<p>Bye</p>" }], defaultNew: "a", defaultReply: null });
+    window.localStorage.setItem("mail.signatures", signatures);
+    clearUserStorage("account-a");
+    expect(window.localStorage.getItem("mail.signatures")).toBeNull();
+    takeUserPrefs("account-b");
+    expect(window.localStorage.getItem("mail.signatures")).toBeNull();
+    takeUserPrefs("account-a");
+    expect(window.localStorage.getItem("mail.signatures")).toBe(signatures);
+    window.localStorage.clear();
+  });
+
   it("survives a damaged stash", () => {
     window.localStorage.setItem("prefs.account-a", "{nope");
     expect(takeUserPrefs("account-a")).toEqual({});

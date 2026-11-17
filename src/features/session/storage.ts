@@ -7,7 +7,8 @@ const USER_KEYS = ["pinnedMsgs"];
 export const isUserStorageKey = (key: string) => USER_KEYS.includes(key) || USER_PREFIXES.some(p => key.startsWith(p));
 
 // Settings such as the signature, they come back when the same account signs in again
-const PREFS_KEYS = ["mail.prefs", "calendar.prefs"];
+const SIGNATURES_KEY = "mail.signatures";
+const PREFS_KEYS = ["mail.prefs", "calendar.prefs", SIGNATURES_KEY];
 const stashKey = (accountId: string) => `prefs.${accountId}`;
 
 // Device prefs like colorMode and lang stay
@@ -43,6 +44,8 @@ export function takeUserPrefs(accountId?: string, storage: Storage = window.loca
       const prefs = isRecord(stash) && typeof stash[key] === "string" ? JSON.parse(stash[key] as string) : undefined;
       return isRecord(prefs) ? prefs : undefined;
     };
+    // Not part of the store, the settings page reads them from the storage
+    if (isRecord(stash) && typeof stash[SIGNATURES_KEY] === "string") storage.setItem(SIGNATURES_KEY, stash[SIGNATURES_KEY] as string);
     return { mail: read("mail.prefs"), calendar: read("calendar.prefs") };
   } catch {
     return {};

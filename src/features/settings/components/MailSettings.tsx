@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // SPDX-FileCopyrightText: 2024 grommunio GmbH
 
-import { Box, Button, Checkbox, FormControl, FormControlLabel, FormLabel, Radio, RadioGroup, Switch, TextField, Typography } from "@mui/material";
+import { Box, Button, Checkbox, FormControl, FormControlLabel, FormLabel, MenuItem, Radio, RadioGroup, Switch, TextField, Typography } from "@mui/material";
 import { DateTimePicker } from "@mui/x-date-pickers/DateTimePicker";
 import { LocalizationProvider } from "@mui/x-date-pickers/LocalizationProvider";
 import { AdapterDayjs } from "@mui/x-date-pickers/AdapterDayjs";
@@ -22,6 +22,8 @@ import { isPersonalAccount } from "../../../azure/msal";
 import type { ConversationOrder, ReadingPanePosition } from "../../mail/types";
 import { pushAlertStack } from "../../alerts/alertsSlice";
 import { useUnsavedChanges } from "./UnsavedChanges";
+import { loadSignatures, newSignatureId, putSignature, removeSignature, saveSignatures, toMailPrefs } from "../signatures";
+import type { SignatureStore } from "../signatures";
 
 // Pasted images are embedded, a few of them would fill the browser storage and bloat every message
 const MAX_SIGNATURE_LENGTH = 1000000;
@@ -86,25 +88,38 @@ export const SignatureSettings = () => {
   const dispatch = useTypeDispatch();
   const prefs = useTypeSelector(state => state.mail.prefs);
   const editorRef = useRef<any>(null);
+  const [settings, setSettings] = useState(() => loadSignatures(prefs, t("Signature")));
+  const [selected, setSelected] = useState(() => settings.signatures[0]?.id || newSignatureId());
+  const current = settings.signatures.find(s => s.id === selected);
+  const [name, setName] = useState(current?.name || "");
   const [dirty, setDirty] = useState(false);
 
   // Toast keys, translated by AlertStack:
   // t("The signature is too large. Use smaller images.")
   // t("The signature could not be saved.")
-  const save = () => {
-    if (!editorRef.current) return false;
-    const signature = purify(editorRef.current.getContent());
-    if (signature.length > MAX_SIGNATURE_LENGTH) {
-      dispatch(pushAlertStack({ message: "The signature is too large. Use smaller images.", severity: "error" }));
-      return false;
-    }
+  const store = (next: SignatureStore) => {
     try {
-      dispatch(updatePrefs({ signature }));
+      saveSignatures(next);
+      dispatch(updatePrefs(toMailPrefs(next)));
     } catch {
       // The browser storage is full
       dispatch(pushAlertStack({ message: "The signature could not be saved.", severity: "error" }));
       return false;
     }
+    setSettings(next);
+    return true;
+  };
+
+  const save = () => {
+    if (!editorRef.current) return false;
+    const html = purify(editorRef.current.getContent());
+    if (html.length > MAX_SIGNATURE_LENGTH) {
+      dispatch(pushAlertStack({ message: "The signature is too large. Use smaller images.", severity: "error" }));
+      return false;
+    }
+    const saved = { id: selected, name: name.trim() || t("Signature"), html };
+    if (!store(putSignature(settings, saved))) return false;
+    setName(saved.name);
     // Reset the editor's own flag too, otherwise onDirty never fires again
     editorRef.current.setDirty(false);
     setDirty(false);
@@ -112,13 +127,47 @@ export const SignatureSettings = () => {
   };
   useUnsavedChanges(dirty, save);
 
-  return (
-    <Section title={t("Email signature")} description={t("The signature is stored in this browser and added to new messages and replies as configured below.")}>
+  // Pending edits are saved first, the editor is rebuilt for the other signature
+  const show = (id: string) => {
+    if (dirty && !save()) return;
+    setSelected(id);
+    setName(settings.signatures.find(s => s.id === id)?.name || "");
+    setDirty(false);
+  };
+
+  const remove = () => {
+    const next = removeSignature(settings, selected);
+    if (!store(next)) return;
+    const id = next.signatures[0]?.id || newSignatureId();
+    setSelected(id);
+    setName(next.signatures[0]?.name || "");
+    setDirty(false);
+  };
+
+  const defaultPicker = (label: string, field: "defaultNew" | "defaultReply") => (
+    <TextField select size="small" label={label} value={settings[field] || ""} onChange={e => store({ ...settings, [field]: e.target.value || null })} SelectProps={{ displayEmpty: true }} InputLabelProps={{ shrink: true }} sx={{ minWidth: 240 }}>
+      <MenuItem value="">{t("No signature")}</MenuItem>
+      {settings.signatures.map(s => <MenuItem key={s.id} value={s.id}>{s.name}</MenuItem>)}
+    </TextField>
+  );
+
+  return <>
+    <Section title={t("Email signature")} description={t("Signatures are stored in this browser.")}>
+      <Box sx={{ display: "flex", flexWrap: "wrap", gap: 1.5, mb: 1.5 }}>
+        {settings.signatures.length > 0 && (
+          <TextField select size="small" label={t("Edit signature")} value={current ? selected : ""} onChange={e => show(e.target.value)} SelectProps={{ displayEmpty: true }} InputLabelProps={{ shrink: true }} sx={{ minWidth: 200 }}>
+            {!current && <MenuItem value="">{t("New signature")}</MenuItem>}
+            {settings.signatures.map(s => <MenuItem key={s.id} value={s.id}>{s.name}</MenuItem>)}
+          </TextField>
+        )}
+        <TextField size="small" label={t("Signature name")} value={name} onChange={e => { setName(e.target.value); setDirty(true); }} inputProps={{ maxLength: 60 }} sx={{ minWidth: 200, flex: 1 }} />
+      </Box>
       <Box sx={{ "& .tox-tinymce": { borderRadius: 1 }, mb: 1.5 }}>
         <Editor
+          key={selected}
           tinymceScriptSrc={TINYMCE_SCRIPT_SRC}
           onInit={(_e, editor) => { editorRef.current = editor; }}
-          initialValue={prefs.signature}
+          initialValue={current?.html || ""}
           onDirty={() => setDirty(true)}
           init={{
             language: tinymceLanguage(i18n.language),
@@ -132,13 +181,19 @@ export const SignatureSettings = () => {
           }}
         />
       </Box>
-      <Box sx={{ display: "flex", flexDirection: "column", mb: 1 }}>
-        <FormControlLabel control={<Checkbox checked={prefs.signatureOnNew} onChange={e => dispatch(updatePrefs({ signatureOnNew: e.target.checked }))} />} label={t("Automatically include my signature on new messages")} />
-        <FormControlLabel control={<Checkbox checked={prefs.signatureOnReply} onChange={e => dispatch(updatePrefs({ signatureOnReply: e.target.checked }))} />} label={t("Automatically include my signature on replies and forwards")} />
+      <Box sx={{ display: "flex", flexWrap: "wrap", gap: 1 }}>
+        <Button variant="contained" onClick={save} disabled={!dirty}>{t("Save")}</Button>
+        {current && <Button onClick={() => show(newSignatureId())}>{t("New signature")}</Button>}
+        {current && <Button color="error" onClick={remove}>{t("Delete")}</Button>}
       </Box>
-      <Button variant="contained" onClick={save} disabled={!dirty}>{t("Save")}</Button>
     </Section>
-  );
+    <Section title={t("Default signatures")} description={t("Added automatically when you start writing.")}>
+      <Box sx={{ display: "flex", flexWrap: "wrap", gap: 1.5, mt: 1 }}>
+        {defaultPicker(t("New messages"), "defaultNew")}
+        {defaultPicker(t("Replies and forwards"), "defaultReply")}
+      </Box>
+    </Section>
+  </>;
 };
 
 export const AutoRepliesSettings = () => {

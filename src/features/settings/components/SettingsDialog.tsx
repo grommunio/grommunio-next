@@ -48,7 +48,7 @@ const NAV: Array<{ group: string; items: Array<{ key: SettingsPage; label: strin
   ] },
   { group: "Mail", items: [
     { key: "mail-layout", label: "Layout", icon: <ViewSidebarOutlined fontSize="small" />, sections: ["Reading pane", "Message list", "Conversations", "Mark as read", "Deleting", "Privacy"] },
-    { key: "mail-compose", label: "Compose and reply", icon: <DrawOutlined fontSize="small" />, sections: ["Email signature"] },
+    { key: "mail-compose", label: "Compose and reply", icon: <DrawOutlined fontSize="small" />, sections: ["Email signature", "Default signatures"] },
     { key: "mail-rules", label: "Rules", icon: <RuleOutlined fontSize="small" />, sections: ["Inbox rules"] },
     { key: "mail-forwarding", label: "Forwarding", icon: <ForwardToInboxOutlined fontSize="small" />, sections: [] },
     { key: "mail-focused", label: "Focused Inbox", icon: <InboxOutlined fontSize="small" />, sections: [] },
