@@ -251,3 +251,88 @@ export function splitDuplicates(incoming: Contact[], existing: Contact[]): { fre
   });
   return { fresh, duplicates };
 }
+
+export type DuplicateGroup = {
+  contacts: Contact[];
+  // Every contact shares an address with another one, a name alone may be two people
+  certain: boolean;
+};
+
+const addressKeys = (c: Contact) => (c.emailAddresses || []).map(e => (e.address || "").trim().toLowerCase()).filter(Boolean);
+
+// Contacts that share a name or an email address, the most complete one first
+export function findDuplicates(contacts: Contact[]): DuplicateGroup[] {
+  const parent = contacts.map((_c, i) => i);
+  const find = (i: number): number => parent[i] === i ? i : (parent[i] = find(parent[i]));
+  const owner = new Map<string, number>();
+  contacts.forEach((c, i) => {
+    const name = fold(c.displayName || "").trim();
+    [...(name ? ["name:" + name] : []), ...addressKeys(c).map(a => "mail:" + a)].forEach(key => {
+      const other = owner.get(key);
+      if (other === undefined) owner.set(key, i);
+      else parent[find(i)] = find(other);
+    });
+  });
+  const groups = new Map<number, Contact[]>();
+  contacts.forEach((c, i) => groups.set(find(i), [...(groups.get(find(i)) || []), c]));
+  const filled = (c: Contact) => [...SCALARS, ...COLLECTIONS, ...ADDRESSES].filter(k => Array.isArray(c[k]) ? (c[k] as unknown[]).length : c[k]).length;
+  return [...groups.values()].filter(g => g.length > 1).map(g => {
+    const counts = new Map<string, number>();
+    g.forEach(c => new Set(addressKeys(c)).forEach(a => counts.set(a, (counts.get(a) || 0) + 1)));
+    return {
+      contacts: [...g].sort((a, b) => filled(b) - filled(a) || (a.createdDateTime || "").localeCompare(b.createdDateTime || "")),
+      certain: g.every(c => addressKeys(c).some(a => counts.get(a)! > 1)),
+    };
+  }).sort((a, b) => collator.compare(a.contacts[0].displayName || "", b.contacts[0].displayName || ""));
+}
+
+// Exchange stores three addresses and two phone numbers of each kind
+const MAX_EMAILS = 3;
+const MAX_PHONES = 2;
+
+function union<T>(lists: Array<T[] | null | undefined>, key: (value: T) => string, max: number, overflow: (value: T) => void): T[] {
+  const seen = new Set<string>();
+  const out: T[] = [];
+  lists.forEach(list => (list || []).forEach(value => {
+    const k = key(value);
+    if (!k || seen.has(k)) return;
+    seen.add(k);
+    if (out.length < max) out.push(value); else overflow(value);
+  }));
+  return out;
+}
+
+const phoneKey = (phone: string) => digits(phone) || phone.trim();
+
+// What has to change on the kept contact so that nothing of the others is lost. Values that do not fit go to the notes.
+export function mergeContacts(keep: Contact, others: Contact[]): Contact {
+  const all = [keep, ...others];
+  const patch: Record<string, unknown> = {};
+  const extra: string[] = [];
+  SCALARS.forEach(k => {
+    if (k === "personalNotes" || keep[k]) return;
+    const value = others.map(o => o[k]).find(Boolean);
+    if (value) patch[k] = value;
+  });
+  ADDRESSES.forEach(k => {
+    if (cleanAddress(keep[k])) return;
+    const value = others.map(o => cleanAddress(o[k])).find(Boolean);
+    if (value) patch[k] = value;
+  });
+  const lists: Record<string, unknown[]> = {
+    emailAddresses: union(all.map(c => c.emailAddresses), e => (e.address || "").trim().toLowerCase(), MAX_EMAILS, e => extra.push(e.address!)),
+    businessPhones: union(all.map(c => c.businessPhones), phoneKey, MAX_PHONES, p => extra.push(p)),
+    homePhones: union(all.map(c => c.homePhones), phoneKey, MAX_PHONES, p => extra.push(p)),
+    imAddresses: union(all.map(c => c.imAddresses), v => v.trim().toLowerCase(), Infinity, () => undefined),
+    children: union(all.map(c => c.children), v => fold(v).trim(), Infinity, () => undefined),
+    categories: union(all.map(c => c.categories), v => v.trim().toLowerCase(), Infinity, () => undefined),
+  };
+  Object.keys(lists).forEach(k => { if (lists[k].length > (keep[k as keyof Contact] as unknown[] || []).length) patch[k] = lists[k]; });
+  const mobile = keep.mobilePhone || (patch.mobilePhone as string | undefined);
+  const known = new Set([mobile || "", ...lists.businessPhones as string[], ...lists.homePhones as string[]].map(phoneKey));
+  others.forEach(o => { if (o.mobilePhone && !known.has(phoneKey(o.mobilePhone))) extra.push(o.mobilePhone); });
+  const notes = union([all.map(c => (c.personalNotes || "").trim()), [...new Set(extra)].filter(line => !all.some(c => c.personalNotes?.includes(line)))], v => v, Infinity, () => undefined).join("\n\n");
+  if (notes !== (keep.personalNotes || "").trim()) patch.personalNotes = notes;
+  if (!isFavorite(keep) && others.some(isFavorite)) patch.singleValueExtendedProperties = [{ id: FAVORITE_PROPERTY, value: "true" }];
+  return patch as Contact;
+}

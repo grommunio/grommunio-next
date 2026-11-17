@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import reducer, {
-  categorizeContacts, createContact, createContactFolder, deleteContactFolder, deleteContacts, loadContactFolders, loadContactPhoto, loadContacts, moveContacts,
+  categorizeContacts, createContact, createContactFolder, deleteContactFolder, deleteContacts, loadContactFolders, loadContactPhoto, loadContacts, mergeDuplicates, moveContacts,
   setContactsFavorite, updateContact,
 } from "../contactsSlice";
 import { isFavorite } from "../contactUtils";
@@ -20,6 +20,7 @@ vi.mock("../../../api/contacts", async () => ({
   putContactPhoto: vi.fn(async () => { throw new Error("too large"); }),
   deleteContactsBulk: vi.fn(),
   getContactPhoto: vi.fn(),
+  getContactPhotoBlob: vi.fn(async () => null),
 }));
 
 vi.mock("../photo", () => ({ preparePhoto: vi.fn(async (file: Blob) => file) }));
@@ -186,5 +187,34 @@ describe("contacts reducer", () => {
     vi.mocked(api.getContactPhoto).mockResolvedValueOnce(null);
     await loadContactPhoto("c1")(dispatch, getState, undefined);
     expect(getState().contacts.photos.c1).toBeNull();
+  });
+});
+
+describe("merging duplicates", () => {
+  const loaded = () => reducer(reducer(reducer(undefined, { type: "init" }), loadContacts.pending("r", { folderId: "all" })), loadContacts.fulfilled({
+    key: "all", total: 3,
+    contacts: [{ id: "a", displayName: "Ann" }, { id: "b", displayName: "Ann", companyName: "Example" }, { id: "c", displayName: "Bob" }],
+  }, "r", { folderId: "all" }));
+
+  it("patches the kept contact before the others are deleted", async () => {
+    vi.mocked(api.patchContact).mockClear();
+    vi.mocked(api.deleteContactsBulk).mockResolvedValueOnce({ ok: ["b"], failed: 0 });
+    const { dispatch, getState, actions } = harness(loaded());
+    await mergeDuplicates([{ keep: "a", remove: ["b"] }])(dispatch, getState, undefined);
+    expect(api.patchContact).toHaveBeenCalledWith({ id: "a", companyName: "Example" });
+    expect(api.deleteContactsBulk).toHaveBeenCalledWith(["b"]);
+    expect(getState().contacts.lists.all.ids).toEqual(["a", "c"]);
+    expect(getState().contacts.contacts.a.companyName).toBe("Example");
+    expect(alerts(actions)[0]).toMatchObject({ message: "{{count}} duplicates merged", severity: "success" });
+  });
+
+  it("keeps every contact when the update fails", async () => {
+    vi.mocked(api.patchContact).mockRejectedValueOnce(new Error("denied"));
+    vi.mocked(api.deleteContactsBulk).mockClear();
+    const { dispatch, getState, actions } = harness(loaded());
+    await mergeDuplicates([{ keep: "a", remove: ["b"] }])(dispatch, getState, undefined);
+    expect(api.deleteContactsBulk).not.toHaveBeenCalled();
+    expect(getState().contacts.lists.all.ids).toEqual(["a", "b", "c"]);
+    expect(alerts(actions)[0]).toMatchObject({ message: "denied", severity: "error" });
   });
 });

@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
 import type { Contact } from "microsoft-graph";
 import {
-  birthdayDate, birthdayValue, buildContactPayload, categoryView, ContactDraft, folderWithDescendants, formatBirthday, isFavorite, listName, matchesContact, orderFolders,
+  birthdayDate, birthdayValue, buildContactPayload, categoryView, ContactDraft, findDuplicates, folderWithDescendants, formatBirthday, isFavorite, listName, matchesContact,
+  mergeContacts, orderFolders,
   parseView, rangeBetween, recipientsOf, runLimited, sectionOf, sortContacts, splitDuplicates,
 } from "../contactUtils";
 import { FAVORITE_PROPERTY } from "../../../api/contacts";
@@ -214,5 +215,57 @@ describe("selection and views", () => {
       { displayName: "A again", emailAddresses: [{ address: "A@x.org" }] },
       { displayName: "No mail" },
     ])).toEqual([{ address: "a@x.org", name: "A" }]);
+  });
+});
+
+describe("duplicates", () => {
+  it("groups contacts by name or address and puts the most complete one first", () => {
+    const groups = findDuplicates([
+      { id: "a", displayName: "René Müller" },
+      { id: "b", displayName: "rene muller", emailAddresses: [{ address: "rene@example.com" }], companyName: "Example" },
+      { id: "c", displayName: "R. Müller", emailAddresses: [{ address: "Rene@Example.com" }] },
+      { id: "d", displayName: "Somebody else", emailAddresses: [{ address: "else@example.com" }] },
+      { id: "e", emailAddresses: [] },
+      { id: "f" },
+    ]);
+    expect(groups.map(g => g.contacts.map(c => c.id))).toEqual([["b", "c", "a"]]);
+    expect(groups[0].certain).toBe(false);
+  });
+
+  it("is certain only when every contact shares an address", () => {
+    const [group] = findDuplicates([
+      { id: "a", displayName: "Ann", emailAddresses: [{ address: "ann@example.com" }] },
+      { id: "b", displayName: "Ann Example", emailAddresses: [{ address: "ANN@example.com" }] },
+    ]);
+    expect(group.certain).toBe(true);
+  });
+
+  it("fills gaps of the kept contact and joins the lists", () => {
+    const keep: Contact = { id: "a", displayName: "Ann", emailAddresses: [{ address: "ann@example.com" }], businessPhones: ["+49 30 1234"], categories: ["Work"], personalNotes: "first" };
+    const other: Contact = {
+      id: "b", displayName: "Ann Example", companyName: "Example", mobilePhone: "0170 1", emailAddresses: [{ address: "ANN@example.com" }, { address: "a@example.org" }],
+      businessPhones: ["+49301234"], homeAddress: { city: "Berlin" }, categories: ["work", "Friends"], personalNotes: "second",
+      singleValueExtendedProperties: [{ id: FAVORITE_PROPERTY, value: "true" }],
+    };
+    expect(mergeContacts(keep, [other])).toEqual({
+      companyName: "Example",
+      mobilePhone: "0170 1",
+      homeAddress: { street: "", city: "Berlin", state: "", postalCode: "", countryOrRegion: "" },
+      emailAddresses: [{ address: "ann@example.com" }, { address: "a@example.org" }],
+      categories: ["Work", "Friends"],
+      personalNotes: "first\n\nsecond",
+      singleValueExtendedProperties: [{ id: FAVORITE_PROPERTY, value: "true" }],
+    });
+  });
+
+  it("changes nothing when the others know nothing new", () => {
+    const keep: Contact = { id: "a", displayName: "Ann", emailAddresses: [{ address: "ann@example.com" }], personalNotes: "note" };
+    expect(mergeContacts(keep, [{ id: "b", displayName: "Ann", emailAddresses: [{ address: "ann@example.com" }], personalNotes: "note " }])).toEqual({});
+  });
+
+  it("writes what does not fit to the notes", () => {
+    const keep: Contact = { id: "a", mobilePhone: "1", emailAddresses: [{ address: "1@x.io" }, { address: "2@x.io" }, { address: "3@x.io" }], homePhones: ["10", "20"] };
+    const patch = mergeContacts(keep, [{ id: "b", mobilePhone: "2", emailAddresses: [{ address: "4@x.io" }], homePhones: ["30"] }]);
+    expect(patch).toEqual({ personalNotes: "4@x.io\n\n30\n\n2" });
   });
 });

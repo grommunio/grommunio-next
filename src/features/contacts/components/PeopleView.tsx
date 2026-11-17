@@ -3,7 +3,7 @@
 
 import { Box, Button, Divider, Drawer, IconButton, InputBase, LinearProgress, ListItemIcon, ListItemText, Menu, MenuItem, Skeleton, Tooltip, Typography, useMediaQuery } from "@mui/material";
 import {
-  Add, Check, ContactPageOutlined, ContactsOutlined, ContentCopyOutlined, CreateNewFolderOutlined, DeleteOutline, DriveFileMoveOutlined, DriveFileRenameOutline, Edit,
+  Add, Check, CleaningServicesOutlined, ContactPageOutlined, ContactsOutlined, ContentCopyOutlined, CreateNewFolderOutlined, DeleteOutline, DriveFileMoveOutlined, DriveFileRenameOutline, Edit,
   EventOutlined, FileDownloadOutlined, FileUploadOutlined, FolderOutlined, KeyboardArrowDown, LabelOutlined, MailOutline, MenuOpen, MoreHoriz, PeopleAltOutlined,
   PersonOffOutlined, Star, StarBorder,
 } from "@mui/icons-material";
@@ -20,9 +20,10 @@ import ConfirmDialog from "../../../components/common/ConfirmDialog";
 import ContactList, { CONTACT_DRAG_TYPE } from "./ContactList";
 import ContactCard from "./ContactCard";
 import ContactEditor from "./ContactEditor";
+import DuplicatesDialog, { MergeGroup } from "./DuplicatesDialog";
 import {
   ALL_CONTACTS, categorizeContacts, contactListKey, createContactFolder, DEFAULT_CONTACTS, deleteContactFolder, deleteContacts, loadContact, loadContactFolders,
-  loadContacts, makeSelectContactList, moveContacts, renameContactFolder, setContactSelection, setContactsFavorite, toggleContactSelection,
+  loadContacts, makeSelectContactList, mergeDuplicates, moveContacts, renameContactFolder, setContactSelection, setContactsFavorite, toggleContactSelection,
 } from "../contactsSlice";
 import { loadCategories, startCompose } from "../../mail/mailSlice";
 import { presetColor } from "../../mail/categories";
@@ -68,6 +69,7 @@ const PeopleView = () => {
   const [folderDrawer, setFolderDrawer] = useState(false);
   const [importing, setImporting] = useState<Progress | null>(null);
   const [exporting, setExporting] = useState<Progress | null>(null);
+  const [duplicates, setDuplicates] = useState(false);
   const importInput = useRef<HTMLInputElement>(null);
   const [lookup, setLookup] = useState<{ id: string; missing: boolean } | null>(null);
   const deleted = useRef(new Set<string>());
@@ -215,6 +217,14 @@ const PeopleView = () => {
     if (moveContacts.fulfilled.match(result) && result.payload.removed.includes(contactId || "")) navigate(path(), { replace: true });
   };
 
+  const handleMerge = async (groups: MergeGroup[]) => {
+    groups.forEach(group => group.remove.forEach(id => deleted.current.add(id)));
+    const result = await dispatch(mergeDuplicates(groups));
+    if (!mergeDuplicates.fulfilled.match(result) || !result.payload.removed.includes(contactId || "")) return;
+    const keep = groups.find(group => group.remove.includes(contactId!))?.keep;
+    navigate(path(keep), { replace: true });
+  };
+
   const exportContacts = async (format: "csv" | "vcf", scope: "selection" | "all", ids: string[] = targetIds) => {
     setToolsMenu(null);
     try {
@@ -325,7 +335,7 @@ const PeopleView = () => {
     { key: "a", ctrl: true, handler: selectAll },
     { key: "Delete", handler: () => targetIds.length && setConfirmDelete(targetIds) },
     { key: "Escape", handler: () => { dispatch(setContactSelection([])); if (search) { setQuery(""); setSearch(""); } } },
-  ], !editor);
+  ], !editor && !duplicates);
 
   const folderInput = (depth: number) => (
     <Box key="new-folder" sx={{ display: "flex", alignItems: "center", gap: 1, height: 34, mx: 1, px: 1.5, pl: 1.5 + depth * 2 }}>
@@ -450,6 +460,7 @@ const PeopleView = () => {
         )}
         <Menu anchorEl={toolsMenu} open={Boolean(toolsMenu)} onClose={() => setToolsMenu(null)}>
           <MenuItem onClick={() => { setToolsMenu(null); importInput.current?.click(); }}><ListItemIcon><FileUploadOutlined fontSize="small" /></ListItemIcon><ListItemText>{t("Import contacts (CSV or vCard)")}</ListItemText></MenuItem>
+          <MenuItem onClick={() => { setToolsMenu(null); setDuplicates(true); }}><ListItemIcon><CleaningServicesOutlined fontSize="small" /></ListItemIcon><ListItemText>{t("Clean up duplicates")}</ListItemText></MenuItem>
           <Divider />
           <MenuItem onClick={() => exportContacts("csv", "all")}><ListItemIcon><FileDownloadOutlined fontSize="small" /></ListItemIcon><ListItemText>{t("Export all as CSV")}</ListItemText></MenuItem>
           <MenuItem onClick={() => exportContacts("vcf", "all")}><ListItemIcon><FileDownloadOutlined fontSize="small" /></ListItemIcon><ListItemText>{t("Export all as vCard")}</ListItemText></MenuItem>
@@ -583,6 +594,7 @@ const PeopleView = () => {
         <MenuItem onClick={() => { setConfirmDeleteFolder(folderMenu!.folder); setFolderMenu(null); }}><ListItemIcon><DeleteOutline fontSize="small" /></ListItemIcon><ListItemText>{t("Delete folder")}</ListItemText></MenuItem>
       </Menu>
       {editor && <ContactEditor contact={editor.contact} folderId={folderId} onClose={() => setEditor(null)} onSaved={c => !editor.contact && c.id && navigate(path(c.id))} />}
+      {duplicates && <DuplicatesDialog onMerge={handleMerge} onClose={() => setDuplicates(false)} />}
       <ConfirmDialog
         open={Boolean(confirmDelete)}
         title={confirmDelete && confirmDelete.length > 1 ? t("Delete {{count}} contacts?", { count: confirmDelete.length }) : t("Delete contact?")}

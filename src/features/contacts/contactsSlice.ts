@@ -7,7 +7,7 @@ import type { RootState } from "../../store";
 import * as api from "../../api/contacts";
 import { ApiError } from "../../api/graph";
 import { pushAlertStack } from "../../features/alerts/alertsSlice";
-import { folderWithDescendants } from "./contactUtils";
+import { folderWithDescendants, mergeContacts } from "./contactUtils";
 import { preparePhoto } from "./photo";
 
 const errorMessage = (err: unknown) => err instanceof ApiError || err instanceof Error ? err.message : String(err);
@@ -253,6 +253,50 @@ export const moveContacts = createAsyncThunk<Moved, { ids: string[]; folderId: s
   },
 );
 
+type Merged = { updated: Contact[]; removed: string[] };
+
+// Each group keeps one contact, takes over what the others know and deletes those afterwards
+export const mergeDuplicates = createAsyncThunk<Merged, Array<{ keep: string; remove: string[] }>, ThunkApi>(
+  "contacts/mergeDuplicates",
+  async (groups, { dispatch, getState, rejectWithValue }) => {
+    const { contacts, photos } = getState().contacts;
+    const merged: Merged = { updated: [], removed: [] };
+    let failed = 0;
+    let error: string | undefined;
+    for (const group of groups) {
+      const keep = contacts[group.keep];
+      const others = group.remove.map(id => contacts[id]).filter(Boolean);
+      if (!keep || others.length === 0) continue;
+      try {
+        const patch = mergeContacts(keep, others);
+        if (Object.keys(patch).length) merged.updated.push({ ...await api.patchContact({ id: keep.id, ...patch }), ...patch, id: keep.id });
+        if (!await api.getContactPhotoBlob(keep.id!).catch(() => true)) {
+          for (const other of others) {
+            const photo = await api.getContactPhotoBlob(other.id!).catch(() => null);
+            if (!photo) continue;
+            await api.putContactPhoto(keep.id!, photo).then(() => dispatch(setContactPhoto(keep.id!, URL.createObjectURL(photo))), () => undefined);
+            break;
+          }
+        }
+        const result = await api.deleteContactsBulk(others.map(o => o.id!));
+        merged.removed.push(...result.ok);
+        if (result.failed) { failed++; error = error || result.error; }
+      } catch (err) {
+        failed++;
+        error = error || errorMessage(err);
+      }
+    }
+    merged.removed.forEach(id => { if (photos[id]) URL.revokeObjectURL(photos[id]!); });
+    if (merged.removed.length === 0 && failed) {
+      dispatch(pushAlertStack({ message: error || "Could not merge the contacts", severity: "error" }));
+      return rejectWithValue(error || "Could not merge the contacts");
+    }
+    // t("Could not merge the contacts") t("{{count}} duplicates merged") t("{{count}} duplicates merged, {{failed}} groups failed")
+    dispatch(pushAlertStack({ message: "{{count}} duplicates merged" + (failed ? ", {{failed}} groups failed" : ""), params: { count: merged.removed.length, failed }, severity: failed ? "warning" : "success" }));
+    return merged;
+  },
+);
+
 export const createContactFolder = createAsyncThunk<ContactFolder, { displayName: string; parentFolderId?: string }, ThunkApi>(
   "contacts/createFolder",
   async ({ displayName, parentFolderId }, { dispatch, rejectWithValue }) => {
@@ -381,6 +425,10 @@ const contactsSlice = createSlice({
       .addCase(moveContacts.fulfilled, (state, action) => {
         removeContacts(state, action.payload.removed);
         action.payload.created.forEach(c => addContact(state, c, action.payload.folderId));
+      })
+      .addCase(mergeDuplicates.fulfilled, (state, action) => {
+        merge(state, action.payload.updated);
+        removeContacts(state, action.payload.removed);
       })
       .addCase(setContactsFavorite.fulfilled, (state, action) => {
         action.payload.ids.forEach(id => {
