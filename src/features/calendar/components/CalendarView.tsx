@@ -20,6 +20,7 @@ import CalendarSidebar from "./CalendarSidebar";
 import EventPopover from "./EventPopover";
 import EventActionsMenu from "./EventActionsMenu";
 import SearchResults from "./SearchResults";
+import PrintCalendarDialog from "./PrintCalendarDialog";
 import EventEditor, { EventEditorTarget } from "./EventEditor";
 import { makeDaysView, makeWorkWeekView } from "./WorkWeekView";
 import { calendarColor, eventMoved, loadCalendarGroups, loadCalendars, loadEvents, makeSelectCalendarEvents, selectCalendarLoadFailed, selectCalendarLoading, setView, updateCalendarPrefs, updateEvent } from "../calendarSlice";
@@ -105,6 +106,7 @@ const CalendarView = () => {
   const gridScroll = useRef<number | null>(null);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [search, setSearch] = useState("");
+  const [printing, setPrinting] = useState(false);
 
   // Seven columns don't fit a phone
   const preferredView: CalendarViewName = isMobile && (storedView === "week" || storedView === "work_week") ? "day" : storedView;
@@ -325,7 +327,7 @@ const CalendarView = () => {
     { key: "3", handler: () => go("week", date) },
     { key: "4", handler: () => go("month", date) },
     { key: "5", handler: () => go("agenda", date) },
-  ], !editor);
+  ], !editor && !printing);
 
   const dark = theme.palette.mode === "dark";
   const cssVars = {
@@ -413,7 +415,7 @@ const CalendarView = () => {
         {loading && <CircularProgress size={16} />}
         <Box sx={{ flex: 1 }} />
         <Tooltip title={t("Print")}>
-          <IconButton size="small" onClick={() => window.print()} aria-label={t("Print")}><Print fontSize="small" /></IconButton>
+          <IconButton size="small" onClick={() => setPrinting(true)} aria-label={t("Print")} aria-haspopup="dialog"><Print fontSize="small" /></IconButton>
         </Tooltip>
         {canSplit && (
           <Tooltip title={t("Split view")}>
@@ -521,6 +523,7 @@ const CalendarView = () => {
         />
       )}
       {editor && <EventEditor target={editor} onClose={() => setEditor(null)} />}
+      {printing && <PrintCalendarDialog shown={shown} timeFormat={timeFormat} onClose={() => setPrinting(false)} />}
       {calendarsLoaded && calendars.length === 0 && (
         <Typography sx={{ p: 2 }} color="text.secondary">{t("No calendars found")}</Typography>
       )}
