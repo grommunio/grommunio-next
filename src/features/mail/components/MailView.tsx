@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // SPDX-FileCopyrightText: 2024 grommunio GmbH
 
-import { Box, CircularProgress, Drawer, useMediaQuery } from "@mui/material";
+import { Box, Button, CircularProgress, Drawer, Typography, useMediaQuery } from "@mui/material";
 import { useTheme } from "@mui/material/styles";
-import { MailOutline } from "@mui/icons-material";
+import { EditOutlined, MailOutline } from "@mui/icons-material";
 import { KeyboardEvent, MouseEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useLocation, useNavigate, useParams } from "react-router-dom";
@@ -30,10 +30,10 @@ import {
   selectedRowId as findSelectedRow,
 } from "../conversations";
 import { flagForPreset, folderSlug, isFlagSet } from "../utils";
-import { clampWidth, FOLDER_PANE_WIDTH, LIST_WIDTH } from "../prefs";
+import { clampWidth, FOLDER_PANE_BREAKPOINT, FOLDER_PANE_WIDTH, LIST_HEIGHT, LIST_WIDTH, READING_PANE_MIN } from "../prefs";
 import { makeSelectConversationGroups, makeSelectListMessages } from "../selectors";
 import {
-  clearSearchLists, clearSelection, deleteConfirmClosed, deleteMessages, findFolder, findWellKnownFolder, listKey, loadCategories,
+  clearSearchLists, clearSelection, composeMinimized, deleteConfirmClosed, deleteMessages, findFolder, findWellKnownFolder, listKey, loadCategories,
   loadChildFolders, loadFolders, loadMessageDetails, loadMessages, loadMoreMessages, moveMessages, requestDelete, revalidateList,
   setListFilter, setListSort, setSelection, startCompose, syncFolder, toggleSelection, togglePinned, updateMessages, updatePrefs,
 } from "../mailSlice";
@@ -63,6 +63,8 @@ const MailView = () => {
   const location = useLocation();
   const params = useParams<{ folder?: string; messageId?: string }>();
   const isMobile = useMediaQuery(theme.breakpoints.down("md"));
+  // Three panes do not fit, the folders open as a drawer
+  const folderDrawerOnly = useMediaQuery(`(max-width:${FOLDER_PANE_BREAKPOINT - 0.05}px)`);
   const { setQuery } = useSearchContext();
 
   // Narrow selectors, the whole slice would re-render on every change
@@ -72,11 +74,12 @@ const MailView = () => {
   const selection = useTypeSelector(state => state.mail.selection);
   const pinned = useTypeSelector(state => state.mail.pinned);
   const compose = useTypeSelector(state => state.mail.compose);
+  const composeOpen = Boolean(compose && !compose.minimized);
   const deleteConfirm = useTypeSelector(state => state.mail.deleteConfirm);
   const [search, setSearch] = useState("");
   const focusedTab = prefs.focusedTab;
   // Widths while a splitter is dragged, the prefs are written on release
-  const [resizing, setResizing] = useState<{ folderPaneWidth?: number; listWidth?: number }>({});
+  const [resizing, setResizing] = useState<{ folderPaneWidth?: number; listWidth?: number; listHeight?: number }>({});
   const [contextMenu, setContextMenu] = useState<{ position: { top: number; left: number }; ids: string[] } | null>(null);
   const [more, setMore] = useState<{ anchor: HTMLElement; id: string; bodyHtml?: string } | null>(null);
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(new Set());
@@ -251,8 +254,16 @@ const MailView = () => {
   }, [navigate, setQuery]);
 
   // Refs keep the memoised list items stable
-  const latest = useRef({ rows, selectedRowId, selection, folder, openMessage });
-  latest.current = { rows, selectedRowId, selection, folder, openMessage };
+  const latest = useRef({ rows, selectedRowId, selection, folder, openMessage, messageId });
+  latest.current = { rows, selectedRowId, selection, folder, openMessage, messageId };
+
+  // Reading another message keeps the one being written as a bar below the reading pane
+  const setComposeAside = (openedId: string) => {
+    const current = store.getState().mail.compose;
+    if (!current || current.minimized || current.status === "creating" || current.status === "sending") return;
+    if (openedId === latest.current.messageId) return;
+    dispatch(composeMinimized(true));
+  };
 
   // Row a Shift range starts at: the one last clicked, toggled or opened
   const anchor = useRef<string | null>(null);
@@ -296,6 +307,7 @@ const MailView = () => {
       return;
     }
     setChildSelected(true);
+    setComposeAside(message.id!);
     openMessage(message.id!);
   }, []);
 
@@ -309,6 +321,7 @@ const MailView = () => {
     anchor.current = conversationRowId(group.id);
     if (selection.length) dispatch(clearSelection());
     setChildSelected(false);
+    setComposeAside(group.latest.id!);
     openMessage(group.latest.id!);
   }, []);
 
@@ -317,6 +330,7 @@ const MailView = () => {
     anchor.current = row.id;
     if (latest.current.selection.length) dispatch(clearSelection());
     setChildSelected(row.kind === "message" && Boolean(row.nested));
+    setComposeAside(rowMessage(row).id!);
     latest.current.openMessage(rowMessage(row).id!, true);
   }, []);
 
@@ -470,10 +484,10 @@ const MailView = () => {
     { key: "ArrowUp", handler: () => moveSelection(-1) },
     { key: "a", ctrl: true, handler: () => handleCheckAll(true) },
     { key: "Escape", handler: () => { dispatch(clearSelection()); if (search) resetSearch(); } },
-  ], !compose && !contextMenu && !more && !deleteConfirm);
+  ], !composeOpen && !contextMenu && !more && !deleteConfirm);
 
-  const paneOpen = Boolean(messageId || compose);
-  const showFolderPane = prefs.folderPaneVisible && !isMobile;
+  const paneOpen = Boolean(messageId || composeOpen);
+  const showFolderPane = prefs.folderPaneVisible && !folderDrawerOnly;
   const showList = !isMobile || !paneOpen;
   const showPane = prefs.readingPane !== "off" ? (!isMobile || paneOpen) : paneOpen;
   const paneVertical = prefs.readingPane === "bottom" && !isMobile;
@@ -482,18 +496,27 @@ const MailView = () => {
   const listWidth = clampWidth(resizing.listWidth ?? prefs.listWidth, LIST_WIDTH);
   // Next to the reading pane the list has a width of its own
   const listResizable = !isMobile && prefs.readingPane === "right";
-  const commitWidths = (widths: { folderPaneWidth?: number; listWidth?: number }) => {
+  const listHeight = clampWidth(resizing.listHeight ?? prefs.listHeight, LIST_HEIGHT);
+  const commitWidths = (widths: { folderPaneWidth?: number; listWidth?: number; listHeight?: number }) => {
     dispatch(updatePrefs(widths));
     setResizing({});
   };
 
   const folderPane = <FolderPane selectedId={folder?.id} onSelect={handleSelectFolder} />;
 
-  const readingPane = (
-    <Box sx={{ flex: 1, minWidth: 0, minHeight: 0, display: "flex", flexDirection: "column", bgcolor: "background.paper" }}>
-      {compose ? (
-        <Compose fullscreen={composeFullscreen} onToggleFullscreen={() => setComposeFullscreen(!composeFullscreen)} />
-      ) : selectedMessage && conversationPane ? (
+  // A reply is written below the mail it answers
+  const replyBelow = composeOpen && !isMobile && !composeFullscreen && prefs.readingPane !== "bottom" && Boolean(selectedMessage) &&
+    compose?.mode !== "new" && compose?.mode !== "draft" && compose?.originalId === selectedMessage?.id;
+
+  const continueWriting = () => {
+    const original = compose?.originalId;
+    dispatch(composeMinimized(false));
+    if (original && original !== messageId && store.getState().mail.messages[original]) openMessage(original);
+  };
+
+  const messagePane = (
+    <>
+      {selectedMessage && conversationPane ? (
         <ConversationView
           message={selectedMessage}
           currentFolderId={folder?.id || undefined}
@@ -516,6 +539,31 @@ const MailView = () => {
       ) : (
         <EmptyState icon={<MailOutline />} title={t("Select an item to read")} description={t("Nothing is selected")} />
       )}
+    </>
+  );
+
+  const readingPane = (
+    <Box sx={{ flex: 1, minWidth: 0, minHeight: 0, display: "flex", flexDirection: "column", bgcolor: "background.paper" }}>
+      {(!composeOpen || replyBelow) && (
+        <Box key="message" sx={{ flex: replyBelow ? "0 1 38%" : 1, minHeight: replyBelow ? 120 : 0, display: "flex", flexDirection: "column" }}>
+          {messagePane}
+        </Box>
+      )}
+      {composeOpen && (
+        <Box key="compose" sx={{ flex: 1, minHeight: 0, borderTop: replyBelow ? 1 : 0, borderColor: "divider" }}>
+          <Compose fullscreen={composeFullscreen} onToggleFullscreen={() => setComposeFullscreen(!composeFullscreen)} />
+        </Box>
+      )}
+      {compose?.minimized && (
+        <Box sx={{ display: "flex", alignItems: "center", gap: 1, px: 2, py: 0.5, borderTop: 1, borderColor: "divider", bgcolor: "action.hover", flexShrink: 0 }}>
+          <EditOutlined fontSize="small" color="action" />
+          <Typography variant="body2" noWrap sx={{ flex: 1, minWidth: 0 }}>
+            <Box component="span" sx={{ color: "error.main", mr: 0.5 }}>[{t("Draft")}]</Box>
+            {compose.initial.subject || t("(No subject)")}
+          </Typography>
+          <Button size="small" onClick={continueWriting}>{t("Continue writing")}</Button>
+        </Box>
+      )}
     </Box>
   );
 
@@ -529,7 +577,7 @@ const MailView = () => {
         ids={targetIds}
         replyIds={replyIds}
         onNewMessage={() => dispatch(startCompose({ mode: "new" }))}
-        onToggleFolders={() => isMobile ? setFolderDrawer(true) : dispatch(updatePrefs({ folderPaneVisible: !prefs.folderPaneVisible }))}
+        onToggleFolders={() => folderDrawerOnly ? setFolderDrawer(true) : dispatch(updatePrefs({ folderPaneVisible: !prefs.folderPaneVisible }))}
         bodyHtml={bodyFor(targetIds)}
         onFindFromSender={handleFindFromSender}
       />
@@ -548,19 +596,20 @@ const MailView = () => {
             onCommit={width => commitWidths({ folderPaneWidth: width })}
           />
         )}
-        {isMobile && (
+        {folderDrawerOnly && (
           <Drawer open={folderDrawer} onClose={() => setFolderDrawer(false)} PaperProps={{ sx: { width: 280 } }}>
             <Box component="nav" aria-label={t("Folders")} sx={{ height: "100%" }}>{folderPane}</Box>
           </Drawer>
         )}
-        {compose && composeFullscreen ? readingPane : (
+        {composeOpen && composeFullscreen ? readingPane : (
           <Box sx={{ display: "flex", flex: 1, minWidth: 0, flexDirection: paneVertical ? "column" : "row" }}>
             {showList && (
               <Box sx={{
                 width: listResizable ? listWidth : "100%",
-                // The reading pane keeps some room in narrow windows
-                maxWidth: listResizable ? "calc(100% - 240px)" : undefined,
-                height: paneVertical ? "45%" : "100%",
+                // The reading pane keeps its room in narrow windows
+                maxWidth: listResizable ? `calc(100% - ${READING_PANE_MIN.width}px)` : undefined,
+                height: paneVertical ? listHeight : "100%",
+                maxHeight: paneVertical ? `calc(100% - ${READING_PANE_MIN.height}px)` : undefined,
                 flexShrink: 0,
                 borderRight: paneVertical ? 0 : 1,
                 borderBottom: paneVertical ? 1 : 0,
@@ -613,6 +662,16 @@ const MailView = () => {
                 limits={LIST_WIDTH}
                 onChange={width => setResizing({ listWidth: width })}
                 onCommit={width => commitWidths({ listWidth: width })}
+              />
+            )}
+            {showList && paneVertical && (
+              <PaneSplitter
+                horizontal
+                label={t("Resize message list")}
+                value={listHeight}
+                limits={LIST_HEIGHT}
+                onChange={height => setResizing({ listHeight: height })}
+                onCommit={height => commitWidths({ listHeight: height })}
               />
             )}
             {showPane && readingPane}
