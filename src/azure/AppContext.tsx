@@ -47,6 +47,10 @@ export type AppContext = {
   signIn: () => Promise<void>;
   signInAgain: () => Promise<void>;
   signOut: () => Promise<void>;
+  // Accounts signed in to in this browser, without the current one
+  otherAccounts: AccountInfo[];
+  // Without an id the sign-in service asks which account to use
+  switchAccount: (homeAccountId?: string) => Promise<void>;
   displayError: (message: string, debug?: string) => void;
   clearError: () => void;
   authProvider?: AuthenticationProvider;
@@ -62,6 +66,8 @@ const appContext = createContext<AppContext>({
   signIn: async () => undefined,
   signInAgain: async () => undefined,
   signOut: async () => undefined,
+  otherAccounts: [],
+  switchAccount: async () => undefined,
   displayError: () => undefined,
   clearError: () => undefined,
   authProvider: undefined,
@@ -258,6 +264,40 @@ function useProvideAppContext(): AppContext {
     }
   }, [instance, config, authProvider]);
 
+  const switchAccount = useCallback(async (homeAccountId?: string) => {
+    const current = authProvider.pinnedAccountId;
+    // The other mailbox must not start with this one's folders and caches
+    const leave = () => {
+      clearUserStorage(current);
+      forgetLocations();
+    };
+    const reload = () => {
+      leave();
+      window.location.assign(import.meta.env.BASE_URL);
+    };
+    const target = homeAccountId ? instance.getAccount({ homeAccountId }) : null;
+    if (target) {
+      instance.setActiveAccount(target);
+      reload();
+      return;
+    }
+    const request = { scopes: config.scopes, prompt: 'select_account' };
+    if (config.interactionType === 'popup') {
+      const result = await instance.loginPopup(config.silentRedirectUri ? { ...request, redirectUri: config.silentRedirectUri } : request);
+      if (result.account.homeAccountId === current) return;
+      instance.setActiveAccount(result.account);
+      reload();
+    } else {
+      await instance.loginRedirect({ ...request, onRedirectNavigate: () => { leave(); } });
+    }
+  }, [instance, config, authProvider]);
+
+  const otherAccounts = useMemo(
+    () => accounts.filter(account => account.homeAccountId !== authProvider.pinnedAccountId),
+    // The pinned account is set while the user loads
+    [accounts, authProvider, user]
+  );
+
   return {
     user,
     error,
@@ -268,6 +308,8 @@ function useProvideAppContext(): AppContext {
     signIn,
     signInAgain,
     signOut,
+    otherAccounts,
+    switchAccount,
     displayError,
     clearError,
     authProvider,

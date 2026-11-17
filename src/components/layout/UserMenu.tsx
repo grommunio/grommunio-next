@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // SPDX-FileCopyrightText: 2024 grommunio GmbH
 
-import { Avatar, Box, Divider, IconButton, ListItemIcon, Menu, MenuItem, Tooltip, Typography } from "@mui/material";
-import { Logout, ManageAccountsOutlined, OpenInNew } from "@mui/icons-material";
+import { Avatar, Box, Divider, IconButton, ListItemIcon, ListItemText, Menu, MenuItem, Tooltip, Typography } from "@mui/material";
+import { Logout, ManageAccountsOutlined, OpenInNew, PersonAddAltOutlined } from "@mui/icons-material";
 import { MouseEvent, useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useAppContext } from "../../azure/AppContext";
@@ -56,6 +56,16 @@ const UserMenu = ({ onSettings }: { onSettings: () => void }) => {
     });
   };
 
+  const switchAccount = (homeAccountId?: string) => {
+    close();
+    app.switchAccount(homeAccountId).catch(err => {
+      // Closing the sign-in window is not a failure
+      if (err?.errorCode === "user_cancelled") return;
+      console.error(err);
+      dispatch(pushAlert({ message: "Switching the account did not work. Please try again.", severity: "error" }));
+    });
+  };
+
   const open = (e: MouseEvent<HTMLElement>) => setAnchor(e.currentTarget);
   const close = () => setAnchor(null);
 
@@ -90,6 +100,20 @@ const UserMenu = ({ onSettings }: { onSettings: () => void }) => {
           {t("My Microsoft account")}
         </MenuItem>
       )}
+      <Divider />
+      {/* t("Switching the account did not work. Please try again.") */}
+      {app.otherAccounts.map(account => (
+        <MenuItem key={account.homeAccountId} onClick={() => switchAccount(account.homeAccountId)}>
+          <ListItemIcon>
+            <Avatar sx={{ width: 24, height: 24, bgcolor: avatarColor(account.username || account.name || ""), fontSize: 11 }}>{initialsOf(account.name || account.username)}</Avatar>
+          </ListItemIcon>
+          <ListItemText primary={account.name || account.username} secondary={account.name ? account.username : undefined} primaryTypographyProps={{ noWrap: true }} secondaryTypographyProps={{ noWrap: true }} />
+        </MenuItem>
+      ))}
+      <MenuItem onClick={() => switchAccount()}>
+        <ListItemIcon><PersonAddAltOutlined fontSize="small" /></ListItemIcon>
+        {t("Sign in with another account")}
+      </MenuItem>
       <Divider />
       {/* t("Signing out did not work. Please try again.") */}
       <MenuItem onClick={signOut}>
