@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: 2024 grommunio GmbH
 
 import { Box, Button, Checkbox, Collapse, Divider, IconButton, InputBase, ListItemIcon, ListItemText, Menu, MenuItem, Tooltip, Typography } from "@mui/material";
-import { Add, CreateNewFolderOutlined, DeleteOutline, DriveFileRenameOutline, ErrorOutline, ExpandMore, ChevronRight, MoreHoriz, Palette, PersonAddAlt1Outlined, Share } from "@mui/icons-material";
+import { Add, CreateNewFolderOutlined, FileUploadOutlined, DeleteOutline, DriveFileRenameOutline, ErrorOutline, ExpandMore, ChevronRight, MoreHoriz, Palette, PersonAddAlt1Outlined, Share } from "@mui/icons-material";
 import { DateCalendar } from "@mui/x-date-pickers/DateCalendar";
 import { LocalizationProvider } from "@mui/x-date-pickers/LocalizationProvider";
 import { AdapterDayjs } from "@mui/x-date-pickers/AdapterDayjs";
@@ -14,7 +14,9 @@ import type { Calendar } from "microsoft-graph";
 import { useTypeDispatch, useTypeSelector } from "../../../store";
 import { CALENDAR_COLORS, calendarColor, CalendarSection, createCalendar, createCalendarGroup, deleteCalendar, deleteCalendarGroup, groupCalendars, removeSharedCalendar, renameCalendarGroup, setSharedCalendarColor, toggleCalendarVisible, updateCalendar } from "../calendarSlice";
 import { isSharedCalendarId } from "../prefs";
+import { isPersonalAccount } from "../account";
 import AddSharedCalendarDialog from "./AddSharedCalendarDialog";
+import ImportCalendarDialog from "./ImportCalendarDialog";
 import { dayjs, Dayjs } from "../dates";
 import ConfirmDialog from "../../../components/common/ConfirmDialog";
 import ShareCalendarDialog from "./ShareCalendarDialog";
@@ -52,7 +54,12 @@ const CalendarSidebar = ({ date, onDateChange, shown }: CalendarSidebarProps) =>
   const theme = useTheme();
   const dispatch = useTypeDispatch();
   const { calendars, groups, visibleCalendarIds, prefs, calendarErrors } = useTypeSelector(state => state.calendar);
+  const ownAddress = useTypeSelector(state => state.session.me.mail || state.session.me.userPrincipalName);
+  // Personal accounts get shared calendars in their own groups once they accept the invitation
+  const canOpenShared = !isPersonalAccount(ownAddress);
   const [sharedOpen, setSharedOpen] = useState(true);
+  const [addMenu, setAddMenu] = useState<HTMLElement | null>(null);
+  const [importing, setImporting] = useState(false);
   const [addingShared, setAddingShared] = useState(false);
   const sections = useMemo(() => groupCalendars(groups, calendars.filter(c => !isSharedCalendarId(c.id))), [groups, calendars]);
   const sharedCalendars = calendars.filter(c => isSharedCalendarId(c.id));
@@ -221,24 +228,39 @@ const CalendarSidebar = ({ date, onDateChange, shown }: CalendarSidebarProps) =>
           <InputBase autoFocus placeholder={t("Group name")} value={editingGroup.value} onChange={e => setEditingGroup({ value: e.target.value })} onKeyDown={onGroupKey} onBlur={commitGroup} sx={{ flex: 1, fontSize: 14, px: 0.5, border: 1, borderColor: "primary.main", borderRadius: 1 }} />
         </Box>
       )}
-      <Box sx={{ display: "flex", alignItems: "center", px: 1, py: 0.5, mt: 1 }}>
-        <IconButton size="small" onClick={() => setSharedOpen(!sharedOpen)} aria-label={sharedOpen ? t("Collapse") : t("Expand")}>
-          {sharedOpen ? <ExpandMore fontSize="small" /> : <ChevronRight fontSize="small" />}
-        </IconButton>
-        <Typography variant="subtitle2" sx={{ flex: 1 }}>{t("Shared calendars")}</Typography>
-        <Tooltip title={t("Add a shared calendar")}>
-          <IconButton size="small" onClick={() => setAddingShared(true)} aria-label={t("Add a shared calendar")}><PersonAddAlt1Outlined fontSize="small" /></IconButton>
-        </Tooltip>
-      </Box>
-      <Collapse in={sharedOpen}>
-        {sharedCalendars.map(renderCalendar)}
-        {sharedCalendars.length === 0 && (
-          <Typography variant="caption" color="text.secondary" sx={{ display: "block", px: 2.5, py: 0.5 }}>{t("Open calendars that others shared with you.")}</Typography>
-        )}
-      </Collapse>
+      {(canOpenShared || sharedCalendars.length > 0) && (
+        <>
+          <Box sx={{ display: "flex", alignItems: "center", px: 1, py: 0.5, mt: 1 }}>
+            <IconButton size="small" onClick={() => setSharedOpen(!sharedOpen)} aria-label={sharedOpen ? t("Collapse") : t("Expand")}>
+              {sharedOpen ? <ExpandMore fontSize="small" /> : <ChevronRight fontSize="small" />}
+            </IconButton>
+            <Typography variant="subtitle2" sx={{ flex: 1 }}>{t("Shared calendars")}</Typography>
+            {canOpenShared && (
+              <Tooltip title={t("Add a shared calendar")}>
+                <IconButton size="small" onClick={() => setAddingShared(true)} aria-label={t("Add a shared calendar")}><PersonAddAlt1Outlined fontSize="small" /></IconButton>
+              </Tooltip>
+            )}
+          </Box>
+          <Collapse in={sharedOpen}>
+            {sharedCalendars.map(renderCalendar)}
+            {sharedCalendars.length === 0 && (
+              <Typography variant="caption" color="text.secondary" sx={{ display: "block", px: 2.5, py: 0.5 }}>{t("Open calendars that others shared with you.")}</Typography>
+            )}
+          </Collapse>
+        </>
+      )}
       <Box sx={{ flex: 1 }} />
       <Divider />
-      <Button startIcon={<Add />} onClick={() => addCalendar(sections.find(section => section.isDefault) || sections[0])} sx={{ m: 1, justifyContent: "flex-start", color: "text.secondary" }}>{t("Add calendar")}</Button>
+      <Button startIcon={<Add />} onClick={e => setAddMenu(e.currentTarget)} aria-haspopup="menu" sx={{ m: 1, justifyContent: "flex-start", color: "text.secondary" }}>{t("Add calendar")}</Button>
+
+      <Menu anchorEl={addMenu} open={Boolean(addMenu)} onClose={() => setAddMenu(null)}>
+        <MenuItem onClick={() => { addCalendar(sections.find(section => section.isDefault) || sections[0]); setAddMenu(null); }}>
+          <ListItemIcon><Add fontSize="small" /></ListItemIcon><ListItemText>{t("Create blank calendar")}</ListItemText>
+        </MenuItem>
+        <MenuItem onClick={() => { setImporting(true); setAddMenu(null); }}>
+          <ListItemIcon><FileUploadOutlined fontSize="small" /></ListItemIcon><ListItemText>{t("Upload from file")}</ListItemText>
+        </MenuItem>
+      </Menu>
 
       <Menu anchorEl={groupMenu?.anchor} open={Boolean(groupMenu)} onClose={() => setGroupMenu(null)}>
         <MenuItem onClick={() => { setEditingGroup({ value: "" }); setGroupMenu(null); }}>
@@ -306,6 +328,7 @@ const CalendarSidebar = ({ date, onDateChange, shown }: CalendarSidebarProps) =>
       />
       {sharing && <ShareCalendarDialog calendar={sharing} onClose={() => setSharing(null)} />}
       <AddSharedCalendarDialog open={addingShared} onClose={() => setAddingShared(false)} />
+      {importing && <ImportCalendarDialog onClose={() => setImporting(false)} />}
     </Box>
   );
 };

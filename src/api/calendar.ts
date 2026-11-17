@@ -3,7 +3,7 @@
 
 import { PageCollection } from "@microsoft/microsoft-graph-client";
 import { Attachment, Calendar, CalendarGroup, CalendarPermission, Event, FileAttachment, ScheduleInformation } from "microsoft-graph";
-import { del, get, getAll, patch, post } from "./graph";
+import { batch, del, get, getAll, patch, post } from "./graph";
 import { EventReponseType } from "../types/calendar";
 import { fileToBase64 } from "../utils";
 
@@ -12,7 +12,7 @@ export const EVENT_SELECT = [
   "attendees", "location", "locations", "recurrence", "seriesMasterId", "type", "showAs", "sensitivity",
   "importance", "categories", "responseStatus", "responseRequested", "hideAttendees", "isReminderOn",
   "reminderMinutesBeforeStart", "hasAttachments", "webLink", "onlineMeeting", "isOnlineMeeting",
-  "onlineMeetingUrl", "iCalUId", "lastModifiedDateTime", "originalStartTimeZone", "originalEndTimeZone",
+  "onlineMeetingUrl", "iCalUId", "lastModifiedDateTime", "originalStartTimeZone", "originalEndTimeZone", "allowNewTimeProposals",
 ];
 
 const eventsBase = (calendarId?: string) => calendarId ? `/me/calendars/${calendarId}/events` : "/me/events";
@@ -89,6 +89,12 @@ export async function getEventInstanceIds(masterId: string, start: string, end: 
 
 export async function postEvent(newEvent: Event, calendarId: string | undefined, timeZone?: string): Promise<Event> {
   return post<Event>(eventsBase(calendarId), newEvent, { headers: timeZoneHeaders(timeZone) });
+}
+
+// Creates many events at once and returns how many of them the server took
+export async function postEvents(calendarId: string, events: Event[]): Promise<number> {
+  const responses = await batch(events.map((body, index) => ({ id: String(index + 1), method: "POST" as const, url: `/me/calendars/${calendarId}/events`, body })));
+  return responses.filter(r => r.status >= 200 && r.status < 300).length;
 }
 
 export async function patchEvent(event: Event, timeZone?: string): Promise<Event> {

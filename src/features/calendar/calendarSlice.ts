@@ -245,6 +245,26 @@ export const loadSearchEvents = createAsyncThunk<Record<string, Event[]>, { star
   },
 );
 
+export const importEvents = createAsyncThunk<{ imported: number; failed: number }, { calendarId: string; events: Event[] }, ThunkApi>(
+  "calendar/importEvents",
+  async ({ calendarId, events }, { dispatch, rejectWithValue }) => {
+    let imported: number;
+    try {
+      imported = await api.postEvents(calendarId, events);
+    } catch (err) {
+      dispatch(pushAlertStack({ message: errorMessage(err), severity: "error" }));
+      return rejectWithValue(errorMessage(err));
+    }
+    const failed = events.length - imported;
+    if (failed) dispatch(pushAlertStack({ message: "{{imported}} events imported, {{failed}} could not be imported", params: { imported, failed }, severity: "warning" }));
+    else dispatch(pushAlertStack({ message: "{{imported}} events imported", params: { imported }, severity: "success" }));
+    // t("{{imported}} events imported, {{failed}} could not be imported")
+    // t("{{imported}} events imported")
+    if (imported) dispatch(refreshEvents());
+    return { imported, failed };
+  },
+);
+
 // For series changes, only the server can expand the occurrences
 export const refreshEvents = createAsyncThunk<void, void, ThunkApi>(
   "calendar/refreshEvents",

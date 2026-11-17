@@ -1,12 +1,13 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { combineReducers, configureStore } from "@reduxjs/toolkit";
-import calendarReducer, { addSharedCalendar, ALREADY_OPEN, createEvent, deleteEvent, deleteFollowing, loadEvents, moveToCalendar, respondToEvent, splitSeries, updateEvent } from "../calendarSlice";
+import calendarReducer, { addSharedCalendar, ALREADY_OPEN, createEvent, deleteEvent, deleteFollowing, importEvents, loadEvents, moveToCalendar, respondToEvent, splitSeries, updateEvent } from "../calendarSlice";
 import alertsReducer from "../../alerts/alertsSlice";
 import * as calendarApi from "../../../api/calendar";
 import { EventReponseType } from "../../../types/calendar";
 
 vi.mock("../../../api/calendar", () => ({
   postEvent: vi.fn(),
+  postEvents: vi.fn(),
   patchEvent: vi.fn(),
   addEventFileAttachment: vi.fn(),
   copyFileAttachment: vi.fn(),
@@ -288,5 +289,22 @@ describe("calendar thunks", () => {
     expect(state.events.cal.map(e => e.id)).toEqual(["e1"]);
     expect(state.calendarErrors).toEqual({ broken: "throttled" });
     expect(state.loading).toEqual({});
+  });
+
+  it("reports how many imported events failed", async () => {
+    const store = makeStore();
+    api.postEvents.mockResolvedValue(2);
+    const result = await store.dispatch(importEvents({ calendarId: "cal", events: [{ subject: "a" }, { subject: "b" }, { subject: "c" }] }) as any);
+    expect(result.payload).toEqual({ imported: 2, failed: 1 });
+    expect(api.postEvents).toHaveBeenCalledWith("cal", [{ subject: "a" }, { subject: "b" }, { subject: "c" }]);
+    expect(store.getState().alerts.stack.at(-1)).toMatchObject({ severity: "warning", params: { imported: 2, failed: 1 } });
+  });
+
+  it("rejects an import the server refused as a whole", async () => {
+    const store = makeStore();
+    api.postEvents.mockRejectedValue(new Error("offline"));
+    const result = await store.dispatch(importEvents({ calendarId: "cal", events: [{ subject: "a" }] }) as any);
+    expect(importEvents.rejected.match(result)).toBe(true);
+    expect(store.getState().alerts.stack.at(-1)).toMatchObject({ severity: "error", message: "offline" });
   });
 });

@@ -1,10 +1,10 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import * as graph from "../../../api/graph";
-import { addEventFileAttachment, CALENDAR_SELECT, copyFileAttachment, createCalendarGroup, createUserCalendar, deleteCalendarGroup, getCalendarGroupCalendarIds, getCalendarView, patchCalendarGroup, getSharedCalendarView, MAX_ATTACHMENT_SIZE, patchEvent, postEvent } from "../../../api/calendar";
+import { addEventFileAttachment, CALENDAR_SELECT, copyFileAttachment, createCalendarGroup, createUserCalendar, deleteCalendarGroup, getCalendarGroupCalendarIds, getCalendarView, patchCalendarGroup, getSharedCalendarView, MAX_ATTACHMENT_SIZE, patchEvent, postEvent, postEvents } from "../../../api/calendar";
 
 vi.mock("../../../api/graph", async () => {
   const actual = await vi.importActual<typeof import("../../../api/graph")>("../../../api/graph");
-  return { ...actual, get: vi.fn(), getAll: vi.fn(), post: vi.fn(), patch: vi.fn(), del: vi.fn() };
+  return { ...actual, get: vi.fn(), getAll: vi.fn(), post: vi.fn(), patch: vi.fn(), del: vi.fn(), batch: vi.fn() };
 });
 
 const post = vi.mocked(graph.post);
@@ -72,5 +72,19 @@ describe("copyFileAttachment", () => {
     expect(post).toHaveBeenCalledWith("/me/events/e2/attachments", {
       "@odata.type": "#microsoft.graph.fileAttachment", name: "logo.png", contentType: "image/png", contentBytes: "eA==", contentId: "logo", isInline: true,
     });
+  });
+});
+
+describe("postEvents", () => {
+  beforeEach(() => vi.clearAllMocks());
+
+  it("creates the events in one batch and counts the ones that were taken", async () => {
+    vi.mocked(graph.batch).mockResolvedValue([{ id: "1", status: 201 }, { id: "2", status: 400 }, { id: "3", status: 0 }]);
+    expect(await postEvents("cal", [{ subject: "a" }, { subject: "b" }, { subject: "c" }])).toBe(1);
+    expect(graph.batch).toHaveBeenCalledWith([
+      { id: "1", method: "POST", url: "/me/calendars/cal/events", body: { subject: "a" } },
+      { id: "2", method: "POST", url: "/me/calendars/cal/events", body: { subject: "b" } },
+      { id: "3", method: "POST", url: "/me/calendars/cal/events", body: { subject: "c" } },
+    ]);
   });
 });

@@ -12,22 +12,8 @@ import RecipientField from "../../mail/components/RecipientField";
 import { isValidEmail } from "../../mail/utils";
 import { useTypeDispatch, useTypeSelector } from "../../../store";
 import { pushAlertStack } from "../../../features/alerts/alertsSlice";
-import { inviteRoles, isConsumerAddress, roleOptions, sameDomain } from "../eventUtils";
-import { getMsalInstance } from "../../../azure/msal";
-
-// The tenant every personal Microsoft account signs in to
-const CONSUMER_TENANT = "9188040d-6c67-4c5b-b112-36a304b66dad";
-
-// Personal mailboxes have no organization and no delegates
-function isPersonalAccount(address?: string | null): boolean {
-  try {
-    const tenant = getMsalInstance().getActiveAccount()?.tenantId;
-    if (tenant) return tenant === CONSUMER_TENANT;
-  } catch {
-    // Not signed in through MSAL, the address decides
-  }
-  return isConsumerAddress(address);
-}
+import { inviteRoles, roleOptions, sameDomain } from "../eventUtils";
+import { isPersonalAccount } from "../account";
 
 type ShareCalendarDialogProps = {
   calendar: Calendar;
