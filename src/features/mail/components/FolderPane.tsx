@@ -4,7 +4,7 @@
 import { Box, Button, CircularProgress, Divider, IconButton, InputBase, ListItemIcon, ListItemText, Menu, MenuItem, Skeleton, Tooltip, Typography } from "@mui/material";
 import { alpha } from "@mui/material/styles";
 import {
-  Add, ArchiveOutlined, ChevronRight, CreateNewFolderOutlined, DeleteOutline, DeleteSweepOutlined, DraftsOutlined,
+  Add, ArchiveOutlined, ChevronRight, ForumOutlined, ScheduleSendOutlined, CreateNewFolderOutlined, DeleteOutline, DeleteSweepOutlined, DraftsOutlined,
   DriveFileMoveOutlined, DriveFileRenameOutline, ExpandMore, FolderOutlined, InboxOutlined, MarkEmailReadOutlined, OutboxOutlined,
   PersonOutline, ReportGmailerrorredOutlined, SendOutlined, StarBorder, Star,
 } from "@mui/icons-material";
@@ -31,6 +31,8 @@ const FOLDER_ICONS: Record<WellKnownFolderName, typeof InboxOutlined> = {
   deleteditems: DeleteOutline,
   junkemail: ReportGmailerrorredOutlined,
   archive: ArchiveOutlined,
+  conversationhistory: ForumOutlined,
+  scheduled: ScheduleSendOutlined,
   outbox: OutboxOutlined,
   custom: FolderOutlined,
 };
@@ -42,6 +44,8 @@ const FOLDER_ICONS: Record<WellKnownFolderName, typeof InboxOutlined> = {
 // t("Deleted Items")
 // t("Junk Email")
 // t("Archive")
+// t("Conversation History")
+// t("Scheduled")
 // t("Outbox")
 export const FOLDER_LABELS: Record<WellKnownFolderName, string> = {
   inbox: "Inbox",
@@ -50,6 +54,8 @@ export const FOLDER_LABELS: Record<WellKnownFolderName, string> = {
   deleteditems: "Deleted Items",
   junkemail: "Junk Email",
   archive: "Archive",
+  conversationhistory: "Conversation History",
+  scheduled: "Scheduled",
   outbox: "Outbox",
   custom: "",
 };

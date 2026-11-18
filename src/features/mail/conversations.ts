@@ -29,7 +29,7 @@ export type ListRow =
   | { kind: "conversation"; id: string; group: ConversationGroup };
 
 // Always flat, as in Outlook
-const FLAT_FOLDERS: WellKnownFolderName[] = ["sentitems", "drafts", "outbox"];
+const FLAT_FOLDERS: WellKnownFolderName[] = ["sentitems", "drafts", "outbox", "scheduled"];
 
 export const conversationViewApplies = (enabled: boolean, folder: WellKnownFolderName | undefined, isSearch: boolean) =>
   enabled && !isSearch && !(folder && FLAT_FOLDERS.includes(folder));

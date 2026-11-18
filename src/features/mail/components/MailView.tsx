@@ -44,13 +44,12 @@ import {
 import { getMailFolder } from "../../../api/folders";
 import { pushAlertStack } from "../../../features/alerts/alertsSlice";
 import type { FavoritePerson, Inference, MailFilter, MailSort } from "../types";
-import type { ExtendedMailFolder, WellKnownFolderName } from "../../../types/messages";
+import { ExtendedMailFolder, WELL_KNOWN_FOLDERS } from "../../../types/messages";
 
 const SYNC_INTERVAL = 30000;
 const HIDDEN_SYNC_INTERVAL = 120000;
 const REVALIDATE_INTERVAL = 180000;
 
-const WELL_KNOWN: WellKnownFolderName[] = ["inbox", "drafts", "sentitems", "deleteditems", "junkemail", "archive", "outbox"];
 
 
 // Plural forms used by the delete confirmation:
@@ -101,7 +100,7 @@ const MailView = () => {
   const folder = useMemo(() => {
     const slug = params.folder;
     if (!slug) return undefined;
-    if (WELL_KNOWN.includes(slug as WellKnownFolderName)) return folders.find(f => f.wellKnownName === slug);
+    if ((WELL_KNOWN_FOLDERS as string[]).includes(slug)) return folders.find(f => f.wellKnownName === slug);
     return findFolder(folders, decodeURIComponent(slug));
   }, [folders, params.folder]);
   const inboxId = useMemo(() => findWellKnownFolder(folders, "inbox")?.id || undefined, [folders]);
@@ -141,7 +140,7 @@ const MailView = () => {
     if (!foldersLoaded || !slug || folder || resolving.current === slug) return;
     resolving.current = slug;
     const fallback = () => navigate("/mail/inbox", { replace: true });
-    if (WELL_KNOWN.includes(slug as WellKnownFolderName)) return fallback();
+    if ((WELL_KNOWN_FOLDERS as string[]).includes(slug)) return fallback();
     const reveal = async (id: string, depth: number): Promise<void> => {
       const info = await getMailFolder(id);
       const parentId = info.parentFolderId;

@@ -112,7 +112,8 @@ const MessageList = ({
   const sortable = (field: MailSortField) => !list || canSortBy(list, field);
   const selectionMode = selection.length > 0;
   const allChecked = messages.length > 0 && selection.length === messages.length;
-  const showRecipients = folder?.wellKnownName === "sentitems" || folder?.wellKnownName === "drafts" || folder?.wellKnownName === "outbox";
+  const showRecipients = folder?.wellKnownName === "sentitems" || folder?.wellKnownName === "drafts" || folder?.wellKnownName === "outbox" ||
+    folder?.wellKnownName === "scheduled";
   const pinnedSet = useMemo(() => new Set(pinned), [pinned]);
   const selectionSet = useMemo(() => new Set(selection), [selection]);
   const canGroup = conversationViewApplies(true, folder?.wellKnownName, isSearch);

@@ -3,18 +3,7 @@
 
 import { MailFolder } from "microsoft-graph";
 import { ApiError, batch, BatchRequest, del, get, getAll, patch, post } from "./graph";
-import { ExtendedMailFolder, WellKnownFolderName } from "../types/messages";
-
-// Order doubles as the folder pane order
-export const WELL_KNOWN_FOLDERS: WellKnownFolderName[] = [
-  "inbox",
-  "drafts",
-  "sentitems",
-  "deleteditems",
-  "junkemail",
-  "archive",
-  "outbox",
-];
+import { ExtendedMailFolder, WELL_KNOWN_FOLDERS, WellKnownFolderName } from "../types/messages";
 
 // Outlook hides these while they are empty
 const SYSTEM_FOLDERS = ["syncissues", "conflicts", "localfailures", "serverfailures"];
@@ -74,12 +63,12 @@ function decorate(folders: MailFolder[], wellKnown: Record<string, WellKnownFold
   }));
 }
 
-// Outbox and the sync issue folders only show up while they hold something
+// Outbox, Scheduled and the sync issue folders only show up while they hold something
 export function hideEmptySystemFolders(folders: ExtendedMailFolder[], system: ReadonlySet<string>): ExtendedMailFolder[] {
   const result: ExtendedMailFolder[] = [];
   folders.forEach(folder => {
     const children = folder.childFolders ? hideEmptySystemFolders(folder.childFolders, system) : folder.childFolders;
-    const hideable = folder.wellKnownName === "outbox" || system.has(folder.id!);
+    const hideable = folder.wellKnownName === "outbox" || folder.wellKnownName === "scheduled" || system.has(folder.id!);
     if (hideable && !folder.totalItemCount && !children?.length) return;
     const hidden = (folder.childFolders?.length || 0) - (children?.length || 0);
     result.push(hidden ? { ...folder, childFolders: children, childFolderCount: Math.max(0, (folder.childFolderCount || 0) - hidden) } : folder);
@@ -128,7 +117,7 @@ export async function getChildFolders(parentFolderId: string): Promise<ExtendedM
     expand: `childFolders($select=${FOLDER_SELECT.join(",")})`,
     top: 100,
   }).then(completeChildFolders);
-  return hideEmptySystemFolders(decorate(folders, {}), known.system);
+  return hideEmptySystemFolders(decorate(folders, known.wellKnown), known.system);
 }
 
 // Folders outside the loaded tree, like favorites in a collapsed branch. null: the folder is gone

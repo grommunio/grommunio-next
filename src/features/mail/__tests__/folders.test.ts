@@ -81,6 +81,19 @@ describe("folder listing", () => {
     expect(result[0].childFolders).toHaveLength(12);
   });
 
+  it("hides Scheduled while it is empty and names well-known folders below a parent", async () => {
+    api.batch.mockImplementation(async requests => requests.map(r => {
+      const name = r.url.match(/mailFolders\/([^?]+)/)![1];
+      const ids: Record<string, string> = { inbox: "inbox-id", scheduled: "sched-id", conversationhistory: "history-id" };
+      return ids[name] ? { id: r.id, status: 200, body: { id: ids[name] } } : { id: r.id, status: 404 };
+    }));
+    api.getAll.mockResolvedValueOnce([{ id: "inbox-id" }, { id: "sched-id", totalItemCount: 0 }] as any);
+    const { value } = await getMailFolders();
+    expect(value.map(f => f.id)).toEqual(["inbox-id"]);
+    api.getAll.mockResolvedValueOnce([{ id: "history-id" }, { id: "sched-id", totalItemCount: 2 }] as any);
+    expect((await getChildFolders("p")).map(f => f.wellKnownName)).toEqual(["conversationhistory", "scheduled"]);
+  });
+
   it("resolves single folders and marks missing ones", async () => {
     api.batch.mockResolvedValue([
       { id: "0", status: 200, body: { id: "a", displayName: "A" } },
