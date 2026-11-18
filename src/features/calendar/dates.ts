@@ -316,6 +316,19 @@ export function formatEventRange(start: Date, end: Date, allDay: boolean, timeFo
   return `${s.format("LL")} ${s.format(timeFormat)} – ${e.format("LL")} ${e.format(timeFormat)}`;
 }
 
+// The times as the zone the event was created in shows them, undefined when the local clock agrees
+export function originalZoneRange(event: Pick<Event, "start" | "end" | "isAllDay" | "originalStartTimeZone">, timeFormat = "LT"): string | undefined {
+  const zone = ianaTimeZone(event.originalStartTimeZone);
+  // Events created by other apps often just say UTC
+  if (event.isAllDay || !zone || zone === "UTC") return undefined;
+  const { start, end } = graphEventRange(event);
+  if (isNaN(start.getTime()) || utcOffsetLabel(zone, start) === utcOffsetLabel(browserTimeZone(), start)) return undefined;
+  const s = dayjs(start).tz(zone);
+  const e = dayjs(end).tz(zone);
+  const times = s.isSame(e, "day") ? `${s.format(timeFormat)} – ${e.format(timeFormat)}` : `${s.format("LL")} ${s.format(timeFormat)} – ${e.format("LL")} ${e.format(timeFormat)}`;
+  return `${times} (${zone.replace(/_/g, " ")}, ${utcOffsetLabel(zone, start)})`;
+}
+
 export function formatDuration(start: Date, end: Date): string {
   const minutes = dayjs(end).diff(dayjs(start), "minute");
   if (minutes < 60) return `${minutes} min`;

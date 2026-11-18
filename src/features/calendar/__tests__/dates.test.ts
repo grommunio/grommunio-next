@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { AGENDA_DAYS, applyWeekStart, formatDayRange, fromZoneWallTime, timeZoneOptions, toZoneWallTime, utcOffsetLabel, viewRange, weekNumber, dateToGraphDate, dayjs, formatDuration, formatEventRange, graphAllDayToDate, graphDateToDate, graphEventRange, ianaTimeZone, roundToStep, workWeekRange } from "../dates";
+import { AGENDA_DAYS, applyWeekStart, formatDayRange, fromZoneWallTime, timeZoneOptions, toZoneWallTime, utcOffsetLabel, viewRange, weekNumber, dateToGraphDate, dayjs, formatDuration, formatEventRange, graphAllDayToDate, graphDateToDate, graphEventRange, ianaTimeZone, originalZoneRange, roundToStep, workWeekRange } from "../dates";
 
 describe("graphDateToDate", () => {
   it("interprets wall clock times without zone as local time", () => {
@@ -203,5 +203,26 @@ describe("event time zones", () => {
     expect(utcOffsetLabel("UTC")).toBe("UTC+00:00");
     expect(utcOffsetLabel("Asia/Kolkata", new Date("2024-07-01T12:00:00Z"))).toBe("UTC+05:30");
     expect(utcOffsetLabel("America/New_York", new Date("2024-01-15T12:00:00Z"))).toBe("UTC-05:00");
+  });
+});
+
+describe("originalZoneRange", () => {
+  const local = Intl.DateTimeFormat().resolvedOptions().timeZone;
+  const start = new Date("2024-07-01T06:30:00Z");
+  // A zone whose clock differs from the local one
+  const zone = utcOffsetLabel(local, start) === "UTC+05:30" ? "Asia/Tokyo" : "Asia/Kolkata";
+  const windowsZone = zone === "Asia/Tokyo" ? "Tokyo Standard Time" : "India Standard Time";
+  const event = { start: { dateTime: "2024-07-01T06:30:00", timeZone: "UTC" }, end: { dateTime: "2024-07-01T07:30:00", timeZone: "UTC" } };
+
+  it("shows the times of the zone an event was created in", () => {
+    const range = originalZoneRange({ ...event, originalStartTimeZone: windowsZone }, "HH:mm");
+    expect(range).toBe(zone === "Asia/Tokyo" ? "15:30 – 16:30 (Asia/Tokyo, UTC+09:00)" : "12:00 – 13:00 (Asia/Kolkata, UTC+05:30)");
+  });
+
+  it("stays quiet for local, UTC, unknown and all-day events", () => {
+    expect(originalZoneRange({ ...event, originalStartTimeZone: local })).toBeUndefined();
+    expect(originalZoneRange({ ...event, originalStartTimeZone: "UTC" })).toBeUndefined();
+    expect(originalZoneRange({ ...event, originalStartTimeZone: "Nowhere" })).toBeUndefined();
+    expect(originalZoneRange({ ...event, isAllDay: true, originalStartTimeZone: windowsZone })).toBeUndefined();
   });
 });

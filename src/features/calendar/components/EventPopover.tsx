@@ -2,14 +2,14 @@
 // SPDX-FileCopyrightText: 2024 grommunio GmbH
 
 import { Box, Button, Chip, Divider, IconButton, Link, Menu, MenuItem, Popover, Tooltip, Typography } from "@mui/material";
-import { Close, DeleteOutline, Edit, EventAvailable, EventBusy, HelpOutline, LocationOnOutlined, LockOutlined, MoreHoriz, PendingOutlined, PeopleAltOutlined, Repeat, Schedule, Videocam } from "@mui/icons-material";
+import { Close, DeleteOutline, Edit, EventAvailable, EventBusy, HelpOutline, LocationOnOutlined, LockOutlined, MoreHoriz, PendingOutlined, PeopleAltOutlined, Public, Repeat, Schedule, Videocam } from "@mui/icons-material";
 import { useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useTypeDispatch, useTypeSelector } from "../../../store";
 import { deleteEvent, deleteFollowing, DeleteMode, loadEventDetails } from "../calendarSlice";
 import { deleteModeFor, safeHttpUrl, timePattern } from "../eventUtils";
 import { isSharedCalendarId } from "../prefs";
-import { formatEventRange, graphEventRange } from "../dates";
+import { formatEventRange, graphEventRange, originalZoneRange } from "../dates";
 import type { CalendarEvent } from "../types";
 import { presetColor } from "../../mail/categories";
 import ConfirmDialog from "../../../components/common/ConfirmDialog";
@@ -68,6 +68,7 @@ const EventPopover = ({ event: snapshot, anchorPosition, onClose, onEdit }: Even
   const attendees = event.attendees || [];
   const hasAttendees = attendees.length > 0;
   const deleteMode = deleteModeFor(event);
+  const originalZone = originalZoneRange(event, timeFormat);
   const joinUrl = safeHttpUrl(event.onlineMeeting?.joinUrl || event.onlineMeetingUrl);
 
   useEffect(() => {
@@ -127,6 +128,12 @@ const EventPopover = ({ event: snapshot, anchorPosition, onClose, onEdit }: Even
           <Schedule fontSize="small" />
           <Typography variant="body2">{formatEventRange(event.start_, event.end_, Boolean(event.isAllDay), timeFormat)}</Typography>
         </Box>
+        {originalZone && (
+          <Box sx={{ display: "flex", alignItems: "center", gap: 1.5, mt: 0.5, color: "text.secondary" }}>
+            <Public fontSize="small" />
+            <Typography variant="body2">{originalZone}</Typography>
+          </Box>
+        )}
         {recurring && (
           <Box sx={{ display: "flex", alignItems: "center", gap: 1.5, mt: 0.5, color: "text.secondary" }}>
             <Repeat fontSize="small" />
