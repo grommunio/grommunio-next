@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: 2020-2024 grommunio GmbH
 
 import { PageCollection } from "@microsoft/microsoft-graph-client";
-import { Attachment, EmailAddress, EventMessage, FileAttachment, Message, OutlookCategory } from "microsoft-graph";
+import { Attachment, EmailAddress, EventMessage, FileAttachment, ItemAttachment, Message, OutlookCategory } from "microsoft-graph";
 import { fileToBase64 } from "../utils";
 import { MessageCategory, MessageListParams } from "../types/messages";
 import { ApiError, batch, BatchRequest, BatchResponse, client, del, get, getAll, getBlob, getNextPage, getPage, normalizeError, odataString, Page, patch, post, quoteSearch, request } from "./graph";
@@ -365,6 +365,18 @@ export function isFileAttachment(attachment: Attachment): boolean {
 
 export async function getAttachment(messageId: string, attachmentId: string): Promise<FileAttachment> {
   return get<FileAttachment>(`/me/messages/${messageId}/attachments/${attachmentId}`);
+}
+
+export function isItemAttachment(attachment: Attachment): boolean {
+  return (attachment as { "@odata.type"?: string })["@odata.type"] === "#microsoft.graph.itemAttachment";
+}
+
+// The attached message, event or contact itself, the list only has its name
+export async function getItemAttachment(messageId: string, attachmentId: string): Promise<ItemAttachment> {
+  return get<ItemAttachment>(`/me/messages/${messageId}/attachments/${attachmentId}`, {
+    expand: "microsoft.graph.itemAttachment/item",
+    headers: HTML_BODY_HEADER,
+  });
 }
 
 export async function deleteAttachment(messageId: string, attachmentId: string): Promise<void> {
