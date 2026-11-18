@@ -10,8 +10,9 @@ import { selectInboxUnread } from "./selectors";
 import { senderName } from "./utils";
 import { pushAlertStack } from "../../features/alerts/alertsSlice";
 
-// Desktop notification while the tab is hidden, a toast otherwise
-export default function useMailNotifications(onOpen: (message: Message) => void) {
+// Desktop notification while the tab is hidden, a toast otherwise.
+// Windows that only show one message leave both and the title to the main one.
+export default function useMailNotifications(onOpen: (message: Message) => void, enabled = true) {
   const { t } = useTranslation();
   const dispatch = useTypeDispatch();
   const unread = useTypeSelector(selectInboxUnread);
@@ -21,12 +22,13 @@ export default function useMailNotifications(onOpen: (message: Message) => void)
   const desktop = useTypeSelector(state => state.mail.prefs.desktopNotifications);
 
   useEffect(() => {
+    if (!enabled) return;
     document.title = unread ? `(${unread}) grommunio Next` : "grommunio Next";
     return () => { document.title = "grommunio Next"; };
-  }, [unread]);
+  }, [unread, enabled]);
 
   useEffect(() => {
-    if (count === 0) return;
+    if (count === 0 || !enabled) return;
     const single = count === 1 && first;
     const subject = first?.subject || t("(No subject)");
 

@@ -2,12 +2,12 @@
 // SPDX-FileCopyrightText: 2024 grommunio GmbH
 
 import { Box, Button, Dialog, DialogActions, DialogContent, DialogTitle, Divider, IconButton, InputBase, ListItemIcon, ListItemText, Menu, MenuItem, TextField, Tooltip, Typography } from "@mui/material";
-import { Add, Check, DeleteOutline, LabelOutlined, Settings } from "@mui/icons-material";
+import { Add, Check, DeleteOutline, LabelOutlined, Settings, Star, StarBorder } from "@mui/icons-material";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { OutlookCategory } from "microsoft-graph";
 import { useTypeDispatch, useTypeSelector } from "../../../store";
-import { createCategory, deleteCategory, updateCategory } from "../mailSlice";
+import { createCategory, deleteCategory, toggleFavoriteCategory, updateCategory } from "../mailSlice";
 import { CATEGORY_PRESETS, needsOutline, presetColor } from "../categories";
 import { focusFirstItem } from "./MoveToMenu";
 import CategoryDot from "./CategoryDot";
@@ -27,6 +27,7 @@ const CategoryMenu = ({ anchorEl, anchorPosition, open, onClose, applied, onTogg
   const { t } = useTranslation();
   const dispatch = useTypeDispatch();
   const categories = useTypeSelector(state => state.mail.categories);
+  const favoriteCategories = useTypeSelector(state => state.mail.favoriteCategories);
   const [manage, setManage] = useState(false);
   const [newName, setNewName] = useState("");
   const [newColor, setNewColor] = useState("preset7");
@@ -123,30 +124,39 @@ const CategoryMenu = ({ anchorEl, anchorPosition, open, onClose, applied, onTogg
             </Tooltip>
           ))}
         </Box>
-        {categories.map(category => (
-          <Box key={category.id} sx={{ display: "flex", alignItems: "center", gap: 1, py: 0.5, borderBottom: 1, borderColor: "divider" }}>
-            <CategoryDot color={presetColor(category.color)} size={16} sx={{ mx: 0.5 }} />
-            <Typography sx={{ flex: 1 }} noWrap>{category.displayName}</Typography>
-            <TextField
-              select
-              size="small"
-              value={category.color || "none"}
-              onChange={e => dispatch(updateCategory({ id: category.id!, color: e.target.value }))}
-              SelectProps={{ renderValue: (v: unknown) => <CategoryDot color={presetColor(String(v))} /> }}
-              sx={{ width: 72 }}
-              inputProps={{ "aria-label": t("Color") }}
-            >
-              {/* Graph reports uncoloured categories as "none" */}
-              <MenuItem value="none"><CategoryDot color={presetColor("none")} /><Box component="span" sx={{ ml: 1 }}>{t("No color")}</Box></MenuItem>
-              {CATEGORY_PRESETS.map(p => (
-                <MenuItem key={p.preset} value={p.preset}><CategoryDot color={p.color} /><Box component="span" sx={{ ml: 1 }}>{t(p.label)}</Box></MenuItem>
-              ))}
-            </TextField>
-            <Tooltip title={t("Delete")}>
-              <IconButton size="small" onClick={() => dispatch(deleteCategory(category.id!))} aria-label={t("Delete")}><DeleteOutline fontSize="small" /></IconButton>
-            </Tooltip>
-          </Box>
-        ))}
+        {categories.map(category => {
+          const favorite = favoriteCategories.includes(category.displayName || "");
+          const favoriteLabel = favorite ? t("Remove from favorites") : t("Add to favorites");
+          return (
+            <Box key={category.id} sx={{ display: "flex", alignItems: "center", gap: 1, py: 0.5, borderBottom: 1, borderColor: "divider" }}>
+              <CategoryDot color={presetColor(category.color)} size={16} sx={{ mx: 0.5 }} />
+              <Typography sx={{ flex: 1 }} noWrap>{category.displayName}</Typography>
+              <Tooltip title={favoriteLabel}>
+                <IconButton size="small" onClick={() => dispatch(toggleFavoriteCategory(category.displayName || ""))} aria-label={favoriteLabel} aria-pressed={favorite}>
+                  {favorite ? <Star fontSize="small" color="primary" /> : <StarBorder fontSize="small" />}
+                </IconButton>
+              </Tooltip>
+              <TextField
+                select
+                size="small"
+                value={category.color || "none"}
+                onChange={e => dispatch(updateCategory({ id: category.id!, color: e.target.value }))}
+                SelectProps={{ renderValue: (v: unknown) => <CategoryDot color={presetColor(String(v))} /> }}
+                sx={{ width: 72 }}
+                inputProps={{ "aria-label": t("Color") }}
+              >
+                {/* Graph reports uncoloured categories as "none" */}
+                <MenuItem value="none"><CategoryDot color={presetColor("none")} /><Box component="span" sx={{ ml: 1 }}>{t("No color")}</Box></MenuItem>
+                {CATEGORY_PRESETS.map(p => (
+                  <MenuItem key={p.preset} value={p.preset}><CategoryDot color={p.color} /><Box component="span" sx={{ ml: 1 }}>{t(p.label)}</Box></MenuItem>
+                ))}
+              </TextField>
+              <Tooltip title={t("Delete")}>
+                <IconButton size="small" onClick={() => dispatch(deleteCategory(category.id!))} aria-label={t("Delete")}><DeleteOutline fontSize="small" /></IconButton>
+              </Tooltip>
+            </Box>
+          );
+        })}
         {categories.length === 0 && <Typography color="text.secondary">{t("No categories yet")}</Typography>}
       </DialogContent>
       <DialogActions>

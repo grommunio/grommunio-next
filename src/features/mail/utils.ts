@@ -5,7 +5,7 @@ import DOMPurify, { type DOMPurify as DOMPurifyInstance } from "dompurify";
 import type { Attachment, EventMessage, FileAttachment, FollowupFlag, Message, Recipient } from "microsoft-graph";
 import i18n from "../../i18n";
 import type { ExtendedMailFolder } from "../../types/messages";
-import type { FlagPreset } from "./types";
+import type { FlagPreset, SweepMode } from "./types";
 import { convertHtmlMailToDarkmode } from "../../htmlUtils";
 
 const DAY = 24 * 60 * 60 * 1000;
@@ -59,6 +59,19 @@ export function flagForPreset(preset: FlagPreset, now: Date = new Date()): Follo
         preset === "thisWeek" ? [0, Math.max(0, 4 - weekday)] :
           [7 - weekday, 11 - weekday];
   return { flagStatus: "flagged", startDateTime: flagDate(day(start)), dueDateTime: flagDate(day(due)) };
+}
+
+export const SWEEP_AGE_DAYS = 10;
+
+// Which of a sender's messages a sweep takes out of the folder
+export function sweepTargets(messages: Message[], mode: SweepMode, now: Date = new Date()): string[] {
+  const time = (m: Message) => new Date(m.receivedDateTime || 0).getTime();
+  const newestFirst = [...messages].sort((a, b) => time(b) - time(a));
+  const picked =
+    mode === "keepLatest" ? newestFirst.slice(1) :
+      mode === "olderThan10Days" ? newestFirst.filter(m => time(m) < now.getTime() - SWEEP_AGE_DAYS * DAY) :
+        newestFirst;
+  return picked.map(m => m.id!).filter(Boolean);
 }
 
 export const isFlagSet = (message: Message) => message.flag?.flagStatus === "flagged" || message.flag?.flagStatus === "complete";
@@ -584,6 +597,27 @@ export function emlFileName(subject?: string | null): string {
 }
 
 // Well-known name where possible, otherwise the id
+export type PopoutKind = "message" | "compose";
+
+const POPOUT_PARAM = "popout";
+
+// Set in windows that show a single message or draft without the rest of the app
+export function popoutKind(search: string): PopoutKind | null {
+  const kind = new URLSearchParams(search).get(POPOUT_PARAM);
+  return kind === "message" || kind === "compose" ? kind : null;
+}
+
+export function popoutUrl(kind: PopoutKind, slug: string, id: string, base: string = import.meta.env.BASE_URL): string {
+  return `${base.replace(/\/$/, "")}/mail/${slug}/${encodeURIComponent(id)}?${POPOUT_PARAM}=${kind}`;
+}
+
+const POPOUT_FEATURES = "popup,width=960,height=720";
+
+export const openPopout = (kind: PopoutKind, slug: string, id: string) => window.open(popoutUrl(kind, slug, id), "_blank", POPOUT_FEATURES);
+
+// For content that is only known after a request: browsers block windows opened later
+export const openPendingPopout = () => window.open("", "_blank", POPOUT_FEATURES);
+
 export function folderSlug(folder: ExtendedMailFolder): string {
   return folder.wellKnownName !== "custom" ? folder.wellKnownName : encodeURIComponent(folder.id || "");
 }

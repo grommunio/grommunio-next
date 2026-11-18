@@ -6,7 +6,7 @@ import {
   ListSubheader, Menu, MenuItem, TextField, Tooltip, Typography,
 } from "@mui/material";
 import {
-  AttachFile, Close, DeleteOutline, Fullscreen, FullscreenExit, KeyboardArrowDown, PriorityHigh, Send,
+  AttachFile, Close, DeleteOutline, Fullscreen, FullscreenExit, KeyboardArrowDown, OpenInNew, PriorityHigh, Send,
   ArrowDownward, SaveOutlined, MarkEmailReadOutlined, Check, ErrorOutline, Refresh, MoreHoriz, ScheduleSend,
 } from "@mui/icons-material";
 import { Editor } from "@tinymce/tinymce-react";
@@ -29,7 +29,7 @@ import {
   carriesFiles, composeFocusTarget, defaultSendTime, dropsAsAttachments, isValidEmail, mentionsAttachment, purify, replaceInlineImageSources,
   resolveCidSources, tinymceLanguage, toDateTimeLocal,
 } from "../utils-compose";
-import { listedAttachments } from "../utils";
+import { listedAttachments, openPendingPopout, popoutUrl } from "../utils";
 import { UNDO_SEND_DELAYS } from "../prefs";
 import { getAttachment } from "../../../api/messages";
 import { getAttachmentRaw, loadInlineImageUrls } from "../attachments";
@@ -37,6 +37,8 @@ import { getAttachmentRaw, loadInlineImageUrls } from "../attachments";
 type ComposeProps = {
   fullscreen?: boolean;
   onToggleFullscreen?: () => void;
+  // Offers to move the message into a window of its own
+  canPopOut?: boolean;
 };
 
 const AUTOSAVE_DELAY = 5000;
@@ -83,7 +85,7 @@ const ScheduleDialog = ({ open, onClose, onSchedule }: { open: boolean; onClose:
   );
 };
 
-const Compose = ({ fullscreen, onToggleFullscreen }: ComposeProps) => {
+const Compose = ({ fullscreen, onToggleFullscreen, canPopOut }: ComposeProps) => {
   const { t, i18n } = useTranslation();
   const theme = useTheme();
   const dispatch = useTypeDispatch();
@@ -390,6 +392,25 @@ const Compose = ({ fullscreen, onToggleFullscreen }: ComposeProps) => {
     if (await flush()) dispatch(composeClosed());
   };
 
+  // The new window loads the draft from the server, so everything is saved first
+  const handlePopOut = async () => {
+    const popup = openPendingPopout();
+    if (!popup) {
+      dispatch(pushAlertStack({ message: t("The browser blocked the new window"), severity: "warning" }));
+      return;
+    }
+    clearTimeout(autosaveTimer.current);
+    const result = await dispatch(saveDraft({ patch: takePatch(), silent: true }));
+    if (!saveDraft.fulfilled.match(result)) {
+      popup.close();
+      markUnsaved();
+      setSaveFailed(true);
+      return;
+    }
+    popup.location.replace(popoutUrl("compose", "drafts", result.payload.draftId));
+    dispatch(composeClosed());
+  };
+
   // Pasted images become inline attachments referenced by cid:
   const uploadImage = async (blobInfo: { blob: () => Blob; filename: () => string; base64: () => string; blobUri: () => string }) => {
     const blob = blobInfo.blob();
@@ -589,6 +610,13 @@ const Compose = ({ fullscreen, onToggleFullscreen }: ComposeProps) => {
           {!compact && (
             <Tooltip title={t("Discard")}>
               <IconButton onClick={askDiscard} disabled={busy} aria-label={t("Discard")}><DeleteOutline /></IconButton>
+            </Tooltip>
+          )}
+          {canPopOut && (
+            <Tooltip title={t("Open in new window")}>
+              <span>
+                <IconButton onClick={handlePopOut} disabled={busy || uploading} aria-label={t("Open in new window")}><OpenInNew /></IconButton>
+              </span>
             </Tooltip>
           )}
           {onToggleFullscreen && (

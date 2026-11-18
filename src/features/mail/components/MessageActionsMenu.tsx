@@ -5,7 +5,8 @@ import { Divider, ListItemIcon, ListItemText, Menu, MenuItem } from "@mui/materi
 import {
   ArchiveOutlined, Block, ContentCopy, DeleteForeverOutlined, DeleteOutline, DraftsOutlined, DriveFileMoveOutlined,
   FileDownloadOutlined, Flag, FlagOutlined, Forward, LabelOutlined, MailOutline, PersonSearchOutlined, PriorityHigh, Print, PushPin,
-  PushPinOutlined, ReportGmailerrorredOutlined, Reply, ReplyAll, Code, Inbox, RuleFolderOutlined, SwapHoriz,
+  PushPinOutlined, ReportGmailerrorredOutlined, Reply, ReplyAll, Code, Inbox, RuleFolderOutlined, SwapHoriz, CleaningServicesOutlined, OpenInNew,
+  Star, StarBorder,
 } from "@mui/icons-material";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -13,9 +14,11 @@ import useMailActions from "../useMailActions";
 import MoveToMenu from "./MoveToMenu";
 import CategoryMenu from "./CategoryMenu";
 import FlagMenu from "./FlagMenu";
+import SweepDialog from "./SweepDialog";
 import ConfirmDialog from "../../../components/common/ConfirmDialog";
-import { useTypeSelector } from "../../../store";
-import { selectOwnAddress } from "../mailSlice";
+import { useTypeDispatch, useTypeSelector } from "../../../store";
+import { selectOwnAddress, toggleFavoritePerson } from "../mailSlice";
+import { popoutKind } from "../utils";
 
 type MessageActionsMenuProps = {
   ids: string[];
@@ -34,6 +37,7 @@ type SubMenu = "move" | "copy" | "categories" | "rule" | "flag";
 
 const MessageActionsMenu = ({ ids, anchorEl, anchorPosition, open, onClose, bodyHtml, compact, onFindFromSender }: MessageActionsMenuProps) => {
   const { t } = useTranslation();
+  const dispatch = useTypeDispatch();
   const actions = useMailActions(ids);
   // The main menu closes (and its ids may be cleared) before a sub menu opens
   const [subIds, setSubIds] = useState<string[]>([]);
@@ -44,12 +48,15 @@ const MessageActionsMenu = ({ ids, anchorEl, anchorPosition, open, onClose, body
   const [sub, setSub] = useState<SubMenu | null>(null);
   const [subAnchor, setSubAnchor] = useState<{ top: number; left: number } | undefined>(undefined);
   const [blocking, setBlocking] = useState(false);
+  const [sweeping, setSweeping] = useState(false);
 
   const single = ids.length === 1;
   const isPinned = single && pinned.includes(ids[0]);
   // Rules and overrides are per sender
   const sender = single ? actions.first?.from?.emailAddress?.address || undefined : undefined;
   const foreignSender = sender && sender.toLowerCase() !== ownAddress?.toLowerCase() ? sender : undefined;
+  const favoriteSender = useTypeSelector(state => Boolean(foreignSender) &&
+    state.mail.favoritePeople.some(p => p.address.toLowerCase() === foreignSender!.toLowerCase()));
   const otherTab = actions.first?.inferenceClassification === "other" ? "focused" : "other";
   const canClassify = focusedInbox && actions.isInbox;
 
@@ -136,9 +143,17 @@ const MessageActionsMenu = ({ ids, anchorEl, anchorPosition, open, onClose, body
             <ListItemText>{t("Find messages from sender")}</ListItemText>
           </MenuItem>
         ) : null,
+        <MenuItem key="favorite" onClick={run(() => dispatch(toggleFavoritePerson({ name: actions.first?.from?.emailAddress?.name || foreignSender, address: foreignSender })))}>
+          <ListItemIcon>{favoriteSender ? <Star fontSize="small" /> : <StarBorder fontSize="small" />}</ListItemIcon>
+          <ListItemText>{favoriteSender ? t("Remove sender from favorites") : t("Add sender to favorites")}</ListItemText>
+        </MenuItem>,
         <MenuItem key="rule" onClick={openSub("rule")}>
           <ListItemIcon><RuleFolderOutlined fontSize="small" /></ListItemIcon>
           <ListItemText>{t("Always move messages from sender…")}</ListItemText>
+        </MenuItem>,
+        <MenuItem key="sweep" onClick={() => { setSubIds(ids); setSweeping(true); onClose(); }}>
+          <ListItemIcon><CleaningServicesOutlined fontSize="small" /></ListItemIcon>
+          <ListItemText>{t("Sweep…")}</ListItemText>
         </MenuItem>,
         <MenuItem key="block" onClick={() => { setSubIds(ids); setBlocking(true); onClose(); }}>
           <ListItemIcon><Block fontSize="small" /></ListItemIcon>
@@ -147,6 +162,9 @@ const MessageActionsMenu = ({ ids, anchorEl, anchorPosition, open, onClose, body
       ] : null}
       {single ? [
         <Divider key="d2" />,
+        !actions.first?.isDraft && !popoutKind(window.location.search) ? (
+          <MenuItem key="window" onClick={run(actions.openWindow)}><ListItemIcon><OpenInNew fontSize="small" /></ListItemIcon><ListItemText>{t("Open in new window")}</ListItemText></MenuItem>
+        ) : null,
         <MenuItem key="download" onClick={run(actions.download)}><ListItemIcon><FileDownloadOutlined fontSize="small" /></ListItemIcon><ListItemText>{t("Download")}</ListItemText></MenuItem>,
         bodyHtml !== undefined ? <MenuItem key="print" onClick={run(() => actions.print(bodyHtml))}><ListItemIcon><Print fontSize="small" /></ListItemIcon><ListItemText>{t("Print")}</ListItemText></MenuItem> : null,
         <MenuItem key="source" onClick={run(actions.viewSource)}><ListItemIcon><Code fontSize="small" /></ListItemIcon><ListItemText>{t("View message source")}</ListItemText></MenuItem>,
@@ -188,6 +206,7 @@ const MessageActionsMenu = ({ ids, anchorEl, anchorPosition, open, onClose, body
       onConfirm={subActions.blockSender}
       onClose={() => setBlocking(false)}
     />
+    <SweepDialog open={sweeping} onClose={() => setSweeping(false)} message={subActions.first} />
   </>;
 };
 

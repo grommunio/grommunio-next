@@ -3,7 +3,7 @@
 
 import { Box, Button, Checkbox, CircularProgress, Divider, IconButton, LinearProgress, ListItemIcon, ListItemText, Menu, MenuItem, Skeleton, Tab, Tabs, Tooltip, Typography } from "@mui/material";
 import { ArrowDownward, ArrowUpward, Check, FilterList, Refresh, SwapVert, InboxOutlined, SearchOff } from "@mui/icons-material";
-import { Fragment, KeyboardEvent, MouseEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, KeyboardEvent, MouseEvent, ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { Message } from "microsoft-graph";
 import type { ExtendedMailFolder } from "../../../types/messages";
@@ -28,9 +28,14 @@ type MessageListProps = {
   selection: string[];
   pinned: string[];
   isSearch: boolean;
+  // Scope and filters of a running search
+  searchBar?: ReactNode;
+  // Names for results from other folders
+  folderNames?: Record<string, string>;
   focusedTab?: "focused" | "other";
   onFocusedTab?: (tab: "focused" | "other") => void;
   onSelect: (message: Message, e: MouseEvent | KeyboardEvent) => void;
+  onOpenWindow?: (message: Message) => void;
   onNavigate: (row: ListRow) => void;
   // Shift+Arrow: select from the row the range started at up to the target
   onExtendSelection: (from: ListRow, to: ListRow) => void;
@@ -85,8 +90,8 @@ const SORTS: Array<{ value: MailSortField; label: string }> = [
 ];
 
 const MessageList = ({
-  folder, list, messages, rows, selectedRowId, expanded, selection, pinned, isSearch, focusedTab, onFocusedTab,
-  onSelect, onNavigate, onExtendSelection, onCheck, onCheckAll, onContextMenu, onLoadMore, onRefresh, onFilter, onSort,
+  folder, list, messages, rows, selectedRowId, expanded, selection, pinned, isSearch, searchBar, folderNames, focusedTab, onFocusedTab,
+  onSelect, onOpenWindow, onNavigate, onExtendSelection, onCheck, onCheckAll, onContextMenu, onLoadMore, onRefresh, onFilter, onSort,
   onDelete, onArchive, onToggleFlag, onToggleRead, onTogglePin, onDragStart,
   onToggleExpand, onSelectConversation, onCheckConversation, onConversationContextMenu, onConversationAction, onConversationDragStart,
 }: MessageListProps) => {
@@ -273,6 +278,7 @@ const MessageList = ({
         </>}
       </Box>
 
+      {isSearch && searchBar}
       {reloading && <LinearProgress aria-label={t("Loading")} sx={{ height: 2, mt: "-2px", flexShrink: 0 }} />}
       <Box
         ref={scrollRef}
@@ -331,6 +337,7 @@ const MessageList = ({
                   showPreview={prefs.showPreview}
                   categories={categories}
                   onClick={onSelectConversation}
+                  onOpenWindow={onOpenWindow}
                   onToggleExpand={onToggleExpand}
                   onCheck={onCheckConversation}
                   onContextMenu={handleConversationContextMenu}
@@ -351,7 +358,9 @@ const MessageList = ({
                   showRecipients={showRecipients}
                   categories={categories}
                   nested={nested}
+                  folderName={folderNames?.[row.message.parentFolderId || ""]}
                   onClick={onSelect}
+                  onOpenWindow={onOpenWindow}
                   onCheck={onCheck}
                   onContextMenu={handleItemContextMenu}
                   onDelete={onDelete}

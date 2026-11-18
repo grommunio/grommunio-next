@@ -7,6 +7,7 @@ import type { RootState } from "../../store";
 import type { ExtendedMailFolder, WellKnownFolderName } from "../../types/messages";
 import { findFolder, findWellKnownFolder } from "./mailSlice";
 import { ConversationGroup, conversationMessages, groupConversations } from "./conversations";
+import { roamingSnapshot } from "./roaming";
 
 export const selectMail = (state: RootState) => state.mail;
 export const selectFolders = (state: RootState) => state.mail.folders;
@@ -62,6 +63,16 @@ export const makeSelectConversationMessages = (conversationId: string | undefine
       .filter((id): id is string => Boolean(id) && id !== currentFolderId));
     return conversationMessages(messages, conversationId, excluded);
   },
+);
+
+// Changes exactly when something that roams does
+export const selectRoamingJson = createSelector(
+  [
+    (state: RootState) => state.mail.prefs, (state: RootState) => state.mail.favoriteFolders, (state: RootState) => state.mail.favoritePeople,
+    (state: RootState) => state.mail.favoriteCategories, selectPinned, (state: RootState) => state.mail.pinFolders,
+  ],
+  (prefs, favoriteFolders, favoritePeople, favoriteCategories, pinned, pinFolders) =>
+    JSON.stringify(roamingSnapshot({ prefs, favoriteFolders, favoritePeople, favoriteCategories, pinned, pinFolders })),
 );
 
 export type FlatFolder = ExtendedMailFolder & { depth: number; ancestors: ExtendedMailFolder[] };

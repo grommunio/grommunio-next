@@ -1,13 +1,16 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // SPDX-FileCopyrightText: 2024 grommunio GmbH
 
-import type { MailPrefs, MailSort, PinnedMessage } from "./types";
+import type { FavoritePerson, MailPrefs, MailSort, PinnedMessage } from "./types";
 
 const PREFS_KEY = "mail.prefs";
 const PINNED_KEY = "pinnedMsgs";
 const EXPANDED_KEY = "mail.expandedFolders";
 const FAVORITES_KEY = "mail.favoriteFolders";
 const SORTS_KEY = "mail.folderSorts";
+const FAVORITE_PEOPLE_KEY = "mail.favoritePeople";
+const FAVORITE_CATEGORIES_KEY = "mail.favoriteCategories";
+const ROAMING_STAMP_KEY = "mail.roamingStamp";
 
 export const DEFAULT_MAIL_PREFS: MailPrefs = {
   readingPane: "right",
@@ -85,6 +88,33 @@ export const loadExpanded = () => readArray(EXPANDED_KEY);
 export const saveExpanded = (ids: string[]) => window.localStorage.setItem(EXPANDED_KEY, JSON.stringify(ids));
 export const loadFavorites = () => readArray(FAVORITES_KEY);
 export const saveFavorites = (ids: string[]) => window.localStorage.setItem(FAVORITES_KEY, JSON.stringify(ids));
+export const loadFavoriteCategories = () => readArray(FAVORITE_CATEGORIES_KEY);
+export const saveFavoriteCategories = (names: string[]) => window.localStorage.setItem(FAVORITE_CATEGORIES_KEY, JSON.stringify(names));
+
+export function loadFavoritePeople(): FavoritePerson[] {
+  try {
+    const parsed = JSON.parse(window.localStorage.getItem(FAVORITE_PEOPLE_KEY) || "[]");
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .filter((entry): entry is FavoritePerson => Boolean(entry) && typeof entry.address === "string" && Boolean(entry.address))
+      .map(({ name, address }) => ({ name: typeof name === "string" ? name : address, address }));
+  } catch {
+    return [];
+  }
+}
+export const saveFavoritePeople = (people: FavoritePerson[]) => window.localStorage.setItem(FAVORITE_PEOPLE_KEY, JSON.stringify(people));
+
+// When the settings that roam were last changed here or taken from the mailbox
+export function loadRoamingStamp(): number {
+  try {
+    return Number(window.localStorage.getItem(ROAMING_STAMP_KEY)) || 0;
+  } catch {
+    return 0;
+  }
+}
+export function saveRoamingStamp(stamp: number) {
+  try { window.localStorage.setItem(ROAMING_STAMP_KEY, String(stamp)); } catch { /* storage disabled */ }
+}
 
 const SORT_FIELDS = ["receivedDateTime", "from", "subject", "importance", "hasAttachments"];
 

@@ -4,7 +4,7 @@
 import { Box, Button, Divider, IconButton, Tooltip } from "@mui/material";
 import {
   ArchiveOutlined, Check, DeleteOutline, DraftsOutlined, DriveFileMoveOutlined, Edit, Flag, FlagOutlined, Forward, LabelOutlined,
-  MailOutline, MenuOpen, MoreHoriz, Reply, ReplyAll, ReportGmailerrorredOutlined, Inbox, PushPinOutlined, PushPin,
+  MailOutline, MenuOpen, MoreHoriz, Reply, ReplyAll, ReportGmailerrorredOutlined, Inbox, PushPinOutlined, PushPin, CleaningServicesOutlined,
 } from "@mui/icons-material";
 import { MouseEvent, useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -12,6 +12,7 @@ import useMailActions from "../useMailActions";
 import MoveToMenu from "./MoveToMenu";
 import CategoryMenu from "./CategoryMenu";
 import MessageActionsMenu from "./MessageActionsMenu";
+import SweepDialog from "./SweepDialog";
 import { useTypeSelector } from "../../../store";
 
 type MailToolbarProps = {
@@ -33,6 +34,7 @@ const MailToolbar = ({ ids, replyIds = ids, onNewMessage, onToggleFolders, bodyH
   const [moveAnchor, setMoveAnchor] = useState<HTMLElement | null>(null);
   const [catAnchor, setCatAnchor] = useState<HTMLElement | null>(null);
   const [moreAnchor, setMoreAnchor] = useState<HTMLElement | null>(null);
+  const [sweepOpen, setSweepOpen] = useState(false);
 
   const enabled = ids.length > 0;
   const single = ids.length === 1;
@@ -65,6 +67,7 @@ const MailToolbar = ({ ids, replyIds = ids, onNewMessage, onToggleFolders, bodyH
       {action(t("Archive"), <ArchiveOutlined />, actions.archive)}
       {action(actions.isJunkFolder ? t("Not junk") : t("Mark as junk"), actions.isJunkFolder ? <Inbox /> : <ReportGmailerrorredOutlined />, actions.junk, !enabled, "md")}
       {action(t("Move to"), <DriveFileMoveOutlined />, e => setMoveAnchor(e.currentTarget))}
+      {action(t("Sweep"), <CleaningServicesOutlined />, () => setSweepOpen(true), !single || !actions.first?.from?.emailAddress?.address, "lg")}
       {/* The reading pane has these too */}
       <Divider orientation="vertical" flexItem sx={{ my: 1, display: { xs: "none", sm: "block" } }} />
       {action(t("Reply"), <Reply />, replyActions.reply, !singleReply, "sm")}
@@ -99,6 +102,7 @@ const MailToolbar = ({ ids, replyIds = ids, onNewMessage, onToggleFolders, bodyH
         onToggle={actions.toggleCategory}
         onClear={actions.clearCategories}
       />
+      <SweepDialog open={sweepOpen} onClose={() => setSweepOpen(false)} message={actions.first} />
       <MessageActionsMenu ids={ids} anchorEl={moreAnchor} open={Boolean(moreAnchor)} onClose={() => setMoreAnchor(null)} bodyHtml={bodyHtml} onFindFromSender={onFindFromSender} compact />
     </Box>
   );

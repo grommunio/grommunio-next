@@ -29,7 +29,10 @@ export type MessageListItemProps = {
   showRecipients: boolean;
   categories: OutlookCategory[];
   nested?: boolean;
+  // Search results come from several folders
+  folderName?: string;
   onClick: (message: Message, e: MouseEvent) => void;
+  onOpenWindow?: (message: Message) => void;
   onCheck: (message: Message) => void;
   onContextMenu: (message: Message, e: MouseEvent) => void;
   onDelete: (message: Message) => void;
@@ -52,8 +55,8 @@ function meetingIcon(message: Message) {
 }
 
 const MessageListItem = memo(function MessageListItem({
-  message, selected, tabStop, checked, selectionMode, pinned, compact, showAvatar, showPreview, showRecipients, categories, nested,
-  onClick, onCheck, onContextMenu, onDelete, onArchive, onToggleFlag, onToggleRead, onTogglePin, onDragStart,
+  message, selected, tabStop, checked, selectionMode, pinned, compact, showAvatar, showPreview, showRecipients, categories, nested, folderName,
+  onClick, onOpenWindow, onCheck, onContextMenu, onDelete, onArchive, onToggleFlag, onToggleRead, onTogglePin, onDragStart,
 }: MessageListItemProps) {
   const { t } = useTranslation();
   const unread = !message.isRead;
@@ -76,6 +79,7 @@ const MessageListItem = memo(function MessageListItem({
       draggable
       onDragStart={e => onDragStart?.(message, e)}
       onClick={e => onClick(message, e)}
+      onDoubleClick={() => onOpenWindow?.(message)}
       onContextMenu={e => onContextMenu(message, e)}
       sx={{
         position: "relative",
@@ -154,6 +158,7 @@ const MessageListItem = memo(function MessageListItem({
           <Typography variant="body2" noWrap sx={{ flex: 1, color: unread ? "text.primary" : "text.secondary", fontWeight: unread ? 600 : 400 }}>
             {message.subject || t("(No subject)")}
           </Typography>
+          {folderName && <Typography variant="caption" noWrap sx={{ color: "text.secondary", maxWidth: "40%", flexShrink: 0 }}>{folderName}</Typography>}
         </Box>
         {showPreview && !compact && (
           <Typography variant="body2" noWrap sx={{ color: "text.secondary", fontSize: 13 }}>

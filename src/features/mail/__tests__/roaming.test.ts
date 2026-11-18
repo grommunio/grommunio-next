@@ -1,0 +1,97 @@
+import { describe, expect, it } from "vitest";
+import reducer, { roamingApplied, toggleFavoriteCategory, toggleFavoritePerson } from "../mailSlice";
+import { DEFAULT_MAIL_PREFS, loadFavoritePeople, loadPinned, loadPrefs, loadRoamingStamp } from "../prefs";
+import { parseRoaming, roamingPrefs, roamingSnapshot } from "../roaming";
+import { selectRoamingJson } from "../selectors";
+import type { RootState } from "../../../store";
+
+const initial = () => reducer(undefined, { type: "init" });
+
+describe("roaming settings", () => {
+  it("keeps pane sizes and notifications with the browser", () => {
+    const prefs = roamingPrefs({ ...DEFAULT_MAIL_PREFS, signature: "<b>Me</b>", listWidth: 500 });
+    expect(prefs.signature).toBe("<b>Me</b>");
+    expect(prefs.density).toBe("comfortable");
+    expect(prefs).not.toHaveProperty("listWidth");
+    expect(prefs).not.toHaveProperty("folderPaneVisible");
+    expect(prefs).not.toHaveProperty("desktopNotifications");
+  });
+
+  it("snapshots what roams", () => {
+    const state = { ...initial(), favoriteFolders: ["f1"], favoriteCategories: ["Work"], pinned: ["a", "b"], pinFolders: { a: "inbox" } };
+    const snapshot = roamingSnapshot(state);
+    expect(snapshot.favoriteFolders).toEqual(["f1"]);
+    expect(snapshot.favoriteCategories).toEqual(["Work"]);
+    expect(snapshot.pinned).toEqual([{ id: "a", folderId: "inbox" }, { id: "b" }]);
+  });
+
+  it("only changes the selector result when roamed state does", () => {
+    const state = initial();
+    const before = selectRoamingJson({ mail: state } as RootState);
+    expect(selectRoamingJson({ mail: { ...state, prefs: { ...state.prefs, listWidth: 777 } } } as RootState)).toBe(before);
+    expect(selectRoamingJson({ mail: { ...state, prefs: { ...state.prefs, density: "compact" } } } as RootState)).not.toBe(before);
+  });
+
+  it("takes only what it understands from the stored value", () => {
+    const parsed = parseRoaming(JSON.stringify({
+      updated: 42,
+      prefs: { density: "compact", signature: 5, listWidth: 900, unknown: true },
+      favoriteFolders: ["f1", 7],
+      favoritePeople: [{ name: "Anna", address: "anna@example.com" }, { address: "bob@example.com" }, { name: "Nobody" }],
+      favoriteCategories: "Work",
+      pinned: [{ id: "a", folderId: "inbox" }, { id: "b", folderId: 3 }, "c"],
+    }), DEFAULT_MAIL_PREFS);
+    expect(parsed).toEqual({
+      updated: 42,
+      prefs: { density: "compact" },
+      favoriteFolders: ["f1"],
+      favoritePeople: [{ name: "Anna", address: "anna@example.com" }, { name: "bob@example.com", address: "bob@example.com" }],
+      favoriteCategories: [],
+      pinned: [{ id: "a", folderId: "inbox" }, { id: "b" }],
+    });
+  });
+
+  it("rejects values that are no settings", () => {
+    expect(parseRoaming(null, DEFAULT_MAIL_PREFS)).toBeNull();
+    expect(parseRoaming("not json", DEFAULT_MAIL_PREFS)).toBeNull();
+    expect(parseRoaming(JSON.stringify({ prefs: {} }), DEFAULT_MAIL_PREFS)).toBeNull();
+  });
+
+  it("applies newer settings and stores them locally", () => {
+    const before = initial();
+    const state = reducer({ ...before, prefs: { ...before.prefs, listWidth: 555 } }, roamingApplied({
+      updated: 1234,
+      prefs: { density: "compact", signature: "Regards" },
+      favoriteFolders: ["f1"],
+      favoritePeople: [{ name: "Anna", address: "anna@example.com" }],
+      favoriteCategories: ["Work"],
+      pinned: [{ id: "a", folderId: "inbox" }, { id: "b" }],
+    }));
+    expect(state.prefs.density).toBe("compact");
+    expect(state.prefs.signature).toBe("Regards");
+    expect(state.prefs.listWidth).toBe(555);
+    expect(state.favoriteFolders).toEqual(["f1"]);
+    expect(state.pinned).toEqual(["a", "b"]);
+    expect(state.pinFolders).toEqual({ a: "inbox" });
+    expect(loadPrefs().signature).toBe("Regards");
+    expect(loadFavoritePeople()).toEqual([{ name: "Anna", address: "anna@example.com" }]);
+    expect(loadPinned()).toEqual([{ id: "a", folderId: "inbox" }, { id: "b" }]);
+    expect(loadRoamingStamp()).toBe(1234);
+  });
+});
+
+describe("favorite people and categories", () => {
+  it("toggles a person by address", () => {
+    let state = reducer(initial(), toggleFavoritePerson({ name: "Anna", address: "Anna@Example.com" }));
+    expect(state.favoritePeople).toEqual([{ name: "Anna", address: "Anna@Example.com" }]);
+    state = reducer(state, toggleFavoritePerson({ name: "A.", address: "anna@example.com" }));
+    expect(state.favoritePeople).toEqual([]);
+  });
+
+  it("toggles a category", () => {
+    let state = reducer(initial(), toggleFavoriteCategory("Work"));
+    expect(state.favoriteCategories).toEqual(["Work"]);
+    state = reducer(state, toggleFavoriteCategory("Work"));
+    expect(state.favoriteCategories).toEqual([]);
+  });
+});

@@ -10,6 +10,8 @@ export type FlagPreset = "today" | "tomorrow" | "thisWeek" | "nextWeek" | "noDat
 
 export type Inference = "focused" | "other";
 
+export type SweepMode = "all" | "allAndFuture" | "keepLatest" | "olderThan10Days";
+
 export type MailSortField = "receivedDateTime" | "from" | "subject" | "importance" | "hasAttachments";
 
 export type MailSort = {
@@ -116,7 +118,18 @@ export type ComposeState = {
   minimized: boolean;
 };
 
-// Pins are local, the folder tells which list has to fetch the message
+// A saved draft that stays at hand while another message is written
+export type OpenDraft = {
+  draftId: string;
+  subject: string;
+};
+
+export type FavoritePerson = {
+  name: string;
+  address: string;
+};
+
+// The folder tells which list has to fetch the message
 export type PinnedMessage = {
   id: string;
   folderId?: string;
@@ -147,6 +160,9 @@ export type MailState = {
   detachedFolders: Record<string, ExtendedMailFolder>;
   expandedFolders: string[];
   favoriteFolders: string[];
+  // Their mail is one click away, as a search
+  favoritePeople: FavoritePerson[];
+  favoriteCategories: string[];
   messages: Record<string, Message>;
   loadedDetails: Record<string, boolean>;
   loadingDetails: Record<string, boolean>;
@@ -162,6 +178,8 @@ export type MailState = {
   // Folders being emptied or marked as read
   busyFolders: string[];
   compose: ComposeState | null;
+  // Tabs next to the message being written
+  openDrafts: OpenDraft[];
   prefs: MailPrefs;
   lastSync: number;
   // Arrived through sync since the list was opened

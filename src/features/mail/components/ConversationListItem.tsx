@@ -9,7 +9,7 @@ import {
 } from "@mui/icons-material";
 import { memo, MouseEvent, useMemo } from "react";
 import { useTranslation } from "react-i18next";
-import type { OutlookCategory } from "microsoft-graph";
+import type { Message, OutlookCategory } from "microsoft-graph";
 import PersonAvatar from "../../../components/common/PersonAvatar";
 import { formatListDate, previewText, senderAddress } from "../utils";
 import { categoryColor } from "../categories";
@@ -31,6 +31,7 @@ type ConversationListItemProps = {
   showPreview: boolean;
   categories: OutlookCategory[];
   onClick: (group: ConversationGroup, e: MouseEvent) => void;
+  onOpenWindow?: (message: Message) => void;
   onToggleExpand: (group: ConversationGroup) => void;
   onCheck: (group: ConversationGroup) => void;
   onContextMenu: (group: ConversationGroup, e: MouseEvent) => void;
@@ -42,7 +43,7 @@ type ConversationListItemProps = {
 // t("{{count}} messages in this folder_other")
 const ConversationListItem = memo(function ConversationListItem({
   group, selected, tabStop, checked, selectionMode, expanded, compact, showAvatar, showPreview, categories,
-  onClick, onToggleExpand, onCheck, onContextMenu, onAction, onDragStart,
+  onClick, onOpenWindow, onToggleExpand, onCheck, onContextMenu, onAction, onDragStart,
 }: ConversationListItemProps) {
   const { t } = useTranslation();
   const { latest } = group;
@@ -67,6 +68,7 @@ const ConversationListItem = memo(function ConversationListItem({
       draggable
       onDragStart={e => onDragStart?.(group, e)}
       onClick={e => onClick(group, e)}
+      onDoubleClick={() => onOpenWindow?.(group.latest)}
       onContextMenu={e => onContextMenu(group, e)}
       sx={{
         position: "relative",

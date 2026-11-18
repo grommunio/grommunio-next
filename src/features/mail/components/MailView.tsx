@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // SPDX-FileCopyrightText: 2024 grommunio GmbH
 
-import { Box, Button, CircularProgress, Drawer, Typography, useMediaQuery } from "@mui/material";
+import { Box, CircularProgress, Drawer, useMediaQuery } from "@mui/material";
 import { useTheme } from "@mui/material/styles";
-import { EditOutlined, MailOutline } from "@mui/icons-material";
+import { MailOutline } from "@mui/icons-material";
 import { KeyboardEvent, MouseEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useLocation, useNavigate, useParams } from "react-router-dom";
@@ -14,7 +14,10 @@ import { useGlobalSearch, useSearchContext } from "../../../components/layout/Se
 import useKeyboardShortcuts from "../../../hooks/useKeyboardShortcuts";
 import EmptyState from "../../../components/common/EmptyState";
 import ConfirmDialog from "../../../components/common/ConfirmDialog";
-import FolderPane from "./FolderPane";
+import FolderPane, { folderLabel } from "./FolderPane";
+import SearchOptions from "./SearchOptions";
+import DraftTabs from "./DraftTabs";
+import MailPopout from "./MailPopout";
 import MessageList from "./MessageList";
 import MessageView from "./MessageView";
 import ConversationView from "./ConversationView";
@@ -29,17 +32,18 @@ import {
   buildRows, ConversationGroup, conversationRowId, conversationViewApplies, flatRows, ListRow, rowIds, rowMessage,
   selectedRowId as findSelectedRow,
 } from "../conversations";
-import { flagForPreset, folderSlug, isFlagSet } from "../utils";
+import { flagForPreset, folderSlug, isFlagSet, openPopout, popoutKind } from "../utils";
 import { clampWidth, FOLDER_PANE_BREAKPOINT, FOLDER_PANE_WIDTH, LIST_HEIGHT, LIST_WIDTH, READING_PANE_MIN } from "../prefs";
-import { makeSelectConversationGroups, makeSelectListMessages } from "../selectors";
+import { makeSelectConversationGroups, makeSelectListMessages, selectFlatFolders } from "../selectors";
+import { buildSearchQuery, defaultSearchScope, EMPTY_SEARCH_FILTERS, SearchFilters, SearchScope } from "../search";
 import {
-  clearSearchLists, clearSelection, composeMinimized, deleteConfirmClosed, deleteMessages, findFolder, findWellKnownFolder, listKey, loadCategories,
+  categoryFilter, clearSearchLists, clearSelection, composeMinimized, deleteConfirmClosed, deleteMessages, findFolder, findWellKnownFolder, listKey, loadCategories,
   loadChildFolders, loadFolders, loadMessageDetails, loadMessages, loadMoreMessages, moveMessages, requestDelete, revalidateList,
   setListFilter, setListSort, setSelection, startCompose, syncFolder, toggleSelection, togglePinned, updateMessages, updatePrefs,
 } from "../mailSlice";
 import { getMailFolder } from "../../../api/folders";
 import { pushAlertStack } from "../../../features/alerts/alertsSlice";
-import type { Inference, MailFilter, MailSort } from "../types";
+import type { FavoritePerson, Inference, MailFilter, MailSort } from "../types";
 import type { ExtendedMailFolder, WellKnownFolderName } from "../../../types/messages";
 
 const SYNC_INTERVAL = 30000;
@@ -76,7 +80,11 @@ const MailView = () => {
   const compose = useTypeSelector(state => state.mail.compose);
   const composeOpen = Boolean(compose && !compose.minimized);
   const deleteConfirm = useTypeSelector(state => state.mail.deleteConfirm);
-  const [search, setSearch] = useState("");
+  // Text from the search box, filters are added to it
+  const [searchText, setSearchText] = useState("");
+  const [searchFilters, setSearchFilters] = useState<SearchFilters>(EMPTY_SEARCH_FILTERS);
+  // Until the user picks one the scope follows the folder
+  const [scopeChoice, setScopeChoice] = useState<SearchScope>();
   const focusedTab = prefs.focusedTab;
   // Widths while a splitter is dragged, the prefs are written on release
   const [resizing, setResizing] = useState<{ folderPaneWidth?: number; listWidth?: number; listHeight?: number }>({});
@@ -99,7 +107,11 @@ const MailView = () => {
   const inboxId = useMemo(() => findWellKnownFolder(folders, "inbox")?.id || undefined, [folders]);
 
   const messageId = params.messageId ? decodeURIComponent(params.messageId) : undefined;
-  const key = listKey(folder?.id, search || undefined);
+  const search = searchText ? buildSearchQuery(searchText, searchFilters) : "";
+  const searchScope = scopeChoice ?? defaultSearchScope(folder?.wellKnownName);
+  // What the shown list belongs to, the whole mailbox for a search in all folders
+  const listFolderId = search && searchScope === "all" ? undefined : folder?.id;
+  const key = listKey(listFolderId, search || undefined);
   const list = useTypeSelector(state => state.mail.lists[key]);
   const selectListMessages = useMemo(() => makeSelectListMessages(key), [key]);
   const messages = useTypeSelector(selectListMessages);
@@ -155,8 +167,8 @@ const MailView = () => {
   const inference: Inference | null = folder?.wellKnownName === "inbox" && prefs.focusedInbox && !search ? focusedTab : null;
   useEffect(() => {
     if (!folder?.id && !search) return;
-    dispatch(loadMessages({ folderId: folder?.id, search: search || undefined, inference: search ? undefined : inference }));
-  }, [folder?.id, search, inference]);
+    dispatch(loadMessages({ folderId: listFolderId, search: search || undefined, inference: search ? undefined : inference }));
+  }, [listFolderId, folder?.id, search, inference]);
 
   // Sync only reports recent mail. Check the first page when a loaded folder is opened
   // again, when the tab comes back and every few minutes.
@@ -218,19 +230,31 @@ const MailView = () => {
     if (openId.current) setBody({ id: openId.current, html });
   }, []);
 
+  const endSearch = () => {
+    setSearchText("");
+    setSearchFilters(EMPTY_SEARCH_FILTERS);
+    setScopeChoice(undefined);
+  };
+
   const resetSearch = () => {
-    setSearch("");
+    endSearch();
     setQuery("");
   };
 
   const runSearch = (q: string) => {
     dispatch(clearSearchLists());
     // The same query does not change the key, so the load effect would not run again
-    if (q && q === search) dispatch(loadMessages({ folderId: folder?.id, search: q, force: true }));
-    setSearch(q);
+    if (q && q === searchText) dispatch(loadMessages({ folderId: listFolderId, search, force: true }));
+    if (!q) setSearchFilters(EMPTY_SEARCH_FILTERS);
+    setSearchText(q);
   };
 
-  useGlobalSearch(t("Search mail"), runSearch, () => setSearch(""));
+  useGlobalSearch(t("Search mail"), runSearch, endSearch);
+
+  const folderList = useTypeSelector(selectFlatFolders);
+  // Results from the whole mailbox say where each message is
+  const folderNames = useMemo(() => search && searchScope === "all" ?
+    Object.fromEntries(folderList.map(f => [f.id!, folderLabel(f, t)])) : undefined, [folderList, search, searchScope, t]);
 
   const handleFindFromSender = (address: string) => {
     const q = `from:${address}`;
@@ -247,7 +271,7 @@ const MailView = () => {
 
   const handleSelectFolder = useCallback((next: ExtendedMailFolder) => {
     dispatch(clearSelection());
-    setSearch("");
+    endSearch();
     setQuery("");
     setFolderDrawer(false);
     navigate(`/mail/${folderSlug(next)}`);
@@ -381,7 +405,7 @@ const MailView = () => {
 
   const handleLoadMore = useCallback(() => dispatch(loadMoreMessages(key)), [key]);
   const handleRefresh = () => {
-    dispatch(loadMessages({ folderId: folder?.id, search: search || undefined, force: true }));
+    dispatch(loadMessages({ folderId: listFolderId, search: search || undefined, force: true }));
     dispatch(loadFolders());
   };
   const handleFilter = (filter: MailFilter) => {
@@ -419,6 +443,13 @@ const MailView = () => {
   const itemToggleFlag = useCallback((m: Message) => dispatch(updateMessages({ ids: [m.id!], props: { flag: flagForPreset(isFlagSet(m) ? "clear" : "noDate") } })), []);
   const itemToggleRead = useCallback((m: Message) => dispatch(updateMessages({ ids: [m.id!], props: { isRead: !m.isRead } })), []);
   const itemTogglePin = useCallback((m: Message) => dispatch(togglePinned(m.id!)), []);
+  // Double click. Drafts open in the editor instead.
+  const itemOpenWindow = useCallback((m: Message) => {
+    const { folder } = latest.current;
+    if (m.isDraft || !folder) return;
+    // t("The browser blocked the new window")
+    if (!openPopout("message", folderSlug(folder), m.id!)) dispatch(pushAlertStack({ message: "The browser blocked the new window", severity: "warning" }));
+  }, []);
 
   // Hover actions of a conversation row act on all its messages in the folder
   const conversationAction = useCallback((group: ConversationGroup, action: ConversationAction) => {
@@ -502,7 +533,27 @@ const MailView = () => {
     setResizing({});
   };
 
-  const folderPane = <FolderPane selectedId={folder?.id} onSelect={handleSelectFolder} />;
+  // Favorite people open as a search over the whole mailbox
+  const handleSelectPerson = (person: FavoritePerson) => {
+    const q = `from:${person.address}`;
+    setFolderDrawer(false);
+    setScopeChoice("all");
+    setQuery(q);
+    runSearch(q);
+    if (folder && messageId && (isMobile || prefs.readingPane === "off")) navigate(`/mail/${folderSlug(folder)}`);
+  };
+
+  // Favorite categories filter the open folder
+  const handleSelectCategory = (name: string) => {
+    if (!folder?.id) return;
+    setFolderDrawer(false);
+    resetSearch();
+    const filter = categoryFilter(name);
+    dispatch(setListFilter({ key: listKey(folder.id), filter }));
+    dispatch(loadMessages({ folderId: folder.id, filter, force: true }));
+  };
+
+  const folderPane = <FolderPane selectedId={folder?.id} onSelect={handleSelectFolder} onSelectPerson={handleSelectPerson} onSelectCategory={handleSelectCategory} />;
 
   // A reply is written below the mail it answers
   const replyBelow = composeOpen && !isMobile && !composeFullscreen && prefs.readingPane !== "bottom" && Boolean(selectedMessage) &&
@@ -551,17 +602,7 @@ const MailView = () => {
       )}
       {composeOpen && (
         <Box key="compose" sx={{ flex: 1, minHeight: 0, borderTop: replyBelow ? 1 : 0, borderColor: "divider" }}>
-          <Compose fullscreen={composeFullscreen} onToggleFullscreen={() => setComposeFullscreen(!composeFullscreen)} />
-        </Box>
-      )}
-      {compose?.minimized && (
-        <Box sx={{ display: "flex", alignItems: "center", gap: 1, px: 2, py: 0.5, borderTop: 1, borderColor: "divider", bgcolor: "action.hover", flexShrink: 0 }}>
-          <EditOutlined fontSize="small" color="action" />
-          <Typography variant="body2" noWrap sx={{ flex: 1, minWidth: 0 }}>
-            <Box component="span" sx={{ color: "error.main", mr: 0.5 }}>[{t("Draft")}]</Box>
-            {compose.initial.subject || t("(No subject)")}
-          </Typography>
-          <Button size="small" onClick={continueWriting}>{t("Continue writing")}</Button>
+          <Compose fullscreen={composeFullscreen} onToggleFullscreen={() => setComposeFullscreen(!composeFullscreen)} canPopOut />
         </Box>
       )}
     </Box>
@@ -628,9 +669,20 @@ const MailView = () => {
                   selection={selection}
                   pinned={pinned}
                   isSearch={Boolean(search)}
+                  searchBar={(
+                    <SearchOptions
+                      scope={searchScope}
+                      folderName={folder ? folderLabel(folder, t) : undefined}
+                      filters={searchFilters}
+                      onScope={setScopeChoice}
+                      onFilters={setSearchFilters}
+                    />
+                  )}
+                  folderNames={folderNames}
                   focusedTab={focusedTab}
                   onFocusedTab={tab => dispatch(updatePrefs({ focusedTab: tab }))}
                   onSelect={handleSelectMessage}
+                  onOpenWindow={itemOpenWindow}
                   onNavigate={handleNavigate}
                   onExtendSelection={handleExtendSelection}
                   onCheck={handleCheck}
@@ -678,6 +730,7 @@ const MailView = () => {
           </Box>
         )}
       </Box>
+      <DraftTabs onContinue={continueWriting} />
       <MessageActionsMenu
         ids={contextMenu?.ids || []}
         anchorPosition={contextMenu?.position}
@@ -710,4 +763,10 @@ const MailView = () => {
   );
 };
 
-export default MailView;
+// Windows opened for a single message or draft get that instead of the three panes
+const MailRoute = () => {
+  const kind = popoutKind(useLocation().search);
+  return kind ? <MailPopout kind={kind} /> : <MailView />;
+};
+
+export default MailRoute;

@@ -8,15 +8,19 @@ import type { ExtendedMailFolder, WellKnownFolderName } from "../../types/messag
 import * as foldersApi from "../../api/folders";
 import * as messagesApi from "../../api/messages";
 import { ApiError } from "../../api/graph";
+import { createMessageRule } from "../../api/rules";
 import { pushAlertStack } from "../../features/alerts/alertsSlice";
 import { COMMON_FOLDER_ORDER } from "../../constants";
 import {
   ComposeDraft, ComposeMode, ComposeState, ComposeUpload, DeleteRequest, Inference, MailFilter, MailPrefs, MailSort, MailSortField, MailState,
-  MessageList,
+  FavoritePerson, MessageList, OpenDraft, SweepMode,
 } from "./types";
+import { sweepTargets } from "./utils";
 import {
-  loadExpanded, loadFavorites, loadFolderSorts, loadPinned, loadPrefs, saveExpanded, saveFavorites, saveFolderSorts, savePinned, savePrefs,
+  DEFAULT_MAIL_PREFS, loadExpanded, loadFavoriteCategories, loadFavoritePeople, loadFavorites, loadFolderSorts, loadPinned, loadPrefs,
+  loadRoamingStamp, saveExpanded, saveFavoriteCategories, saveFavoritePeople, saveFavorites, saveFolderSorts, savePinned, savePrefs, saveRoamingStamp,
 } from "./prefs";
+import { parseRoaming, RoamingSettings, roamingSnapshot } from "./roaming";
 
 export const DEFAULT_SORT: MailSort = { field: "receivedDateTime", direction: "desc" };
 
@@ -840,6 +844,76 @@ export const classifyMessages = createAsyncThunk<void, { ids: string[]; classify
   },
 );
 
+type SweepArg = {
+  folderId: string;
+  address: string;
+  mode: SweepMode;
+  destinationId: string;
+  // Name of the inbox rule that catches future mail
+  ruleName: string;
+};
+
+// Clears a sender's mail out of a folder. Graph has no sweep of its own, so the
+// messages are looked up and moved, and future mail is left to an inbox rule.
+export const sweepSender = createAsyncThunk<number, SweepArg, ThunkApi>(
+  "mail/sweepSender",
+  async ({ folderId, address, mode, destinationId, ruleName }, { dispatch, rejectWithValue }) => {
+    try {
+      const ids = sweepTargets(await messagesApi.getSenderMessages(folderId, address), mode);
+      if (mode === "allAndFuture") {
+        await createMessageRule({
+          displayName: ruleName,
+          sequence: 1,
+          isEnabled: true,
+          conditions: { senderContains: [address] },
+          actions: { moveToFolder: destinationId, stopProcessingRules: true },
+        });
+      }
+      if (ids.length) await dispatch(moveMessages({ ids, destinationId }));
+      // t("There are no messages to sweep")
+      else if (mode !== "allAndFuture") dispatch(pushAlertStack({ message: "There are no messages to sweep", severity: "info" }));
+      if (mode === "allAndFuture") {
+        // t("Future messages from {{sender}} will be moved as well")
+        dispatch(pushAlertStack({ message: "Future messages from {{sender}} will be moved as well", params: { sender: address }, severity: "success" }));
+      }
+      return ids.length;
+    } catch (err) {
+      dispatch(alertError(err));
+      return rejectWithValue(errorMessage(err));
+    }
+  },
+);
+
+// Settings in the mailbox that are newer than the ones here, null when this side is current or ahead
+export const fetchRoaming = createAsyncThunk<{ remote: RoamingSettings | null; ahead: boolean }, void, ThunkApi>(
+  "mail/fetchRoaming",
+  async (_arg, { rejectWithValue }) => {
+    try {
+      const remote = parseRoaming(await foldersApi.getRoamingSettings(), DEFAULT_MAIL_PREFS);
+      const stamp = loadRoamingStamp();
+      if (remote && remote.updated > stamp) return { remote, ahead: false };
+      return { remote: null, ahead: !remote || stamp > remote.updated };
+    } catch (err) {
+      // Backends without extended properties keep the settings in the browser
+      return rejectWithValue(errorMessage(err));
+    }
+  },
+);
+
+export const pushRoaming = createAsyncThunk<number, void, ThunkApi>(
+  "mail/pushRoaming",
+  async (_arg, { getState, rejectWithValue }) => {
+    try {
+      const updated = Math.max(Date.now(), loadRoamingStamp());
+      await foldersApi.setRoamingSettings(JSON.stringify({ ...roamingSnapshot(getState().mail), updated }));
+      saveRoamingStamp(updated);
+      return updated;
+    } catch (err) {
+      return rejectWithValue(errorMessage(err));
+    }
+  },
+);
+
 export const loadCategories = createAsyncThunk<OutlookCategory[], void, ThunkApi>(
   "mail/loadCategories",
   async (_arg, { rejectWithValue }) => {
@@ -967,10 +1041,23 @@ export const createComposeState = createAsyncThunk<ComposeState, StartComposeArg
 );
 
 export const startCompose = (arg: StartComposeArg): ThunkAction<Promise<void>, RootState, unknown, UnknownAction> => async (dispatch, getState) => {
-  if (getState().mail.compose?.status === "creating") return;
-  if (getState().mail.compose && composeFlusher) {
+  const current = getState().mail.compose;
+  if (current?.status === "creating") return;
+  // Already being written
+  if (arg.mode === "draft" && current && arg.originalId === (current.draftId || createdDrafts.get(current.key))) {
+    dispatch(mailSlice.actions.composeMinimized(false));
+    return;
+  }
+  if (current && composeFlusher) {
     const ok = await composeFlusher();
     if (!ok) return;
+  }
+  // What was being written is saved by now and stays open as a tab
+  await draftSavesSettled();
+  const previous = getState().mail.compose;
+  const draftId = previous && (previous.draftId || createdDrafts.get(previous.key));
+  if (previous && draftId && previous.status !== "sending") {
+    dispatch(mailSlice.actions.draftParked({ draftId, subject: previous.initial.subject }));
   }
   await dispatch(createComposeState(arg));
 };
@@ -1219,6 +1306,8 @@ const initialState: MailState = {
   foldersLoaded: false,
   expandedFolders: loadExpanded(),
   favoriteFolders: loadFavorites(),
+  favoritePeople: loadFavoritePeople(),
+  favoriteCategories: loadFavoriteCategories(),
   detachedFolders: {},
   messages: {},
   loadedDetails: {},
@@ -1233,6 +1322,7 @@ const initialState: MailState = {
   folderSorts: loadFolderSorts(),
   busyFolders: [],
   compose: null,
+  openDrafts: [],
   prefs: loadPrefs(),
   lastSync: 0,
   newArrivals: [],
@@ -1389,6 +1479,7 @@ const mailSlice = createSlice({
     },
     messagesRemoved(state, action: PayloadAction<string[]>) {
       forgetMessages(state, action.payload);
+      if (state.openDrafts.length) state.openDrafts = state.openDrafts.filter(draft => !action.payload.includes(draft.draftId));
     },
     messagesMoved(state, action: PayloadAction<string[]>) {
       logIds(state.movedIds, action.payload);
@@ -1503,12 +1594,48 @@ const mailSlice = createSlice({
       delete state.detachedFolders[action.payload];
       saveFavorites(state.favoriteFolders);
     },
+    toggleFavoritePerson(state, action: PayloadAction<FavoritePerson>) {
+      const address = action.payload.address.toLowerCase();
+      const known = state.favoritePeople.some(p => p.address.toLowerCase() === address);
+      state.favoritePeople = known ? state.favoritePeople.filter(p => p.address.toLowerCase() !== address) : [...state.favoritePeople, action.payload];
+      saveFavoritePeople(state.favoritePeople);
+    },
+    toggleFavoriteCategory(state, action: PayloadAction<string>) {
+      const idx = state.favoriteCategories.indexOf(action.payload);
+      if (idx === -1) state.favoriteCategories.push(action.payload);
+      else state.favoriteCategories.splice(idx, 1);
+      saveFavoriteCategories(state.favoriteCategories);
+    },
+    // Newer settings from the mailbox replace the ones of this browser
+    roamingApplied(state, action: PayloadAction<RoamingSettings>) {
+      const { updated, prefs, favoriteFolders, favoritePeople, favoriteCategories, pinned } = action.payload;
+      state.prefs = { ...state.prefs, ...prefs };
+      state.favoriteFolders = favoriteFolders;
+      state.favoritePeople = favoritePeople;
+      state.favoriteCategories = favoriteCategories;
+      state.pinned = pinned.map(pin => pin.id);
+      state.pinFolders = Object.fromEntries(pinned.filter(pin => pin.folderId).map(pin => [pin.id, pin.folderId!]));
+      savePrefs(state.prefs);
+      saveFavorites(favoriteFolders);
+      saveFavoritePeople(favoritePeople);
+      saveFavoriteCategories(favoriteCategories);
+      storePins(state);
+      saveRoamingStamp(updated);
+    },
     updatePrefs(state, action: PayloadAction<Partial<MailPrefs>>) {
       state.prefs = { ...state.prefs, ...action.payload };
       savePrefs(state.prefs);
     },
     composeMinimized(state, action: PayloadAction<boolean>) {
       if (state.compose) state.compose.minimized = action.payload;
+    },
+    draftParked(state, action: PayloadAction<OpenDraft>) {
+      const known = state.openDrafts.find(draft => draft.draftId === action.payload.draftId);
+      if (known) known.subject = action.payload.subject;
+      else state.openDrafts.push(action.payload);
+    },
+    openDraftClosed(state, action: PayloadAction<string>) {
+      state.openDrafts = state.openDrafts.filter(draft => draft.draftId !== action.payload);
     },
     composeClosed(state) {
       if (state.compose) createdDrafts.delete(state.compose.key);
@@ -1872,9 +1999,13 @@ const mailSlice = createSlice({
         // Ignore the result when the compose was closed or replaced meanwhile
         if (state.compose?.requestId !== action.meta.requestId) return;
         state.compose = { ...action.payload, requestId: action.meta.requestId };
+        state.openDrafts = state.openDrafts.filter(draft => draft.draftId !== action.payload.draftId);
       })
       .addCase(createComposeState.rejected, (state, action) => {
         if (state.compose?.requestId === action.meta.requestId) state.compose = null;
+        // A draft that cannot be opened any more, e.g. sent from elsewhere
+        const { mode, originalId } = action.meta.arg;
+        if (mode === "draft") state.openDrafts = state.openDrafts.filter(draft => draft.draftId !== originalId);
       })
       .addCase(saveDraft.pending, (state, action) => {
         if (!state.compose) return;
@@ -1925,7 +2056,7 @@ const mailSlice = createSlice({
 export const {
   messagesReceived, messagesPatched, messagesRemoved, messagesMoved, listsInvalidated, messagesRestored, setSelection, toggleSelection, clearSelection,
   setListFilter, setListSort, clearSearchLists, togglePinned, toggleFolderExpanded, toggleFavoriteFolder, moveFavoriteFolder,
-  updatePrefs, composeMinimized, composeClosed, uploadRemoved, clearNewArrivals, adjustUnreadCount, deleteConfirmRequested, deleteConfirmClosed,
+  updatePrefs, toggleFavoritePerson, toggleFavoriteCategory, roamingApplied, composeMinimized, composeClosed, openDraftClosed, uploadRemoved, clearNewArrivals, adjustUnreadCount, deleteConfirmRequested, deleteConfirmClosed,
 } = mailSlice.actions;
 
 export default mailSlice.reducer;

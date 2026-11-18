@@ -43,6 +43,22 @@ async function resolveFolderIds(): Promise<FolderIds> {
   return result;
 }
 
+// Named property on the inbox that carries settings shared between browsers
+const ROAMING_PROPERTY = "String {7c2b6c0e-5d0b-4f3a-9c57-2f1b8e4a6d93} Name GrommunioNextMailSettings";
+
+export async function getRoamingSettings(): Promise<string | null> {
+  const folder = await get<MailFolder>("/me/mailFolders/inbox", {
+    select: ["id"],
+    expand: `singleValueExtendedProperties($filter=id eq '${ROAMING_PROPERTY}')`,
+    background: true,
+  });
+  return folder.singleValueExtendedProperties?.[0]?.value ?? null;
+}
+
+export async function setRoamingSettings(value: string): Promise<void> {
+  await patch("/me/mailFolders/inbox", { singleValueExtendedProperties: [{ id: ROAMING_PROPERTY, value }] });
+}
+
 export async function getWellKnownFolderIds(): Promise<Record<string, WellKnownFolderName>> {
   return (await resolveFolderIds()).wellKnown;
 }

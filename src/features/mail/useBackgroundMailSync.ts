@@ -7,8 +7,9 @@ import type { Message } from "microsoft-graph";
 import store, { useTypeDispatch, useTypeSelector } from "../../store";
 import { findFolder, loadFolders, syncFolder } from "./mailSlice";
 import { selectWellKnownFolder } from "./selectors";
-import { folderSlug } from "./utils";
+import { folderSlug, popoutKind } from "./utils";
 import useMailNotifications from "./useMailNotifications";
+import useMailRoaming from "./useMailRoaming";
 
 const SYNC_INTERVAL = 30000;
 const HIDDEN_SYNC_INTERVAL = 120000;
@@ -20,6 +21,8 @@ export default function useBackgroundMailSync() {
   const navigate = useNavigate();
   const foldersLoaded = useTypeSelector(state => state.mail.foldersLoaded);
   const inboxId = useTypeSelector(state => selectWellKnownFolder("inbox")(state)?.id);
+  // The main window already syncs and notifies
+  const popout = Boolean(popoutKind(window.location.search));
 
   useEffect(() => {
     if (!foldersLoaded) dispatch(loadFolders());
@@ -28,7 +31,7 @@ export default function useBackgroundMailSync() {
   }, []);
 
   useEffect(() => {
-    if (!inboxId) return;
+    if (!inboxId || popout) return;
     let last = 0;
     const run = () => {
       last = Date.now();
@@ -54,5 +57,6 @@ export default function useBackgroundMailSync() {
     if (target && message.id) navigate(`/mail/${folderSlug(target)}/${encodeURIComponent(message.id)}`);
   }, [navigate]);
 
-  useMailNotifications(openArrival);
+  useMailNotifications(openArrival, !popout);
+  useMailRoaming();
 }

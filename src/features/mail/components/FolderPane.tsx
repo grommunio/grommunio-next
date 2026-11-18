@@ -1,21 +1,25 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // SPDX-FileCopyrightText: 2024 grommunio GmbH
 
-import { Box, Button, CircularProgress, Divider, IconButton, InputBase, ListItemIcon, ListItemText, Menu, MenuItem, Skeleton, Typography } from "@mui/material";
+import { Box, Button, CircularProgress, Divider, IconButton, InputBase, ListItemIcon, ListItemText, Menu, MenuItem, Skeleton, Tooltip, Typography } from "@mui/material";
 import { alpha } from "@mui/material/styles";
 import {
   Add, ArchiveOutlined, ChevronRight, CreateNewFolderOutlined, DeleteOutline, DeleteSweepOutlined, DraftsOutlined,
   DriveFileMoveOutlined, DriveFileRenameOutline, ExpandMore, FolderOutlined, InboxOutlined, MarkEmailReadOutlined, OutboxOutlined,
-  ReportGmailerrorredOutlined, SendOutlined, StarBorder, Star,
+  PersonOutline, ReportGmailerrorredOutlined, SendOutlined, StarBorder, Star,
 } from "@mui/icons-material";
 import { KeyboardEvent, MouseEvent, useEffect, useRef, useState } from "react";
 import { useStore } from "react-redux";
 import { useTranslation } from "react-i18next";
 import type { ExtendedMailFolder, WellKnownFolderName } from "../../../types/messages";
+import type { FavoritePerson } from "../types";
+import { categoryColor } from "../categories";
+import CategoryDot from "./CategoryDot";
 import { RootState, useTypeDispatch, useTypeSelector } from "../../../store";
 import {
   createFolder, deleteFolder, emptyFolder, loadChildFolders, loadFolders, markFolderRead, renameFolder, toggleFavoriteFolder,
   toggleFolderExpanded, moveMessages, findFolder, findWellKnownFolder, isInsideFolder, moveFavoriteFolder, moveFolder, ROOT_FOLDER,
+  toggleFavoriteCategory, toggleFavoritePerson,
 } from "../mailSlice";
 import ConfirmDialog from "../../../components/common/ConfirmDialog";
 import MoveToMenu from "./MoveToMenu";
@@ -57,6 +61,8 @@ export function folderLabel(folder: ExtendedMailFolder, t: (s: string) => string
 type FolderPaneProps = {
   selectedId?: string;
   onSelect: (folder: ExtendedMailFolder) => void;
+  onSelectPerson: (person: FavoritePerson) => void;
+  onSelectCategory: (name: string) => void;
 };
 
 type MenuState = { anchor: { top: number; left: number }; folder: ExtendedMailFolder } | null;
@@ -66,13 +72,16 @@ const FOLDER_DRAG = "application/x-folder-id";
 const FAVORITE_DRAG = "application/x-favorite-id";
 const EXPAND_DELAY = 700;
 
-const FolderPane = ({ selectedId, onSelect }: FolderPaneProps) => {
+const FolderPane = ({ selectedId, onSelect, onSelectPerson, onSelectCategory }: FolderPaneProps) => {
   const { t } = useTranslation();
   const dispatch = useTypeDispatch();
   const store = useStore<RootState>();
   const folders = useTypeSelector(state => state.mail.folders);
   const expandedFolders = useTypeSelector(state => state.mail.expandedFolders);
   const favoriteFolders = useTypeSelector(state => state.mail.favoriteFolders);
+  const favoritePeople = useTypeSelector(state => state.mail.favoritePeople);
+  const favoriteCategories = useTypeSelector(state => state.mail.favoriteCategories);
+  const categories = useTypeSelector(state => state.mail.categories);
   const detachedFolders = useTypeSelector(state => state.mail.detachedFolders);
   const foldersLoaded = useTypeSelector(state => state.mail.foldersLoaded);
   const foldersError = useTypeSelector(state => state.mail.foldersError);
@@ -404,14 +413,57 @@ const FolderPane = ({ selectedId, onSelect }: FolderPaneProps) => {
     .map(id => findFolder(folders, id) || (detachedFolders[id] && { ...detachedFolders[id], childFolderCount: 0 }))
     .filter((f): f is ExtendedMailFolder => Boolean(f));
 
+  // People and categories among the favorites: one click shows their mail
+  const renderShortcut = (key: string, icon: JSX.Element, label: string, title: string, open: () => void, remove: () => void) => (
+    <Box
+      key={key}
+      role="listitem"
+      sx={{
+        display: "flex", alignItems: "center", height: 32, pl: 3.25, pr: 0.5, mx: 1, borderRadius: 1.5,
+        "&:hover": { bgcolor: "action.hover" },
+        "&:hover .remove-favorite, &:focus-within .remove-favorite": { opacity: 1 },
+      }}
+    >
+      <Box
+        role="button"
+        tabIndex={0}
+        title={title}
+        onClick={open}
+        onKeyDown={(e: KeyboardEvent<HTMLElement>) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); open(); } }}
+        sx={{ display: "flex", alignItems: "center", flex: 1, minWidth: 0, height: "100%", cursor: "pointer", userSelect: "none", borderRadius: 1, "&:focus-visible": { outline: "2px solid", outlineColor: "primary.main" } }}
+      >
+        <Box sx={{ display: "flex", width: 20, justifyContent: "center", mr: 1, color: "text.secondary" }}>{icon}</Box>
+        <Typography variant="body2" noWrap>{label}</Typography>
+      </Box>
+      <Tooltip title={t("Remove from favorites")}>
+        <IconButton className="remove-favorite" size="small" onClick={remove} aria-label={t("Remove from favorites")} sx={{ opacity: 0, p: 0.25 }}>
+          <Star fontSize="small" />
+        </IconButton>
+      </Tooltip>
+    </Box>
+  );
+  const shortcuts = [
+    ...favoritePeople.map(person => renderShortcut(
+      "person:" + person.address, <PersonOutline fontSize="small" />, person.name || person.address, person.address,
+      () => onSelectPerson(person), () => dispatch(toggleFavoritePerson(person)),
+    )),
+    ...favoriteCategories.map(name => renderShortcut(
+      "category:" + name, <CategoryDot color={categoryColor(name, categories)} />, name, name,
+      () => onSelectCategory(name), () => dispatch(toggleFavoriteCategory(name)),
+    )),
+  ];
+
   return (
     <Box sx={{ display: "flex", flexDirection: "column", height: "100%", overflow: "hidden" }}>
       <Box sx={{ flex: 1, overflowY: "auto", py: 1 }}>
-        {favorites.length > 0 && <>
+        {(favorites.length > 0 || shortcuts.length > 0) && <>
           <Typography id="mail-favorites-label" variant="overline" sx={{ px: 2, color: "text.secondary", display: "block", lineHeight: 2 }}>{t("Favorites")}</Typography>
-          <Box role="tree" aria-labelledby="mail-favorites-label">
-            {favorites.map(folder => renderFolder(folder, 0, "fav:"))}
-          </Box>
+          {favorites.length > 0 && (
+            <Box role="tree" aria-labelledby="mail-favorites-label">
+              {favorites.map(folder => renderFolder(folder, 0, "fav:"))}
+            </Box>
+          )}
+          {shortcuts.length > 0 && <Box role="list" aria-labelledby="mail-favorites-label">{shortcuts}</Box>}
           <Divider sx={{ my: 1, mx: 2 }} />
         </>}
         <Typography id="mail-folders-label" variant="overline" sx={{ px: 2, color: "text.secondary", display: "block", lineHeight: 2 }}>{t("Folders")}</Typography>

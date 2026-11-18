@@ -13,7 +13,7 @@ import {
 import { pushAlertStack } from "../../features/alerts/alertsSlice";
 import { getMessageMime, getMessageSource } from "../../api/messages";
 import { createMessageRule } from "../../api/rules";
-import { buildPrintDocument, downloadBlob, emlFileName, flagForPreset, isFlagSet, printHtml } from "./utils";
+import { buildPrintDocument, downloadBlob, emlFileName, flagForPreset, folderSlug, isFlagSet, openPopout, printHtml } from "./utils";
 import type { FlagPreset, Inference } from "./types";
 import { groupByCategories } from "./categories";
 
@@ -136,6 +136,15 @@ export default function useMailActions(ids: string[]) {
     }
   }, [first, dispatch]);
 
+  const openWindow = useCallback(() => {
+    if (!first?.id) return;
+    const folder = findFolder(folders, first.parentFolderId || undefined);
+    if (!openPopout("message", folder ? folderSlug(folder) : "inbox", first.id)) {
+      // t("The browser blocked the new window")
+      dispatch(pushAlertStack({ message: "The browser blocked the new window", severity: "warning" }));
+    }
+  }, [dispatch, first, folders]);
+
   const classify = useCallback((classifyAs: Inference, always = false) => {
     if (ids.length) dispatch(classifyMessages({ ids, classifyAs, always }));
   }, [dispatch, ids]);
@@ -178,7 +187,7 @@ export default function useMailActions(ids: string[]) {
     targets, first, allRead, allFlagged, allComplete, anyFlagSet, appliedCategories,
     remove, archive, junk, move, copy, moveToNewFolder, setRead, toggleRead, setFlag, toggleFlag,
     toggleCategory, clearCategories, togglePin, setImportance, reply, replyAll, forward, print, viewSource,
-    download, classify, blockSender, alwaysMoveFromSender,
+    download, openWindow, classify, blockSender, alwaysMoveFromSender,
     isInbox: Boolean(first?.parentFolderId && first.parentFolderId === wellKnown("inbox")),
     isJunkFolder: Boolean(first?.parentFolderId && first.parentFolderId === wellKnown("junkemail")),
     isDeletedFolder: isInDeletedItems(folders, first?.parentFolderId),
