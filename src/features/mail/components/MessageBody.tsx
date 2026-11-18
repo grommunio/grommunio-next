@@ -7,8 +7,9 @@ import { useTheme } from "@mui/material/styles";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { Attachment, Message } from "microsoft-graph";
-import { prepareMailHtml, uniqueBodyContent } from "../utils";
-import { useTypeSelector } from "../../../store";
+import { inMailAnchor, parseMailto, prepareMailHtml, textToHtml, uniqueBodyContent } from "../utils";
+import { useTypeDispatch, useTypeSelector } from "../../../store";
+import { startCompose } from "../mailSlice";
 
 type MessageBodyProps = {
   message: Message;
@@ -24,6 +25,7 @@ type MessageBodyProps = {
 const MessageBody = ({ message, inlineAttachments, inlinePending, onHtml, trimQuoted }: MessageBodyProps) => {
   const { t } = useTranslation();
   const theme = useTheme();
+  const dispatch = useTypeDispatch();
   const frameRef = useRef<HTMLIFrameElement>(null);
   const [height, setHeight] = useState(200);
   // Overrides are tied to a message id, so the next one starts out blocked
@@ -64,14 +66,23 @@ const MessageBody = ({ message, inlineAttachments, inlinePending, onHtml, trimQu
     if (!frame) return;
     let observer: ResizeObserver | undefined;
     let keyDocument: Document | undefined;
+    let linkDocument: Document | undefined;
     const timers: ReturnType<typeof setTimeout>[] = [];
-    // The root element is at least as high as the frame, so measure the body
+    // Measured with the frame collapsed: content sized in viewport units would follow every
+    // height it is given, and the height has to be able to shrink.
     const measure = () => {
       const doc = frame.contentDocument;
-      if (!doc?.body) return;
-      const style = frame.contentWindow?.getComputedStyle(doc.body);
-      const margins = style ? (parseFloat(style.marginTop) || 0) + (parseFloat(style.marginBottom) || 0) : 0;
-      const h = Math.ceil(Math.max(doc.body.scrollHeight, doc.body.getBoundingClientRect().height) + margins);
+      if (!doc?.documentElement) return;
+      // Collapsing shortens the page for a moment, which would pull the panes around it up
+      const scrolled: [Element, number][] = [];
+      for (let el = frame.parentElement; el; el = el.parentElement) {
+        if (el.scrollTop > 0) scrolled.push([el, el.scrollTop]);
+      }
+      const previous = frame.style.height;
+      frame.style.height = "0px";
+      const h = doc.documentElement.scrollHeight;
+      frame.style.height = previous;
+      scrolled.forEach(([el, top]) => { el.scrollTop = top; });
       if (h > 0) setHeight(h + 8);
     };
     // Keys pressed inside the frame never reach the window, hand them to the app's shortcuts
@@ -82,18 +93,33 @@ const MessageBody = ({ message, inlineAttachments, inlinePending, onHtml, trimQu
       const forwarded = new KeyboardEvent("keydown", { key: e.key, code: e.code, shiftKey: e.shiftKey, altKey: e.altKey, bubbles: true, cancelable: true });
       if (!frame.dispatchEvent(forwarded)) e.preventDefault();
     };
+    // Links the app handles itself: jumps inside the mail and new messages
+    const onClick = (e: globalThis.MouseEvent) => {
+      if (e.defaultPrevented || e.button !== 0) return;
+      const href = (e.target as Element | null)?.closest?.("a[href]")?.getAttribute("href");
+      const anchor = inMailAnchor(href);
+      if (anchor !== null) {
+        e.preventDefault();
+        const doc = frame.contentDocument;
+        // The frame is as high as the mail, so this scrolls the pane around it
+        (anchor && (doc?.getElementById(anchor) || doc?.getElementsByName(anchor)[0]) || frame).scrollIntoView();
+        return;
+      }
+      const mailto = parseMailto(href);
+      if (!mailto) return;
+      e.preventDefault();
+      dispatch(startCompose({ mode: "new", to: mailto.to, cc: mailto.cc, bcc: mailto.bcc, subject: mailto.subject, body: textToHtml(mailto.body) }));
+    };
     const onLoad = () => {
       const doc = frame.contentDocument;
       if (!doc?.documentElement) return;
       keyDocument?.removeEventListener("keydown", onKey);
       keyDocument = doc;
       doc.addEventListener("keydown", onKey);
-      // A new document: collapse the frame first so the height can also shrink
-      const previous = frame.style.height;
-      frame.style.height = "0px";
-      const h = doc.documentElement.scrollHeight;
-      frame.style.height = previous;
-      if (h > 0) setHeight(h + 8);
+      linkDocument?.removeEventListener("click", onClick);
+      linkDocument = doc;
+      doc.addEventListener("click", onClick);
+      measure();
       if (doc.body && "ResizeObserver" in window) {
         observer = new ResizeObserver(measure);
         observer.observe(doc.body);
@@ -105,6 +131,7 @@ const MessageBody = ({ message, inlineAttachments, inlinePending, onHtml, trimQu
     return () => {
       frame.removeEventListener("load", onLoad);
       keyDocument?.removeEventListener("keydown", onKey);
+      linkDocument?.removeEventListener("click", onClick);
       observer?.disconnect();
       timers.forEach(clearTimeout);
     };

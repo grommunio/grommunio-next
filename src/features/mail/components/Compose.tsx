@@ -713,11 +713,12 @@ const Compose = ({ fullscreen, onToggleFullscreen }: ComposeProps) => {
                 skin: theme.palette.mode === "dark" ? "oxide-dark" : "oxide",
                 // Always a light page like the recipient sees it: quoted mails bring their own dark text colors
                 content_css: "default",
-                plugins: "lists link image table autolink autoresize emoticons charmap searchreplace",
+                plugins: "lists link image table autolink emoticons charmap searchreplace",
                 toolbar: "undo redo | blocks fontfamily fontsize | bold italic underline strikethrough forecolor backcolor | alignleft aligncenter alignright | bullist numlist outdent indent | link image table emoticons | removeformat",
                 toolbar_mode: "sliding",
-                autoresize_bottom_margin: 16,
-                min_height: 280,
+                // Fills the pane and scrolls inside, so recipients and formatting stay in view
+                height: "100%",
+                resize: false,
                 paste_data_images: true,
                 automatic_uploads: true,
                 images_upload_handler: uploadImage,

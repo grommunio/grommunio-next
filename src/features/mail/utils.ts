@@ -224,6 +224,86 @@ const ORIGINAL_STYLE = `
 // Keeps the layout until the attachment content is there
 const PENDING_IMAGE = "data:image/gif;base64,R0lGODlhAQABAAAAACH5BAEKAAEALAAAAAABAAEAAAICTAEAOw==";
 
+const SRCDOC_URL = "about:srcdoc";
+
+// The fragment of a link that points into the mail itself, null for every other link
+export function inMailAnchor(href?: string | null): string | null {
+  const value = (href || "").trim();
+  const fragment = value.startsWith("#") ? value.slice(1) : value.startsWith(SRCDOC_URL + "#") ? value.slice(SRCDOC_URL.length + 1) : null;
+  if (fragment === null) return null;
+  try {
+    return decodeURIComponent(fragment);
+  } catch {
+    return fragment;
+  }
+}
+
+export type MailtoLink = {
+  to: Recipient[];
+  cc: Recipient[];
+  bcc: Recipient[];
+  subject: string;
+  body: string;
+};
+
+const decodeMailtoPart = (value: string) => {
+  try {
+    return decodeURIComponent(value);
+  } catch {
+    return value;
+  }
+};
+
+// RFC 6068, null when the link is not a mailto: link
+export function parseMailto(href?: string | null): MailtoLink | null {
+  const match = (href || "").trim().match(/^mailto:([^?#]*)(?:\?([^#]*))?/i);
+  if (!match) return null;
+  const addresses = (value: string) => splitAddresses(value).map(toRecipient).filter(r => isValidEmail(r.emailAddress?.address || ""));
+  const link: MailtoLink = { to: addresses(decodeMailtoPart(match[1])), cc: [], bcc: [], subject: "", body: "" };
+  (match[2] || "").split("&").forEach(pair => {
+    const index = pair.indexOf("=");
+    if (index < 0) return;
+    const key = decodeMailtoPart(pair.slice(0, index)).toLowerCase();
+    const value = decodeMailtoPart(pair.slice(index + 1));
+    if (key === "to") link.to.push(...addresses(value));
+    else if (key === "cc") link.cc.push(...addresses(value));
+    else if (key === "bcc") link.bcc.push(...addresses(value));
+    else if (key === "subject") link.subject = value;
+    else if (key === "body") link.body = value;
+  });
+  return link;
+}
+
+// Plain text as the HTML the editor starts with
+export function textToHtml(text: string): string {
+  return escapeHtml(text).replace(/\r\n|\r|\n/g, "<br>");
+}
+
+export type UnsubscribeInfo = {
+  mailto?: MailtoLink;
+  url?: string;
+  // RFC 8058: a POST to the URL is enough, no page has to be visited
+  oneClick: boolean;
+};
+
+// Reads List-Unsubscribe and List-Unsubscribe-Post, null when the sender offers nothing usable
+export function parseListUnsubscribe(headers?: { name?: string | null; value?: string | null }[] | null): UnsubscribeInfo | null {
+  const header = (name: string) => (headers || []).find(h => (h.name || "").toLowerCase() === name)?.value || "";
+  const info: UnsubscribeInfo = { oneClick: false };
+  for (const match of header("list-unsubscribe").matchAll(/<([^>]+)>/g)) {
+    const target = match[1].replace(/\s+/g, "");
+    if (!info.mailto && /^mailto:/i.test(target)) {
+      const mailto = parseMailto(target);
+      if (mailto?.to.length) info.mailto = mailto;
+    } else if (!info.url && /^https:\/\//i.test(target)) {
+      info.url = target;
+    }
+  }
+  if (!info.mailto && !info.url) return null;
+  info.oneClick = Boolean(info.url) && /list-unsubscribe\s*=\s*one-click/i.test(header("list-unsubscribe-post"));
+  return info;
+}
+
 // Separate instance so the new-tab link hook doesn't leak into compose sanitizing
 let readPurifier: DOMPurifyInstance | null = null;
 function purifier(): DOMPurifyInstance {
@@ -232,8 +312,15 @@ function purifier(): DOMPurifyInstance {
   // New tab, no opener access
   readPurifier.addHook("afterSanitizeAttributes", node => {
     if (node.tagName === "A") {
-      node.setAttribute("target", "_blank");
-      node.setAttribute("rel", "noopener noreferrer");
+      const href = (node.getAttribute("href") || "").trim();
+      if (href.startsWith("#")) {
+        // A bare fragment would resolve against the app's URL and load it into the frame
+        node.setAttribute("href", SRCDOC_URL + href);
+        node.removeAttribute("target");
+      } else {
+        node.setAttribute("target", "_blank");
+        node.setAttribute("rel", "noopener noreferrer");
+      }
     }
     if ((node.tagName === "IMG" || node.tagName === "IFRAME") && node.hasAttribute("src")) {
       const src = node.getAttribute("src") || "";
@@ -443,28 +530,27 @@ export function buildPrintDocument(message: Message, bodyHtml: string): string {
     <table style="font-family:sans-serif;font-size:13px;border-collapse:collapse;margin-bottom:16px">
     ${rows.map(([k, v]) => `<tr><td style="color:#666;padding:2px 12px 2px 0">${escapeHtml(k)}</td><td>${escapeHtml(v)}</td></tr>`).join("")}
     </table><hr style="border:none;border-top:1px solid #ccc;margin-bottom:16px">`;
-  return bodyHtml.replace(/<body([^>]*)>/i, `<body$1>${header}`);
+  // A replacer, so $ sequences in the subject are not read as patterns
+  return bodyHtml.replace(/<body([^>]*)>/i, (_m, attrs: string) => `<body${attrs}>${header}`);
 }
 
+// Sandboxed without scripts like the reading frame, printing is started from outside
 export function printHtml(html: string) {
   const frame = document.createElement("iframe");
+  frame.setAttribute("sandbox", "allow-same-origin allow-modals");
   frame.style.position = "fixed";
   frame.style.right = "0";
   frame.style.bottom = "0";
   frame.style.width = "0";
   frame.style.height = "0";
   frame.style.border = "0";
-  document.body.appendChild(frame);
-  const doc = frame.contentWindow?.document;
-  if (!doc) return;
-  doc.open();
-  doc.write(html);
-  doc.close();
   frame.onload = () => {
     frame.contentWindow?.focus();
     frame.contentWindow?.print();
-    setTimeout(() => document.body.removeChild(frame), 1000);
+    setTimeout(() => frame.remove(), 1000);
   };
+  frame.srcdoc = html;
+  document.body.appendChild(frame);
 }
 
 export function base64ToBytes(base64: string): Uint8Array<ArrayBuffer> {

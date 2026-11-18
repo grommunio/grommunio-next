@@ -911,6 +911,8 @@ type StartComposeArg = {
   mode: ComposeMode;
   originalId?: string;
   to?: Recipient[];
+  cc?: Recipient[];
+  bcc?: Recipient[];
   subject?: string;
   body?: string;
 };
@@ -932,7 +934,10 @@ export const createComposeState = createAsyncThunk<ComposeState, StartComposeArg
         const signature = prefs.signatureOnNew && prefs.signature ? `<br><br><div class="signature">${prefs.signature}</div>` : "";
         return {
           key, mode: arg.mode, status: "ready", minimized: false, uploads: [],
-          initial: { ...emptyDraft(), toRecipients: arg.to || [], subject: arg.subject || "", body: (arg.body || "") + signature },
+          initial: {
+            ...emptyDraft(), toRecipients: arg.to || [], ccRecipients: arg.cc || [], bccRecipients: arg.bcc || [],
+            subject: arg.subject || "", body: (arg.body || "") + signature,
+          },
         };
       }
       if (arg.mode === "draft") {
