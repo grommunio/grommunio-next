@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // SPDX-FileCopyrightText: 2024 grommunio GmbH
 
-import { Alert, Box, Button, Chip, CircularProgress, Collapse, IconButton, Link, Tooltip, Typography } from "@mui/material";
+import { Alert, Box, Button, Chip, CircularProgress, Collapse, IconButton, Link, Skeleton, Tooltip, Typography } from "@mui/material";
 import { ArrowBack, Check, ExpandLess, ExpandMore, Flag, Forward, MoreHoriz, PriorityHigh, Reply, ReplyAll } from "@mui/icons-material";
 import { MouseEvent, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -12,9 +12,12 @@ import AttachmentList from "./AttachmentList";
 import MeetingCard from "./MeetingCard";
 import { useTypeDispatch, useTypeSelector } from "../../../store";
 import { loadMessageDetails } from "../mailSlice";
-import { getAttachment, getAttachments } from "../../../api/messages";
+import { getAttachment, getAttachments, getItemAttachment, isItemAttachment } from "../../../api/messages";
+import { requestUnsubscribe } from "../unsubscribe";
+import { pushAlertStack } from "../../alerts/alertsSlice";
+import ConfirmDialog from "../../../components/common/ConfirmDialog";
 import { attachmentCacheKey, cacheAttachments, cachedAttachments, getAttachmentRaw } from "../attachments";
-import { formatFullDate, formatRecipient, inlineCandidates, hasMeetingDetails, listedAttachments, recipientName, senderAddress, senderName, flagDueDate } from "../utils";
+import { formatFullDate, formatRecipient, inlineCandidates, hasMeetingDetails, listedAttachments, parseListUnsubscribe, recipientName, senderAddress, senderName, flagDueDate } from "../utils";
 import { categoryColor } from "../categories";
 import CategoryDot from "./CategoryDot";
 
@@ -75,22 +78,39 @@ export const MessageHeader = ({ message, onReply, onReplyAll, onForward, onMore,
   onHeaderClick?: () => void;
 }) => {
   const { t } = useTranslation();
+  const dispatch = useTypeDispatch();
   const [showDetails, setShowDetails] = useState(false);
+  const [confirmUnsubscribe, setConfirmUnsubscribe] = useState(false);
+  const unsubscribe = useMemo(
+    () => message.isDraft ? null : parseListUnsubscribe(message.internetMessageHeaders),
+    [message.isDraft, message.internetMessageHeaders],
+  );
 
   useEffect(() => setShowDetails(false), [message.id]);
+
+  const handleUnsubscribe = async () => {
+    if (!unsubscribe) return;
+    try {
+      const result = await requestUnsubscribe(unsubscribe);
+      if (result === "sent") dispatch(pushAlertStack({ message: t("Unsubscribe request sent"), severity: "success" }));
+    } catch (err: any) {
+      dispatch(pushAlertStack({ message: err?.message || String(err), severity: "error" }));
+    }
+  };
 
   const name = senderName(message);
   const address = senderAddress(message);
   const date = formatFullDate(message.receivedDateTime || message.sentDateTime);
   const stop = (fn: () => void) => (e: MouseEvent) => { e.stopPropagation(); fn(); };
 
-  return (
+  return <>
     <Box onClick={onHeaderClick} sx={{ display: "flex", alignItems: "flex-start", gap: 1.5, cursor: onHeaderClick ? "pointer" : undefined }}>
       <PersonAvatar name={name} email={address} size={40} />
       <Box sx={{ flex: 1, minWidth: 0 }}>
         <Box sx={{ display: "flex", alignItems: "baseline", gap: 1, flexWrap: "wrap" }}>
           <Typography variant="subtitle2" noWrap>{name}</Typography>
           {address && address !== name && <Typography variant="body2" color="text.secondary" noWrap>&lt;{address}&gt;</Typography>}
+          {unsubscribe && <Link component="button" variant="body2" onClick={stop(() => setConfirmUnsubscribe(true))}>{t("Unsubscribe")}</Link>}
         </Box>
         <Box sx={{ display: "flex", alignItems: "center", gap: 0.5 }}>
           <Typography variant="body2" color="text.secondary" noWrap sx={{ flex: 1 }}>
@@ -123,10 +143,24 @@ export const MessageHeader = ({ message, onReply, onReplyAll, onForward, onMore,
         </Box>
       </Box>
     </Box>
-  );
+    {unsubscribe && (
+      <ConfirmDialog
+        open={confirmUnsubscribe}
+        title={t("Unsubscribe from {{name}}?", { name })}
+        description={unsubscribe.oneClick ? t("The sender is asked to stop sending you these messages.") :
+          unsubscribe.mailto ? t("A message asking to unsubscribe is sent to {{address}}.", { address: unsubscribe.mailto.to[0].emailAddress?.address }) :
+            t("The unsubscribe page of the sender opens in a new tab.")}
+        confirmLabel={t("Unsubscribe")}
+        onConfirm={handleUnsubscribe}
+        onClose={() => setConfirmUnsubscribe(false)}
+      />
+    )}
+  </>;
 };
 
 const NO_ATTACHMENTS: Attachment[] = [];
+// Two lines of text, padding and border of a chip in AttachmentList
+const ATTACHMENT_CHIP_HEIGHT = 50;
 
 export const MessageContent = ({ message, onBodyHtml, trimQuoted }: { message: Message; onBodyHtml?: (html: string) => void; trimQuoted?: boolean }) => {
   const { t } = useTranslation();
@@ -158,6 +192,11 @@ export const MessageContent = ({ message, onBodyHtml, trimQuoted }: { message: M
     (async () => {
       let list = await getAttachments(message.id!);
       if (cancelled) return;
+      if (list.some(isItemAttachment)) {
+        // The list does not say whether an attached item is a message, an event or a contact
+        list = await Promise.all(list.map(a => isItemAttachment(a) ? getItemAttachment(message.id!, a.id!).then(item => ({ ...a, item: item.item }), () => a) : a));
+        if (cancelled) return;
+      }
       if (needsInline) {
         setFetched({ key: cacheKey, list, complete: false });
         const inline = inlineCandidates(list);
@@ -183,6 +222,9 @@ export const MessageContent = ({ message, onBodyHtml, trimQuoted }: { message: M
   };
 
   const fetchRaw = (attachment: Attachment) => getAttachmentRaw(message.id!, attachment.id!);
+  const fetchItem = (attachment: Attachment) => getItemAttachment(message.id!, attachment.id!);
+  // hasAttachments is known from the list, hold the place until the names are there
+  const attachmentsPending = Boolean(message.hasAttachments) && !cached && !current && !attachmentsFailed;
 
   return <>
     {hasMeetingDetails(message) && <MeetingCard key={message.id} message={message as EventMessage} />}
@@ -191,7 +233,13 @@ export const MessageContent = ({ message, onBodyHtml, trimQuoted }: { message: M
         {t("The attachments could not be loaded.")}
       </Alert>
     )}
-    {listed.length > 0 && <Box sx={{ mb: 2 }}><AttachmentList attachments={listed} fetchContent={fetchContent} fetchRaw={fetchRaw} /></Box>}
+    {attachmentsPending && (
+      <Box sx={{ mt: 1.5, mb: 2 }} aria-hidden>
+        <Skeleton variant="text" width={140} sx={{ typography: "caption", mb: 0.5 }} />
+        <Skeleton variant="rounded" width={220} height={ATTACHMENT_CHIP_HEIGHT} />
+      </Box>
+    )}
+    {listed.length > 0 && <Box sx={{ mb: 2 }}><AttachmentList attachments={listed} fetchContent={fetchContent} fetchRaw={fetchRaw} fetchItem={fetchItem} /></Box>}
     {!loaded && loading ? (
       <Box sx={{ display: "flex", justifyContent: "center", py: 6 }}><CircularProgress size={28} /></Box>
     ) : !loaded && error ? (

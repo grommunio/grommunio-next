@@ -1,15 +1,21 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // SPDX-FileCopyrightText: 2023-2024 grommunio GmbH
 
-import { Box, Button, ButtonGroup, CircularProgress, Collapse, Divider, Menu, MenuItem, TextField, Typography } from "@mui/material";
-import { ArrowDropDown, Check, Close, EventAvailable, EventBusy, EventOutlined, HelpOutline, LocationOnOutlined, Schedule } from "@mui/icons-material";
-import { useState } from "react";
+import {
+  Box, Button, ButtonGroup, CircularProgress, Collapse, Dialog, DialogActions, DialogContent, DialogTitle, Divider, Menu, MenuItem, TextField, Typography,
+} from "@mui/material";
+import {
+  ArrowDropDown, Check, Close, EventAvailable, EventBusy, EventOutlined, HelpOutline, LocationOnOutlined, Schedule, Update, WarningAmber,
+} from "@mui/icons-material";
+import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
-import type { EventMessage } from "microsoft-graph";
+import type { Event, EventMessage } from "microsoft-graph";
 import { useTypeDispatch } from "../../../store";
-import { deleteEvent, getEventFromEventMessage, respondToEvent } from "../../../api/calendar";
+import { deleteEvent, getCalendarView, getEventFromEventMessage, respondToEvent, RespondOptions } from "../../../api/calendar";
 import { EventReponseType } from "../../../types/calendar";
-import { formatEventRange, graphDateToDate } from "../../calendar/dates";
+import { formatEventRange, graphDateToDate, graphEventRange } from "../../calendar/dates";
+import { meetingConflicts, proposedTime } from "../meetings";
+import { toDateTimeLocal } from "../utils-compose";
 import { pushAlertStack } from "../../../features/alerts/alertsSlice";
 import { deleteMessages } from "../mailSlice";
 
@@ -39,6 +45,81 @@ function cardStyle(type?: string | null): CardStyle {
   }
 }
 
+// t("You accepted this meeting")
+// t("You tentatively accepted this meeting")
+// t("You declined this meeting")
+const RESPONSES: Record<string, string> = {
+  accepted: "You accepted this meeting",
+  tentativelyAccepted: "You tentatively accepted this meeting",
+  declined: "You declined this meeting",
+};
+
+const MAX_CONFLICTS = 3;
+
+type ProposeDialogProps = {
+  open: boolean;
+  start: Date;
+  end: Date;
+  onClose: () => void;
+  onPropose: (type: EventReponseType, time: NonNullable<RespondOptions["proposedNewTime"]>) => void;
+};
+
+const ProposeTimeDialog = ({ open, start, end, onClose, onPropose }: ProposeDialogProps) => {
+  const { t } = useTranslation();
+  const [from, setFrom] = useState("");
+  const [to, setTo] = useState("");
+
+  useEffect(() => {
+    if (!open) return;
+    setFrom(toDateTimeLocal(start));
+    setTo(toDateTimeLocal(end));
+  }, [open]);
+
+  const time = proposedTime(from, to);
+  // Moving the start keeps the length of the meeting
+  const changeFrom = (value: string) => {
+    const length = new Date(to).getTime() - new Date(from).getTime();
+    const next = new Date(value).getTime();
+    if (length > 0 && !isNaN(next)) setTo(toDateTimeLocal(new Date(next + length)));
+    setFrom(value);
+  };
+
+  return (
+    <Dialog open={open} onClose={onClose} maxWidth="xs" fullWidth>
+      <DialogTitle>{t("Propose new time")}</DialogTitle>
+      <DialogContent>
+        <TextField
+          fullWidth
+          autoFocus
+          type="datetime-local"
+          label={t("Start")}
+          value={from}
+          onChange={e => changeFrom(e.target.value)}
+          InputLabelProps={{ shrink: true }}
+          sx={{ mt: 1 }}
+        />
+        <TextField
+          fullWidth
+          type="datetime-local"
+          label={t("End")}
+          value={to}
+          onChange={e => setTo(e.target.value)}
+          error={!time}
+          helperText={time ? t("The organizer decides whether the meeting is moved.") : t("The end must be after the start")}
+          InputLabelProps={{ shrink: true }}
+          inputProps={{ min: from }}
+          sx={{ mt: 2 }}
+        />
+      </DialogContent>
+      <DialogActions>
+        <Button onClick={onClose} color="inherit">{t("Cancel")}</Button>
+        <Button disabled={!time} onClick={() => time && onPropose(EventReponseType.decline, time)}>{t("Decline and propose")}</Button>
+        <Button variant="contained" disabled={!time} onClick={() => time && onPropose(EventReponseType.tentatively, time)}>{t("Tentative and propose")}</Button>
+      </DialogActions>
+    </Dialog>
+  );
+};
+
 const MeetingCard = ({ message }: MeetingCardProps) => {
   const { t } = useTranslation();
   const dispatch = useTypeDispatch();
@@ -46,6 +127,9 @@ const MeetingCard = ({ message }: MeetingCardProps) => {
   const [showComment, setShowComment] = useState(false);
   const [busy, setBusy] = useState(false);
   const [menu, setMenu] = useState<{ anchor: HTMLElement; type: EventReponseType } | null>(null);
+  const [event, setEvent] = useState<Event | null>(null);
+  const [conflicts, setConflicts] = useState<Event[] | null>(null);
+  const [proposing, setProposing] = useState(false);
 
   const start = graphDateToDate(message.startDateTime);
   const end = graphDateToDate(message.endDateTime);
@@ -55,14 +139,33 @@ const MeetingCard = ({ message }: MeetingCardProps) => {
   const cancelled = message.meetingMessageType === "meetingCancelled";
   const isRequest = message.meetingMessageType === "meetingRequest";
 
-  const respond = async (type: EventReponseType, sendResponse: boolean) => {
+  // The calendar entry behind the invitation: own response and what else happens at that time
+  useEffect(() => {
+    if (!isRequest) return;
+    let cancelled = false;
+    (async () => {
+      const found: Event | undefined = (await getEventFromEventMessage(message.id || ""))?.event;
+      if (cancelled || !found?.id) return;
+      setEvent(found);
+      const { start: from, end: to } = graphEventRange(found);
+      if (isNaN(from.getTime()) || isNaN(to.getTime())) return;
+      const others = await getCalendarView(undefined, from.toISOString(), to.toISOString());
+      if (!cancelled) setConflicts(meetingConflicts(found, others));
+    })().catch(() => undefined);
+    return () => { cancelled = true; };
+  }, [message.id, isRequest]);
+
+  const response = RESPONSES[event?.responseStatus?.response || ""];
+  const canPropose = isRequest && Boolean(event) && event?.allowNewTimeProposals !== false && !message.isAllDay && !isNaN(start.getTime());
+
+  const respond = async (type: EventReponseType, sendResponse: boolean, proposedNewTime?: RespondOptions["proposedNewTime"]) => {
     setMenu(null);
+    setProposing(false);
     setBusy(true);
     try {
-      const details = await getEventFromEventMessage(message.id || "");
-      const eventId = details?.event?.id;
+      const eventId = event?.id || (await getEventFromEventMessage(message.id || ""))?.event?.id;
       if (!eventId) throw new Error(t("The meeting could not be found in your calendar"));
-      await respondToEvent(eventId, type, { comment, sendResponse });
+      await respondToEvent(eventId, type, { comment, sendResponse, proposedNewTime });
       dispatch(pushAlertStack({ message: t("Response sent"), severity: "success" }));
       dispatch(deleteMessages({ ids: [message.id!] }));
     } catch (err: any) {
@@ -112,6 +215,36 @@ const MeetingCard = ({ message }: MeetingCardProps) => {
               <Typography variant="body2">{message.location.displayName}</Typography>
             </Box>
           )}
+          {response && (
+            <Box sx={{ display: "flex", alignItems: "center", gap: 1, color: "text.secondary", mt: 0.5 }}>
+              <Check fontSize="small" />
+              <Typography variant="body2">{t(response)}</Typography>
+            </Box>
+          )}
+          {conflicts && (conflicts.length === 0 ? (
+            <Box sx={{ display: "flex", alignItems: "center", gap: 1, color: "text.secondary", mt: 0.5 }}>
+              <EventAvailable fontSize="small" />
+              <Typography variant="body2">{t("Nothing else in your calendar at this time")}</Typography>
+            </Box>
+          ) : (
+            <Box sx={{ display: "flex", alignItems: "flex-start", gap: 1, color: "warning.main", mt: 0.5 }}>
+              <WarningAmber fontSize="small" />
+              <Box sx={{ minWidth: 0 }}>
+                <Typography variant="body2">{t("Conflicts with your calendar")}</Typography>
+                {conflicts.slice(0, MAX_CONFLICTS).map(other => {
+                  const span = graphEventRange(other);
+                  return (
+                    <Typography key={other.id} variant="body2" color="text.secondary" noWrap>
+                      {other.subject || t("(No subject)")} · {formatEventRange(span.start, span.end, Boolean(other.isAllDay))}
+                    </Typography>
+                  );
+                })}
+                {conflicts.length > MAX_CONFLICTS && (
+                  <Typography variant="body2" color="text.secondary">{t("and {{count}} more", { count: conflicts.length - MAX_CONFLICTS })}</Typography>
+                )}
+              </Box>
+            </Box>
+          ))}
         </Box>
         {busy && <CircularProgress size={20} />}
       </Box>
@@ -121,6 +254,7 @@ const MeetingCard = ({ message }: MeetingCardProps) => {
           {responseButton(EventReponseType.accept, t("Accept"), <Check />, "success")}
           {responseButton(EventReponseType.tentatively, t("Tentative"), <HelpOutline />, "warning")}
           {responseButton(EventReponseType.decline, t("Decline"), <Close />, "error")}
+          {canPropose && <Button size="small" startIcon={<Update />} onClick={() => setProposing(true)} disabled={busy}>{t("Propose new time")}</Button>}
           <Button size="small" onClick={() => setShowComment(!showComment)} sx={{ ml: "auto" }}>{t("Add a message")}</Button>
         </>}
         {cancelled && (
@@ -138,6 +272,15 @@ const MeetingCard = ({ message }: MeetingCardProps) => {
         <MenuItem onClick={() => menu && respond(menu.type, true)}>{t("Send the response now")}</MenuItem>
         <MenuItem onClick={() => menu && respond(menu.type, false)}>{t("Do not send a response")}</MenuItem>
       </Menu>
+      {canPropose && (
+        <ProposeTimeDialog
+          open={proposing}
+          start={start}
+          end={isNaN(end.getTime()) ? start : end}
+          onClose={() => setProposing(false)}
+          onPropose={(type, time) => respond(type, true, time)}
+        />
+      )}
     </Box>
   );
 };
