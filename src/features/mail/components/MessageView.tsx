@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: 2024 grommunio GmbH
 
 import { Alert, Box, Button, Chip, CircularProgress, Collapse, IconButton, Link, Skeleton, Tooltip, Typography } from "@mui/material";
-import { ArrowBack, Check, ExpandLess, ExpandMore, Flag, Forward, MoreHoriz, PriorityHigh, Reply, ReplyAll } from "@mui/icons-material";
+import { ArrowBack, Check, ExpandLess, ExpandMore, Flag, Forward, MarkEmailReadOutlined, MoreHoriz, PriorityHigh, Reply, ReplyAll } from "@mui/icons-material";
 import { MouseEvent, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { Attachment, EventMessage, FileAttachment, Message, Recipient } from "microsoft-graph";
@@ -11,7 +11,7 @@ import MessageBody from "./MessageBody";
 import AttachmentList from "./AttachmentList";
 import MeetingCard from "./MeetingCard";
 import { useTypeDispatch, useTypeSelector } from "../../../store";
-import { loadMessageDetails } from "../mailSlice";
+import { loadMessageDetails, selectOwnAddress } from "../mailSlice";
 import { getAttachment, getAttachments, getItemAttachment, isItemAttachment } from "../../../api/messages";
 import { requestUnsubscribe } from "../unsubscribe";
 import { pushAlertStack } from "../../alerts/alertsSlice";
@@ -215,6 +215,10 @@ export const MessageContent = ({ message, onBodyHtml, trimQuoted }: { message: M
   const contentLoaded = Boolean(cached || current?.complete || attachmentsFailed);
   const listed = useMemo(() => listedAttachments(attachments, body, contentLoaded), [attachments, body, contentLoaded]);
 
+  const ownAddress = useTypeSelector(selectOwnAddress);
+  const receiptRequested = Boolean(message.isReadReceiptRequested) && !message.isDraft &&
+    senderAddress(message).toLowerCase() !== ownAddress?.toLowerCase();
+
   const fetchContent = async (attachment: Attachment) => {
     const file = attachment as FileAttachment;
     if (file.contentBytes) return file;
@@ -227,6 +231,11 @@ export const MessageContent = ({ message, onBodyHtml, trimQuoted }: { message: M
   const attachmentsPending = Boolean(message.hasAttachments) && !cached && !current && !attachmentsFailed;
 
   return <>
+    {receiptRequested && (
+      <Typography variant="body2" color="text.secondary" sx={{ display: "flex", alignItems: "center", gap: 0.75, mb: 1.5 }} role="note">
+        <MarkEmailReadOutlined fontSize="small" />{t("The sender asked for a read receipt.")}
+      </Typography>
+    )}
     {hasMeetingDetails(message) && <MeetingCard key={message.id} message={message as EventMessage} />}
     {attachmentsFailed && (
       <Alert severity="warning" sx={{ mb: 2 }} action={<Button color="inherit" size="small" onClick={() => setAttachmentsTry(n => n + 1)}>{t("Try again")}</Button>}>
@@ -239,7 +248,7 @@ export const MessageContent = ({ message, onBodyHtml, trimQuoted }: { message: M
         <Skeleton variant="rounded" width={220} height={ATTACHMENT_CHIP_HEIGHT} />
       </Box>
     )}
-    {listed.length > 0 && <Box sx={{ mb: 2 }}><AttachmentList attachments={listed} fetchContent={fetchContent} fetchRaw={fetchRaw} fetchItem={fetchItem} /></Box>}
+    {listed.length > 0 && <Box sx={{ mb: 2 }}><AttachmentList attachments={listed} fetchContent={fetchContent} fetchRaw={fetchRaw} fetchItem={fetchItem} webLink={message.webLink} /></Box>}
     {!loaded && loading ? (
       <Box sx={{ display: "flex", justifyContent: "center", py: 6 }}><CircularProgress size={28} /></Box>
     ) : !loaded && error ? (

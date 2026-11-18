@@ -4,7 +4,7 @@
 import { Box, Button, ButtonBase, CircularProgress, Dialog, DialogContent, IconButton, Tooltip, Typography } from "@mui/material";
 import {
   Close, Description, Download, Image as ImageIcon, InsertDriveFileOutlined, PictureAsPdf, Slideshow, TableChart,
-  FolderZip, AudioFile, VideoFile, Event, ContactPage, DeleteOutline, MailOutline,
+  FolderZip, AudioFile, VideoFile, Event, ContactPage, DeleteOutline, MailOutline, CloudOutlined, OpenInNew,
 } from "@mui/icons-material";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -26,9 +26,13 @@ type AttachmentListProps = {
   fetchItem?: (attachment: Attachment) => Promise<ItemAttachment>;
   onRemove?: (attachment: Attachment) => void;
   dense?: boolean;
+  // Where files shared from cloud storage can be opened
+  webLink?: string | null;
 };
 
 const odataType = (attachment: Attachment) => (attachment as any)["@odata.type"] as string | undefined;
+
+const isCloudFile = (attachment: Attachment) => odataType(attachment) === "#microsoft.graph.referenceAttachment";
 
 const NO_INLINE: Attachment[] = [];
 
@@ -41,6 +45,7 @@ export function attachmentIcon(attachment: Attachment) {
     if (kind === "contact") return <ContactPage color="action" />;
     return kind === "message" ? <MailOutline color="action" /> : <Description color="action" />;
   }
+  if (isCloudFile(attachment)) return <CloudOutlined color="action" />;
   if (type.startsWith("image/")) return <ImageIcon color="action" />;
   if (type === "application/pdf" || name.endsWith(".pdf")) return <PictureAsPdf color="error" />;
   if (/spreadsheet|excel|csv/.test(type) || /\.(xlsx?|csv|ods)$/.test(name)) return <TableChart sx={{ color: "#1d6f42" }} />;
@@ -55,7 +60,7 @@ export function attachmentIcon(attachment: Attachment) {
 // Plural forms of the attachment count:
 // t("{{count}} attachments_one")
 // t("{{count}} attachments_other")
-const AttachmentList = ({ attachments, fetchContent, fetchRaw, fetchItem, onRemove, dense }: AttachmentListProps) => {
+const AttachmentList = ({ attachments, fetchContent, fetchRaw, fetchItem, onRemove, dense, webLink }: AttachmentListProps) => {
   const { t } = useTranslation();
   const dispatch = useTypeDispatch();
   const [busy, setBusy] = useState<ReadonlySet<string>>(new Set());
@@ -91,6 +96,12 @@ const AttachmentList = ({ attachments, fetchContent, fetchRaw, fetchItem, onRemo
     dispatch(pushAlertStack({ message: "This attachment cannot be opened here", severity: "warning" }));
   };
 
+  // Graph v1.0 does not say where a shared file lives, Outlook on the web does
+  const openCloudFile = () => {
+    if (!webLink) return unsupported();
+    window.open(webLink, "_blank", "noopener");
+  };
+
   const handleDownload = async (attachment: Attachment) => {
     const type = odataType(attachment);
     if (type === "#microsoft.graph.itemAttachment") {
@@ -103,7 +114,7 @@ const AttachmentList = ({ attachments, fetchContent, fetchRaw, fetchItem, onRemo
       });
       return;
     }
-    if (type === "#microsoft.graph.referenceAttachment") return unsupported();
+    if (type === "#microsoft.graph.referenceAttachment") return openCloudFile();
     await run(attachment, async () => {
       const file = await fetchContent(attachment);
       if (file.contentBytes) downloadAttachment(file);
@@ -127,6 +138,7 @@ const AttachmentList = ({ attachments, fetchContent, fetchRaw, fetchItem, onRemo
 
   const handleOpen = async (attachment: Attachment) => {
     if (odataType(attachment) === "#microsoft.graph.itemAttachment") return openItem(attachment);
+    if (odataType(attachment) === "#microsoft.graph.referenceAttachment") return openCloudFile();
     const type = (attachment.contentType || "").toLowerCase();
     // SVG can carry scripts, download only
     let kind: "image" | "pdf" | "text" | null = null;
@@ -152,7 +164,7 @@ const AttachmentList = ({ attachments, fetchContent, fetchRaw, fetchItem, onRemo
   const downloadAll = async () => {
     setSavingAll(true);
     try {
-      for (const attachment of visible) await handleDownload(attachment);
+      for (const attachment of visible) if (!isCloudFile(attachment)) await handleDownload(attachment);
     } finally {
       setSavingAll(false);
     }
@@ -168,12 +180,14 @@ const AttachmentList = ({ attachments, fetchContent, fetchRaw, fetchItem, onRemo
             {t("{{count}} attachments", { count: visible.length })}
             {" · "}{readableBytesFormat(visible.reduce((sum, a) => sum + (a.size || 0), 0))}
           </Typography>
-          {visible.length > 1 && <Button size="small" onClick={downloadAll} disabled={savingAll} sx={{ py: 0 }}>{t("Download all")}</Button>}
+          {visible.filter(a => !isCloudFile(a)).length > 1 && <Button size="small" onClick={downloadAll} disabled={savingAll} sx={{ py: 0 }}>{t("Download all")}</Button>}
         </Box>
       )}
       <Box sx={{ display: "flex", flexWrap: "wrap", gap: 1 }}>
         {visible.map(attachment => {
-          const actionLabel = onRemove ? t("Remove {{name}}", { name: attachment.name }) : t("Download {{name}}", { name: attachment.name });
+          const cloud = isCloudFile(attachment);
+          const actionLabel = onRemove ? t("Remove {{name}}", { name: attachment.name }) : cloud ? t("Open {{name}}", { name: attachment.name }) :
+            t("Download {{name}}", { name: attachment.name });
           return (
             <Box key={attachment.id} sx={{ display: "inline-flex", alignItems: "center", border: 1, borderColor: "divider", borderRadius: 1.5, overflow: "hidden" }}>
               <ButtonBase
@@ -184,12 +198,14 @@ const AttachmentList = ({ attachments, fetchContent, fetchRaw, fetchItem, onRemo
                 {busy.has(attachment.id || "") ? <CircularProgress size={16} /> : attachmentIcon(attachment)}
                 <Box sx={{ display: "flex", flexDirection: "column", lineHeight: 1.2 }}>
                   <Typography variant="body2" noWrap sx={{ maxWidth: 200 }}>{attachment.name}</Typography>
-                  <Typography variant="caption" color="text.secondary">{readableBytesFormat(attachment.size || 0)}</Typography>
+                  <Typography variant="caption" color="text.secondary">
+                    {cloud ? (webLink ? t("Cloud file, opens in Outlook on the web") : t("Cloud file")) : readableBytesFormat(attachment.size || 0)}
+                  </Typography>
                 </Box>
               </ButtonBase>
-              <Tooltip title={onRemove ? t("Remove") : t("Download")}>
+              <Tooltip title={onRemove ? t("Remove") : cloud ? t("Open") : t("Download")}>
                 <IconButton size="small" aria-label={actionLabel} onClick={() => onRemove ? onRemove(attachment) : handleDownload(attachment)}>
-                  {onRemove ? <DeleteOutline fontSize="small" /> : <Download fontSize="small" />}
+                  {onRemove ? <DeleteOutline fontSize="small" /> : cloud ? <OpenInNew fontSize="small" /> : <Download fontSize="small" />}
                 </IconButton>
               </Tooltip>
             </Box>

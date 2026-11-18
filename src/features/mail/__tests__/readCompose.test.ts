@@ -2,9 +2,11 @@ import { describe, expect, it } from "vitest";
 import type { Attachment, FileAttachment } from "microsoft-graph";
 import { hasMeetingDetails, inlineCandidates, isMeetingMessage, listedAttachments, prepareMailHtml, referencedCids, uniqueBodyContent } from "../utils";
 import {
-  carriesFiles, composeFocusTarget, defaultSendTime, dropsAsAttachments, matchRank, mentionsAttachment, replaceInlineImageSources, resolveCidSources,
-  toDateTimeLocal,
+  carriesFiles, composeFocusTarget, defaultSendTime, dropsAsAttachments, eventFromMessage, htmlToPlainText, matchRank, mentionsAttachment,
+  messageSensitivity, nextHalfHour, readingParagraphs, replaceInlineImageSources, resolveCidSources, sensitivityProperty, templateHtml, toDateTimeLocal,
 } from "../utils-compose";
+import { DEFAULT_MAIL_PREFS, MAX_TEMPLATES, validTemplates } from "../prefs";
+import { parseRoaming } from "../roaming";
 
 describe("remote content blocking", () => {
   const block = (body: string) => prepareMailHtml(body, { blockRemote: true });
@@ -253,5 +255,58 @@ describe("compose helpers", () => {
   it("proposes tomorrow morning in local time", () => {
     const next = defaultSendTime(new Date(2026, 0, 31, 17, 45));
     expect(toDateTimeLocal(next)).toBe("2026-02-01T08:00");
+  });
+});
+
+describe("plain text, templates and items made from a message", () => {
+  it("turns formatted text into lines", () => {
+    expect(htmlToPlainText("<style>p{color:red}</style><p>Hello&nbsp;<b>you</b></p><div>one<br>two</div><p></p><p></p><p>end</p>"))
+      .toBe("Hello you\none\ntwo\n\nend");
+    expect(htmlToPlainText("")).toBe("");
+  });
+
+  it("splits a message into paragraphs to read", () => {
+    expect(readingParagraphs("<h1>Title</h1><p>First.</p><p> </p><table><tr><td>Cell</td></tr></table>")).toEqual(["Title", "First.", "Cell"]);
+    expect(readingParagraphs("a\n\n<b>\n", "text")).toEqual(["a", "<b>"]);
+  });
+
+  it("keeps templates free of scripts and of images that belong to a draft", () => {
+    const html = templateHtml('<p onclick="x()">Hi</p><img src="cid:a@b"><img src="blob:http://x/1"><img src="https://example.com/logo.png"><script>x()</script>');
+    expect(html).toBe('<p>Hi</p><img src="https://example.com/logo.png">');
+  });
+
+  it("drops stored templates it cannot use", () => {
+    const good = { id: "1", title: "Thanks", html: "<p>Thanks</p>" };
+    expect(validTemplates([good, { id: "2", title: 3, html: "" }, null, { ...good, extra: true }])).toEqual([good, good]);
+    expect(validTemplates("x")).toEqual([]);
+    expect(validTemplates(Array.from({ length: 30 }, () => good))).toHaveLength(MAX_TEMPLATES);
+    const roamed = parseRoaming(JSON.stringify({ updated: 1, prefs: { templates: [good, { id: 1 }] } }), DEFAULT_MAIL_PREFS);
+    expect(roamed?.prefs.templates).toEqual([good]);
+  });
+
+  it("reads and writes the sensitivity property", () => {
+    expect(messageSensitivity({})).toBe("normal");
+    expect(messageSensitivity({ singleValueExtendedProperties: [{ id: "Integer 0x36", value: "2" }] })).toBe("normal");
+    expect(messageSensitivity({ singleValueExtendedProperties: [{ id: "Integer 0x0036", value: "2" }] })).toBe("private");
+    expect(messageSensitivity({ singleValueExtendedProperties: [{ id: "Integer 0x0036", value: "9" }] })).toBe("normal");
+    expect(sensitivityProperty("confidential")).toEqual({ id: "Integer 0x0036", value: "3" });
+  });
+
+  it("builds an event with the text of the message", () => {
+    const event = eventFromMessage(
+      { subject: "Offer", body: { contentType: "html", content: "<p>Details</p><script>x()</script>" } }, "", "2024-09-02T10:30", "2024-09-02T11:00", "Europe/Vienna");
+    expect(event).toEqual({
+      subject: "Offer",
+      body: { contentType: "html", content: "<p>Details</p>" },
+      start: { dateTime: "2024-09-02T10:30:00", timeZone: "Europe/Vienna" },
+      end: { dateTime: "2024-09-02T11:00:00", timeZone: "Europe/Vienna" },
+    });
+    expect(eventFromMessage({ bodyPreview: "Short" }, "Call", "2024-09-02T10:30", "2024-09-02T11:00", "UTC"))
+      .toMatchObject({ subject: "Call", body: { contentType: "text", content: "Short" } });
+  });
+
+  it("starts events at the next half hour", () => {
+    expect(toDateTimeLocal(nextHalfHour(new Date(2024, 8, 2, 10, 5, 30)))).toBe("2024-09-02T10:30");
+    expect(toDateTimeLocal(nextHalfHour(new Date(2024, 8, 2, 23, 30)))).toBe("2024-09-03T00:00");
   });
 });

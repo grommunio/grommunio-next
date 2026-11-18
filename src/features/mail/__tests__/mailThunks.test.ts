@@ -30,6 +30,7 @@ vi.mock("../../../api/messages", () => ({
   getAttachments: vi.fn(),
   addFileAttachment: vi.fn(),
   getMessage: vi.fn(),
+  getDraft: vi.fn(),
   getMessagesPage: vi.fn(),
   getMessagesById: vi.fn(),
   createInferenceOverride: vi.fn(),
@@ -547,6 +548,38 @@ describe("compose", () => {
     await run(store, createComposeState({ mode: "new" }));
     now.mockRestore();
   }
+
+  it("writes the sensitivity of a saved draft only when it changes", async () => {
+    const store = makeStore();
+    await openNew(store);
+    api.createDraft.mockResolvedValue({ id: "d" });
+    api.updateDraft.mockResolvedValue({});
+    await run(store, saveDraft({ patch: { subject: "a", sensitivity: "normal" }, silent: true }));
+    expect(api.createDraft.mock.calls[0][0]).not.toHaveProperty("singleValueExtendedProperties");
+    await run(store, saveDraft({ patch: { subject: "b", sensitivity: "normal" }, silent: true }));
+    expect(api.updateDraft).toHaveBeenLastCalledWith("d", { subject: "b" });
+    await run(store, saveDraft({ patch: { sensitivity: "private" }, silent: true }));
+    expect(api.updateDraft).toHaveBeenLastCalledWith("d", { singleValueExtendedProperties: [{ id: "Integer 0x0036", value: "2" }] });
+    await run(store, saveDraft({ patch: { sensitivity: "private" }, silent: true }));
+    expect(api.updateDraft).toHaveBeenLastCalledWith("d", {});
+    await run(store, saveDraft({ patch: { sensitivity: "normal" }, silent: true }));
+    expect(api.updateDraft).toHaveBeenLastCalledWith("d", { singleValueExtendedProperties: [{ id: "Integer 0x0036", value: "0" }] });
+  });
+
+  it("opens a plain text draft as text and keeps its sensitivity", async () => {
+    const store = makeStore();
+    api.getDraft.mockResolvedValue({
+      id: "d9", subject: "Plain", body: { contentType: "text", content: "a < b\nsecond" }, replyTo: [{ emailAddress: { address: "r@example.com" } }],
+      singleValueExtendedProperties: [{ id: "Integer 0x36", value: "3" }, { id: "Integer 0x0036", value: "3" }],
+    });
+    api.updateDraft.mockResolvedValue({});
+    await run(store, createComposeState({ mode: "draft", originalId: "d9" }));
+    const initial = store.getState().mail.compose!.initial;
+    expect(initial).toMatchObject({ plainText: true, body: "a &lt; b<br>second", sensitivity: "confidential" });
+    expect(initial.replyTo).toHaveLength(1);
+    await run(store, saveDraft({ patch: { body: "<p>one</p><p>two<br>three</p>", plainText: true, sensitivity: "confidential" }, silent: true }));
+    expect(api.updateDraft).toHaveBeenLastCalledWith("d9", { body: { contentType: "text", content: "one\ntwo\nthree" } });
+  });
 
   it("serialises saves so only one draft is created", async () => {
     const store = makeStore();

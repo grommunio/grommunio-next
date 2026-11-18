@@ -2,6 +2,7 @@
 // SPDX-FileCopyrightText: 2024 grommunio GmbH
 
 import type { FavoritePerson, MailPrefs, MailState, PinnedMessage } from "./types";
+import { validTemplates } from "./prefs";
 
 // Settings kept in the mailbox so every browser of the user shows the same
 export type RoamingSettings = {
@@ -44,6 +45,7 @@ export function parseRoaming(raw: string | null | undefined, defaults: MailPrefs
     const stored = data.prefs && typeof data.prefs === "object" ? data.prefs as Record<string, unknown> : {};
     const known = defaults as Record<string, unknown>;
     const prefs = Object.fromEntries(Object.entries(stored).filter(([key, value]) => key in known && typeof value === typeof known[key]));
+    if ("templates" in prefs) prefs.templates = validTemplates(prefs.templates);
     return {
       updated: data.updated,
       prefs: roamingPrefs(prefs as Partial<MailPrefs>),

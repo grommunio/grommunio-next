@@ -4,18 +4,18 @@
 import { createAsyncThunk, createSlice, PayloadAction, ThunkAction, UnknownAction } from "@reduxjs/toolkit";
 import type { Attachment, Message, OutlookCategory, Recipient } from "microsoft-graph";
 import type { RootState } from "../../store";
-import type { ExtendedMailFolder, WellKnownFolderName } from "../../types/messages";
+import { ExtendedMailFolder, MessageSensitivity, WELL_KNOWN_FOLDERS, WellKnownFolderName } from "../../types/messages";
 import * as foldersApi from "../../api/folders";
 import * as messagesApi from "../../api/messages";
 import { ApiError } from "../../api/graph";
 import { createMessageRule } from "../../api/rules";
 import { pushAlertStack } from "../../features/alerts/alertsSlice";
-import { COMMON_FOLDER_ORDER } from "../../constants";
 import {
   ComposeDraft, ComposeMode, ComposeState, ComposeUpload, DeleteRequest, Inference, MailFilter, MailPrefs, MailSort, MailSortField, MailState,
   FavoritePerson, MessageList, OpenDraft, SweepMode,
 } from "./types";
-import { sweepTargets } from "./utils";
+import { sweepTargets, textToHtml } from "./utils";
+import { htmlToPlainText, messageSensitivity, sensitivityProperty } from "./utils-compose";
 import {
   DEFAULT_MAIL_PREFS, loadExpanded, loadFavoriteCategories, loadFavoritePeople, loadFavorites, loadFolderSorts, loadPinned, loadPrefs,
   loadRoamingStamp, saveExpanded, saveFavoriteCategories, saveFavoritePeople, saveFavorites, saveFolderSorts, savePinned, savePrefs, saveRoamingStamp,
@@ -56,11 +56,14 @@ export function isInsideFolder(folders: ExtendedMailFolder[], folder: ExtendedMa
   return false;
 }
 
+// Custom folders follow the well-known ones
+const folderOrder = (name: WellKnownFolderName) => name === "custom" ? WELL_KNOWN_FOLDERS.length : WELL_KNOWN_FOLDERS.indexOf(name);
+
 function sortFolders(folders: ExtendedMailFolder[]): ExtendedMailFolder[] {
   const copy = folders.map(f => ({ ...f, childFolders: f.childFolders ? sortFolders(f.childFolders) : f.childFolders }));
   copy.sort((a, b) => {
-    const orderA = COMMON_FOLDER_ORDER[a.wellKnownName] ?? 7;
-    const orderB = COMMON_FOLDER_ORDER[b.wellKnownName] ?? 7;
+    const orderA = folderOrder(a.wellKnownName);
+    const orderB = folderOrder(b.wellKnownName);
     if (orderA !== orderB) return orderA - orderB;
     return (a.displayName || "").localeCompare(b.displayName || "", undefined, { sensitivity: "base" });
   });
@@ -963,18 +966,22 @@ export const deleteCategory = createAsyncThunk<string, string, ThunkApi>(
 );
 
 const emptyDraft = (): ComposeDraft => ({
-  toRecipients: [], ccRecipients: [], bccRecipients: [], subject: "", body: "", importance: "normal",
-  isReadReceiptRequested: false, isDeliveryReceiptRequested: false, attachments: [],
+  toRecipients: [], ccRecipients: [], bccRecipients: [], replyTo: [], subject: "", body: "", plainText: false, importance: "normal",
+  sensitivity: "normal", isReadReceiptRequested: false, isDeliveryReceiptRequested: false, attachments: [],
 });
 
 export function draftFromMessage(message: Message, attachments: Attachment[] = []): ComposeDraft {
+  const plainText = message.body?.contentType === "text";
   return {
     toRecipients: message.toRecipients || [],
     ccRecipients: message.ccRecipients || [],
     bccRecipients: message.bccRecipients || [],
+    replyTo: message.replyTo || [],
     subject: message.subject || "",
-    body: message.body?.content || "",
+    body: plainText ? textToHtml(message.body?.content || "") : message.body?.content || "",
+    plainText,
     importance: message.importance || "normal",
+    sensitivity: messageSensitivity(message),
     isReadReceiptRequested: Boolean(message.isReadReceiptRequested),
     isDeliveryReceiptRequested: Boolean(message.isDeliveryReceiptRequested),
     attachments,
@@ -1015,9 +1022,11 @@ export const createComposeState = createAsyncThunk<ComposeState, StartComposeArg
         };
       }
       if (arg.mode === "draft") {
-        const draft = await messagesApi.getMessage(arg.originalId!);
+        const draft = await messagesApi.getDraft(arg.originalId!);
         const attachments = draft.hasAttachments ? await messagesApi.getAttachments(draft.id!) : [];
-        return { key, mode: arg.mode, draftId: draft.id!, status: "ready", minimized: false, uploads: [], initial: draftFromMessage(draft, attachments) };
+        const initial = draftFromMessage(draft, attachments);
+        savedSensitivity.set(key, initial.sensitivity);
+        return { key, mode: arg.mode, draftId: draft.id!, status: "ready", minimized: false, uploads: [], initial };
       }
       const draft = arg.mode === "forward" ?
         await messagesApi.createForward(arg.originalId!) :
@@ -1064,14 +1073,21 @@ export const startCompose = (arg: StartComposeArg): ThunkAction<Promise<void>, R
 
 type DraftPatch = Partial<Omit<ComposeDraft, "attachments">>;
 
-function toMessagePatch(patch: DraftPatch): Partial<Message> {
+// A new message only carries a sensitivity that was set, a saved draft may have to lose one
+export function toMessagePatch(patch: DraftPatch, isNew = false): Partial<Message> {
   const result: Partial<Message> = {};
   if (patch.toRecipients !== undefined) result.toRecipients = patch.toRecipients;
   if (patch.ccRecipients !== undefined) result.ccRecipients = patch.ccRecipients;
   if (patch.bccRecipients !== undefined) result.bccRecipients = patch.bccRecipients;
   if (patch.subject !== undefined) result.subject = patch.subject;
-  if (patch.body !== undefined) result.body = { contentType: "html", content: patch.body };
+  if (patch.replyTo !== undefined) result.replyTo = patch.replyTo;
+  if (patch.body !== undefined) {
+    result.body = patch.plainText ? { contentType: "text", content: htmlToPlainText(patch.body) } : { contentType: "html", content: patch.body };
+  }
   if (patch.importance !== undefined) result.importance = patch.importance;
+  if (patch.sensitivity !== undefined && !(isNew && patch.sensitivity === "normal")) {
+    result.singleValueExtendedProperties = [sensitivityProperty(patch.sensitivity)];
+  }
   if (patch.isReadReceiptRequested !== undefined) result.isReadReceiptRequested = patch.isReadReceiptRequested;
   if (patch.isDeliveryReceiptRequested !== undefined) result.isDeliveryReceiptRequested = patch.isDeliveryReceiptRequested;
   return result;
@@ -1081,6 +1097,8 @@ function toMessagePatch(patch: DraftPatch): Partial<Message> {
 let saveQueue: Promise<unknown> = Promise.resolve();
 // Available before the fulfilled action is reduced
 const createdDrafts = new Map<number, string>();
+// What the draft on the server is marked as, only a change is written
+const savedSensitivity = new Map<number, MessageSensitivity>();
 
 export const draftSavesSettled = () => saveQueue.then(() => undefined, () => undefined);
 
@@ -1093,12 +1111,16 @@ export const saveDraft = createAsyncThunk<{ draftId: string; key: number }, { pa
       if (!compose) throw new Error("No open draft");
       let draftId = compose.draftId || createdDrafts.get(compose.key);
       if (draftId) {
-        await messagesApi.updateDraft(draftId, toMessagePatch(patch));
+        const message = toMessagePatch(patch);
+        if (patch.sensitivity === (savedSensitivity.get(compose.key) || "normal")) delete message.singleValueExtendedProperties;
+        await messagesApi.updateDraft(draftId, message);
       } else {
-        const created = await messagesApi.createDraft(toMessagePatch({ ...compose.initial, ...patch }));
+        const created = await messagesApi.createDraft(toMessagePatch({ ...compose.initial, ...patch }, true));
         draftId = created.id!;
         createdDrafts.set(compose.key, draftId);
       }
+      const sensitivity = patch.sensitivity || (draftId === compose.draftId ? undefined : compose.initial.sensitivity);
+      if (sensitivity) savedSensitivity.set(compose.key, sensitivity);
       return { draftId, key: compose.key };
     };
     const job = saveQueue.then(run, run);
@@ -1260,9 +1282,10 @@ export const sendCompose = createAsyncThunk<number, { patch: DraftPatch; sendAt?
         await messagesApi.sendDraft(saved.draftId);
         dispatch(mailSlice.actions.messagesRemoved([saved.draftId]));
       } else {
-        await messagesApi.sendMail(toMessagePatch({ ...compose.initial, ...patch }) as Message);
+        await messagesApi.sendMail(toMessagePatch({ ...compose.initial, ...patch }, true) as Message);
       }
       createdDrafts.delete(compose.key);
+      savedSensitivity.delete(compose.key);
       // t("Message sent")
       // t("Message scheduled")
       dispatch(pushAlertStack({ message: sendAt ? "Message scheduled" : "Message sent", severity: "success" }));
@@ -1285,6 +1308,7 @@ export const discardCompose = createAsyncThunk<number, void, ThunkApi>(
     await draftSavesSettled();
     const draftId = getState().mail.compose?.draftId || createdDrafts.get(compose.key);
     createdDrafts.delete(compose.key);
+    savedSensitivity.delete(compose.key);
     if (draftId) {
       try {
         await messagesApi.deleteMessage(draftId, true);

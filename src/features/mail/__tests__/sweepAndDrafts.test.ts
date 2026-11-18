@@ -19,6 +19,7 @@ vi.mock("../../../api/messages", () => ({
   createDraft: vi.fn(),
   updateDraft: vi.fn(),
   getMessage: vi.fn(),
+  getDraft: vi.fn(),
   getAttachments: vi.fn(),
 }));
 vi.mock("../../../api/folders", () => ({
@@ -140,7 +141,7 @@ describe("open drafts", () => {
     await open(store, { mode: "new" });
     api.createDraft.mockResolvedValueOnce({ id: "d2" });
     await run(store, saveDraft({ patch: { subject: "Second" }, silent: true }));
-    api.getMessage.mockResolvedValue({ id: "d1", subject: "First" });
+    api.getDraft.mockResolvedValue({ id: "d1", subject: "First" });
     await open(store, { mode: "draft", originalId: "d1" });
     expect(store.getState().mail.compose?.draftId).toBe("d1");
     expect(store.getState().mail.openDrafts).toEqual([{ draftId: "d2", subject: "Second" }]);
@@ -153,7 +154,7 @@ describe("open drafts", () => {
     await run(store, saveDraft({ patch: { subject: "First" }, silent: true }));
     const key = store.getState().mail.compose?.key;
     await open(store, { mode: "draft", originalId: "d1" });
-    expect(api.getMessage).not.toHaveBeenCalled();
+    expect(api.getDraft).not.toHaveBeenCalled();
     expect(store.getState().mail.compose?.key).toBe(key);
     expect(store.getState().mail.openDrafts).toEqual([]);
   });

@@ -3,7 +3,7 @@ import reducer, {
   adjustUnreadCount, buildListParams, canSortBy, categoryFilter, deleteFolder, effectiveSort, filterCategory, filterToOData, findFolder,
   isInDeletedItems, isInsideFolder, listKey, loadAllFolders, loadFolders, loadMessages, loadMoreMessages, matchesFilter, messagesReceived, messagesRemoved, messagesRestored, moveFavoriteFolder,
   moveFolder, reconcileFirstPage, ROOT_FOLDER, setListFilter, setListSort, setSelection, shiftNextLink, sortToOData, toggleFavoriteFolder,
-  toggleFolderExpanded, toggleSelection, togglePinned,
+  toggleFolderExpanded, toggleSelection, togglePinned, toMessagePatch,
 } from "../mailSlice";
 import { groupByCategories } from "../categories";
 import { clampWidth, FOLDER_PANE_WIDTH, loadFolderSorts, loadPinned } from "../prefs";
@@ -400,5 +400,31 @@ describe("pane widths", () => {
     expect(clampWidth(5000, FOLDER_PANE_WIDTH)).toBe(FOLDER_PANE_WIDTH.max);
     expect(clampWidth(250.4, FOLDER_PANE_WIDTH)).toBe(250);
     expect(clampWidth(NaN, FOLDER_PANE_WIDTH)).toBe(FOLDER_PANE_WIDTH.min);
+  });
+});
+
+describe("folder order and message patches", () => {
+  it("lists the well-known folders in pane order ahead of custom ones", () => {
+    const mixed: ExtendedMailFolder[] = [
+      { id: "o", displayName: "Outbox", wellKnownName: "outbox" },
+      { id: "z", displayName: "Alpha", wellKnownName: "custom" },
+      { id: "s", displayName: "Scheduled", wellKnownName: "scheduled" },
+      { id: "c", displayName: "Conversation History", wellKnownName: "conversationhistory" },
+      { id: "a", displayName: "Archive", wellKnownName: "archive" },
+      { id: "i", displayName: "Inbox", wellKnownName: "inbox" },
+    ];
+    const state = reducer(reducer(undefined, { type: "init" }), loadFolders.fulfilled(mixed, "req"));
+    expect(state.folders.map(f => f.id)).toEqual(["i", "a", "c", "s", "o", "z"]);
+  });
+
+  it("maps reply-to, plain text and sensitivity to the message", () => {
+    const replyTo = [{ emailAddress: { address: "team@example.com" } }];
+    expect(toMessagePatch({ replyTo, body: "<p>Hi</p><ul><li>a</li><li>b</li></ul>", plainText: true, sensitivity: "private" })).toEqual({
+      replyTo,
+      body: { contentType: "text", content: "Hi\na\nb" },
+      singleValueExtendedProperties: [{ id: "Integer 0x0036", value: "2" }],
+    });
+    expect(toMessagePatch({ body: "<p>Hi</p>", sensitivity: "normal" }, true)).toEqual({ body: { contentType: "html", content: "<p>Hi</p>" } });
+    expect(toMessagePatch({ sensitivity: "normal" })).toEqual({ singleValueExtendedProperties: [{ id: "Integer 0x0036", value: "0" }] });
   });
 });

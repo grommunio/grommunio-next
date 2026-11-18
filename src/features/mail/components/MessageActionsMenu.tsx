@@ -6,7 +6,7 @@ import {
   ArchiveOutlined, Block, ContentCopy, DeleteForeverOutlined, DeleteOutline, DraftsOutlined, DriveFileMoveOutlined,
   FileDownloadOutlined, Flag, FlagOutlined, Forward, LabelOutlined, MailOutline, PersonSearchOutlined, PriorityHigh, Print, PushPin,
   PushPinOutlined, ReportGmailerrorredOutlined, Reply, ReplyAll, Code, Inbox, RuleFolderOutlined, SwapHoriz, CleaningServicesOutlined, OpenInNew,
-  Star, StarBorder,
+  Star, StarBorder, AttachEmailOutlined, EventOutlined, TaskAltOutlined, ChromeReaderModeOutlined,
 } from "@mui/icons-material";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -15,6 +15,8 @@ import MoveToMenu from "./MoveToMenu";
 import CategoryMenu from "./CategoryMenu";
 import FlagMenu from "./FlagMenu";
 import SweepDialog from "./SweepDialog";
+import CreateEventDialog from "./CreateEventDialog";
+import ImmersiveReader from "./ImmersiveReader";
 import ConfirmDialog from "../../../components/common/ConfirmDialog";
 import { useTypeDispatch, useTypeSelector } from "../../../store";
 import { selectOwnAddress, toggleFavoritePerson } from "../mailSlice";
@@ -49,6 +51,8 @@ const MessageActionsMenu = ({ ids, anchorEl, anchorPosition, open, onClose, body
   const [subAnchor, setSubAnchor] = useState<{ top: number; left: number } | undefined>(undefined);
   const [blocking, setBlocking] = useState(false);
   const [sweeping, setSweeping] = useState(false);
+  const [creatingEvent, setCreatingEvent] = useState(false);
+  const [reading, setReading] = useState(false);
 
   const single = ids.length === 1;
   const isPinned = single && pinned.includes(ids[0]);
@@ -86,6 +90,12 @@ const MessageActionsMenu = ({ ids, anchorEl, anchorPosition, open, onClose, body
         <MenuItem key="forward" onClick={run(actions.forward)}><ListItemIcon><Forward fontSize="small" /></ListItemIcon><ListItemText>{t("Forward")}</ListItemText></MenuItem>,
         <Divider key="d0" />,
       ] : null}
+      {!actions.first?.isDraft && (
+        <MenuItem onClick={run(actions.forwardAsAttachment)}>
+          <ListItemIcon><AttachEmailOutlined fontSize="small" /></ListItemIcon>
+          <ListItemText>{t("Forward as attachment")}</ListItemText>
+        </MenuItem>
+      )}
       <MenuItem onClick={run(() => actions.remove())}>
         <ListItemIcon><DeleteOutline fontSize="small" /></ListItemIcon>
         <ListItemText>{actions.isDeletedFolder ? t("Delete permanently") : t("Delete")}</ListItemText>
@@ -162,6 +172,16 @@ const MessageActionsMenu = ({ ids, anchorEl, anchorPosition, open, onClose, body
       ] : null}
       {single ? [
         <Divider key="d2" />,
+        <MenuItem key="event" onClick={() => { setSubIds(ids); setCreatingEvent(true); onClose(); }}>
+          <ListItemIcon><EventOutlined fontSize="small" /></ListItemIcon>
+          <ListItemText>{t("Create event")}</ListItemText>
+        </MenuItem>,
+        <MenuItem key="task" onClick={run(actions.createTask)}><ListItemIcon><TaskAltOutlined fontSize="small" /></ListItemIcon><ListItemText>{t("Create task")}</ListItemText></MenuItem>,
+        <MenuItem key="reader" onClick={() => { setSubIds(ids); setReading(true); onClose(); }}>
+          <ListItemIcon><ChromeReaderModeOutlined fontSize="small" /></ListItemIcon>
+          <ListItemText>{t("Show in immersive reader")}</ListItemText>
+        </MenuItem>,
+        <Divider key="d3" />,
         !actions.first?.isDraft && !popoutKind(window.location.search) ? (
           <MenuItem key="window" onClick={run(actions.openWindow)}><ListItemIcon><OpenInNew fontSize="small" /></ListItemIcon><ListItemText>{t("Open in new window")}</ListItemText></MenuItem>
         ) : null,
@@ -207,6 +227,8 @@ const MessageActionsMenu = ({ ids, anchorEl, anchorPosition, open, onClose, body
       onClose={() => setBlocking(false)}
     />
     <SweepDialog open={sweeping} onClose={() => setSweeping(false)} message={subActions.first} />
+    <CreateEventDialog open={creatingEvent} onClose={() => setCreatingEvent(false)} message={subActions.first} />
+    <ImmersiveReader open={reading} onClose={() => setReading(false)} messageId={subIds[0]} />
   </>;
 };
 

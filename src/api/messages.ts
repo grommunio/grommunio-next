@@ -2,9 +2,11 @@
 // SPDX-FileCopyrightText: 2020-2024 grommunio GmbH
 
 import { PageCollection } from "@microsoft/microsoft-graph-client";
-import { Attachment, EmailAddress, EventMessage, FileAttachment, ItemAttachment, Message, OutlookCategory } from "microsoft-graph";
+import {
+  Attachment, EmailAddress, EventMessage, FileAttachment, ItemAttachment, LinkedResource, Message, OutlookCategory, TodoTask, TodoTaskList,
+} from "microsoft-graph";
 import { fileToBase64 } from "../utils";
-import { MessageCategory, MessageListParams } from "../types/messages";
+import { MessageCategory, MessageListParams, SENSITIVITY_PROPERTY } from "../types/messages";
 import { ApiError, batch, BatchRequest, BatchResponse, client, del, get, getAll, getBlob, getNextPage, getPage, normalizeError, odataString, Page, patch, post, quoteSearch, request } from "./graph";
 
 // A tall window in compact density shows more than 25 rows
@@ -25,6 +27,8 @@ export const MESSAGE_DETAIL_SELECT = [
 ];
 
 const HTML_BODY_HEADER = { Prefer: 'outlook.body-content-type="html"' };
+
+const SENSITIVITY_EXPAND = `singleValueExtendedProperties($filter=id eq '${SENSITIVITY_PROPERTY}')`;
 
 export async function getMessagesPage(folderId = "inbox", params: MessageListParams = {}): Promise<Page<Message>> {
   const { filter, search, orderby, skip, top } = params;
@@ -99,6 +103,17 @@ export async function getMessage(id: string): Promise<Message> {
     if (full[key] !== undefined) (meeting as Record<string, unknown>)[key] = full[key];
   });
   return { ...message, ...meeting };
+}
+
+// A draft to go on writing: the body in the format it was saved in, and its sensitivity
+export async function getDraft(id: string): Promise<Message> {
+  try {
+    return await get<Message>(`/me/messages/${id}`, { select: MESSAGE_DETAIL_SELECT, expand: SENSITIVITY_EXPAND });
+  } catch (err) {
+    // Not every server expands extended properties
+    if (!(err instanceof ApiError) || err.status !== 400) throw err;
+    return get<Message>(`/me/messages/${id}`, { select: MESSAGE_DETAIL_SELECT });
+  }
 }
 
 export async function getMessageSource(id: string): Promise<string> {
@@ -188,6 +203,26 @@ export async function setDeferredSendTime(id: string, sendAt: string): Promise<v
 
 export async function sendMail(message: Message, saveToSentItems = true): Promise<void> {
   await post("/me/sendMail", { message, saveToSentItems });
+}
+
+// A To Do task in the default list that links back to the message
+export async function createTaskFromMessage(message: Message): Promise<TodoTask> {
+  const lists = await getAll<TodoTaskList>("/me/todo/lists", { top: 100 });
+  const list = lists.find(l => l.wellknownListName === "defaultList") || lists[0];
+  if (!list?.id) throw new Error("No task list");
+  const base = `/me/todo/lists/${list.id}/tasks`;
+  const task = await post<TodoTask>(base, {
+    title: message.subject || message.bodyPreview?.slice(0, 80) || "",
+    body: { contentType: "text", content: message.bodyPreview || "" },
+    importance: message.importance || "normal",
+  });
+  if (message.webLink) {
+    // The task is there either way, the link is a convenience
+    await post<LinkedResource>(`${base}/${task.id}/linkedResources`, {
+      webUrl: message.webLink, applicationName: "Mail", displayName: message.subject || "", externalId: message.id,
+    }).catch(() => undefined);
+  }
+  return task;
 }
 
 export async function createReply(id: string, replyAll: boolean, comment?: string): Promise<Message> {

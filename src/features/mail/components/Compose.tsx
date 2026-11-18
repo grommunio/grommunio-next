@@ -7,7 +7,8 @@ import {
 } from "@mui/material";
 import {
   AttachFile, Close, DeleteOutline, Fullscreen, FullscreenExit, KeyboardArrowDown, OpenInNew, PriorityHigh, Send,
-  ArrowDownward, SaveOutlined, MarkEmailReadOutlined, Check, ErrorOutline, Refresh, MoreHoriz, ScheduleSend,
+  ArrowDownward, SaveOutlined, MarkEmailReadOutlined, Check, ErrorOutline, Refresh, MoreHoriz, ScheduleSend, DescriptionOutlined,
+  LocalShippingOutlined, TextFormat,
 } from "@mui/icons-material";
 import { Editor } from "@tinymce/tinymce-react";
 import { ChangeEvent, DragEvent, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
@@ -26,12 +27,14 @@ import { TINYMCE_SCRIPT_SRC } from "../../../constants";
 import { readableBytesFormat } from "../../../utils";
 import { pushAlertStack } from "../../../features/alerts/alertsSlice";
 import {
-  carriesFiles, composeFocusTarget, defaultSendTime, dropsAsAttachments, isValidEmail, mentionsAttachment, purify, replaceInlineImageSources,
-  resolveCidSources, tinymceLanguage, toDateTimeLocal,
+  carriesFiles, composeFocusTarget, defaultSendTime, dropsAsAttachments, htmlToPlainText, isValidEmail, mentionsAttachment, purify,
+  replaceInlineImageSources, resolveCidSources, tinymceLanguage, toDateTimeLocal,
 } from "../utils-compose";
-import { listedAttachments, openPendingPopout, popoutUrl } from "../utils";
+import { listedAttachments, openPendingPopout, popoutUrl, textToHtml } from "../utils";
 import { UNDO_SEND_DELAYS } from "../prefs";
 import { getAttachment } from "../../../api/messages";
+import { MessageSensitivity, SENSITIVITIES } from "../../../types/messages";
+import TemplatesDialog from "./TemplatesDialog";
 import { getAttachmentRaw, loadInlineImageUrls } from "../attachments";
 
 type ComposeProps = {
@@ -47,6 +50,18 @@ const AUTOSAVE_RETRY_MAX = 60000;
 const COMPACT_TOOLBAR_WIDTH = 640;
 
 type SendPrompt = { kind: "subject" | "attachment"; sendAt?: string };
+
+// Dynamic translation keys, picked up by scripts/extractTranslations.py:
+// t("Normal")
+// t("Personal")
+// t("Private")
+// t("Confidential")
+const SENSITIVITY_LABELS: Record<MessageSensitivity, string> = {
+  normal: "Normal",
+  personal: "Personal",
+  private: "Private",
+  confidential: "Confidential",
+};
 
 const ScheduleDialog = ({ open, onClose, onSchedule }: { open: boolean; onClose: () => void; onSchedule: (sendAt: string) => void }) => {
   const { t } = useTranslation();
@@ -102,6 +117,15 @@ const Compose = ({ fullscreen, onToggleFullscreen, canPopOut }: ComposeProps) =>
   const [subject, setSubject] = useState("");
   const [importance, setImportance] = useState<"normal" | "high" | "low">("normal");
   const [readReceipt, setReadReceipt] = useState(false);
+  const [deliveryReceipt, setDeliveryReceipt] = useState(false);
+  const [replyTo, setReplyTo] = useState<Recipient[]>([]);
+  const [showReplyTo, setShowReplyTo] = useState(false);
+  const [sensitivity, setSensitivity] = useState<MessageSensitivity>("normal");
+  const [plainText, setPlainText] = useState(false);
+  const [confirmPlainText, setConfirmPlainText] = useState(false);
+  const [templatesOpen, setTemplatesOpen] = useState(false);
+  // What the form holds while the editor is rebuilt for the other format
+  const pendingBody = useRef<string | null>(null);
   const [dirty, setDirty] = useState(false);
   const [editorReady, setEditorReady] = useState(false);
   const [optionsAnchor, setOptionsAnchor] = useState<HTMLElement | null>(null);
@@ -142,6 +166,12 @@ const Compose = ({ fullscreen, onToggleFullscreen, canPopOut }: ComposeProps) =>
     setSubject(init.subject);
     setImportance((init.importance as "normal" | "high" | "low") || "normal");
     setReadReceipt(init.isReadReceiptRequested);
+    setDeliveryReceipt(init.isDeliveryReceiptRequested);
+    setReplyTo(init.replyTo);
+    setShowReplyTo(init.replyTo.length > 0);
+    setSensitivity(init.sensitivity);
+    setPlainText(init.plainText);
+    pendingBody.current = null;
     setDirty(false);
     dirtyRef.current = false;
     setSaveFailed(false);
@@ -185,11 +215,17 @@ const Compose = ({ fullscreen, onToggleFullscreen, canPopOut }: ComposeProps) =>
     toRecipients: to,
     ccRecipients: cc,
     bccRecipients: bcc,
+    replyTo,
     subject,
-    body: editorRef.current ? purify(replaceInlineImageSources(editorRef.current.getContent(), inlineImages.current)) : compose?.initial.body || "",
+    body: editorRef.current || pendingBody.current !== null ?
+      purify(replaceInlineImageSources(editorRef.current ? editorRef.current.getContent() : pendingBody.current, inlineImages.current)) :
+      compose?.initial.body || "",
+    plainText,
     importance,
+    sensitivity,
     isReadReceiptRequested: readReceipt,
-  }), [to, cc, bcc, subject, importance, readReceipt, compose?.initial.body]);
+    isDeliveryReceiptRequested: deliveryReceipt,
+  }), [to, cc, bcc, replyTo, subject, plainText, importance, sensitivity, readReceipt, deliveryReceipt, compose?.initial.body]);
 
   const markDirty = () => {
     if (!dirtyRef.current) {
@@ -267,7 +303,7 @@ const Compose = ({ fullscreen, onToggleFullscreen, canPopOut }: ComposeProps) =>
     dispatch(saveOpenCompose(current.key, currentPatchRef.current()));
   };
 
-  useEffect(() => { if (compose && compose.status !== "creating") markDirtyIfChanged(); }, [to, cc, bcc, subject, importance, readReceipt]);
+  useEffect(() => { if (compose && compose.status !== "creating") markDirtyIfChanged(); }, [to, cc, bcc, replyTo, subject, plainText, importance, sensitivity, readReceipt, deliveryReceipt]);
   const initialised = useRef(false);
   const markDirtyIfChanged = () => {
     if (!initialised.current) { initialised.current = true; return; }
@@ -276,10 +312,11 @@ const Compose = ({ fullscreen, onToggleFullscreen, canPopOut }: ComposeProps) =>
   useEffect(() => { initialised.current = false; }, [key]);
 
   const recipients = useMemo(() => [...to, ...cc, ...bcc], [to, cc, bcc]);
+  const allAddresses = useMemo(() => [...recipients, ...replyTo], [recipients, replyTo]);
   // Embedded images are part of the text, not of the list
   const attachments = useMemo(() => listedAttachments(compose?.initial.attachments || [], compose?.initial.body || "", false),
     [compose?.initial.attachments, compose?.initial.body]);
-  const invalid = recipients.filter(r => !isValidEmail(r.emailAddress?.address || ""));
+  const invalid = allAddresses.filter(r => !isValidEmail(r.emailAddress?.address || ""));
 
   // sendAt schedules the message. Each confirmed question is skipped the next time round.
   const handleSend = (sendAt?: string, confirmed: { subject?: boolean; attachment?: boolean } = {}) => {
@@ -467,14 +504,35 @@ const Compose = ({ fullscreen, onToggleFullscreen, canPopOut }: ComposeProps) =>
   const handleEditorDrop = (e: globalThis.DragEvent) => {
     dragEnd();
     const files = e.dataTransfer?.files;
-    if (!files?.length || !dropsAsAttachments(files)) return;
+    if (!files?.length || (!plainText && !dropsAsAttachments(files))) return;
     e.preventDefault();
     addFiles(files);
   };
   const editorDrag = useRef({ enter: dragEnter, leave: dragLeave, drop: handleEditorDrop });
   editorDrag.current = { enter: dragEnter, leave: dragLeave, drop: handleEditorDrop };
 
+  // The editor is built anew: its toolbar and paste handling differ between the formats
+  const switchFormat = (plain: boolean) => {
+    if (key === undefined) return;
+    const html = editorRef.current ? editorRef.current.getContent() : editorBody?.html || "";
+    const body = plain ? textToHtml(htmlToPlainText(html)) : html;
+    pendingBody.current = body;
+    editorRef.current = null;
+    setEditorReady(false);
+    setEditorBody({ key, html: body });
+    setPlainText(plain);
+  };
+
+  const insertTemplate = (html: string) => {
+    const editor = editorRef.current;
+    if (!editor) return;
+    editor.focus();
+    editor.insertContent(plainText ? textToHtml(htmlToPlainText(html)) : html);
+    markDirty();
+  };
+
   const handleEditorInit = (editor: any) => {
+    pendingBody.current = null;
     editorRef.current = editor;
     setEditorReady(true);
     const doc: Document = editor.getDoc();
@@ -591,9 +649,36 @@ const Compose = ({ fullscreen, onToggleFullscreen, canPopOut }: ComposeProps) =>
             <ListItemIcon>{readReceipt ? <Check fontSize="small" /> : <MarkEmailReadOutlined fontSize="small" />}</ListItemIcon>
             <ListItemText>{t("Request a read receipt")}</ListItemText>
           </MenuItem>
-          <MenuItem onClick={() => { setShowBcc(true); setOptionsAnchor(null); }}>
-            <ListItemText inset>{t("Show Bcc")}</ListItemText>
+          <MenuItem onClick={() => { setDeliveryReceipt(!deliveryReceipt); setOptionsAnchor(null); }}>
+            <ListItemIcon>{deliveryReceipt ? <Check fontSize="small" /> : <LocalShippingOutlined fontSize="small" />}</ListItemIcon>
+            <ListItemText>{t("Request a delivery receipt")}</ListItemText>
           </MenuItem>
+          {!showBcc && (
+            <MenuItem onClick={() => { setShowBcc(true); setOptionsAnchor(null); }}>
+              <ListItemText inset>{t("Show Bcc")}</ListItemText>
+            </MenuItem>
+          )}
+          {!showReplyTo && (
+            <MenuItem onClick={() => { setShowReplyTo(true); setOptionsAnchor(null); }}>
+              <ListItemText inset>{t("Show Reply to")}</ListItemText>
+            </MenuItem>
+          )}
+          <MenuItem disabled={!editorReady} onClick={() => { setOptionsAnchor(null); if (plainText) switchFormat(false); else setConfirmPlainText(true); }}>
+            <ListItemIcon><TextFormat fontSize="small" /></ListItemIcon>
+            <ListItemText>{plainText ? t("Switch to formatted text") : t("Switch to plain text")}</ListItemText>
+          </MenuItem>
+          <MenuItem disabled={!editorReady} onClick={() => { setOptionsAnchor(null); setTemplatesOpen(true); }}>
+            <ListItemIcon><DescriptionOutlined fontSize="small" /></ListItemIcon>
+            <ListItemText>{t("My templates")}</ListItemText>
+          </MenuItem>
+          <Divider />
+          <ListSubheader sx={{ lineHeight: "32px", bgcolor: "transparent" }}>{t("Sensitivity")}</ListSubheader>
+          {SENSITIVITIES.map(value => (
+            <MenuItem key={value} dense selected={sensitivity === value} onClick={() => { setSensitivity(value); setOptionsAnchor(null); }}>
+              <ListItemIcon>{sensitivity === value && <Check fontSize="small" />}</ListItemIcon>
+              <ListItemText>{t(SENSITIVITY_LABELS[value])}</ListItemText>
+            </MenuItem>
+          ))}
           {compact && [
             <Divider key="divider" />,
             <MenuItem key="discard" disabled={busy} onClick={() => { setOptionsAnchor(null); askDiscard(); }}>
@@ -665,6 +750,11 @@ const Compose = ({ fullscreen, onToggleFullscreen, canPopOut }: ComposeProps) =>
                 <RecipientField label={t("Bcc")} value={bcc} onChange={setBcc} />
               </Box>
             )}
+            {showReplyTo && (
+              <Box sx={{ display: "flex", alignItems: "center", borderBottom: 1, borderColor: "divider", py: 0.25 }}>
+                <RecipientField label={t("Reply to")} value={replyTo} onChange={setReplyTo} />
+              </Box>
+            )}
             <Box sx={{ display: "flex", alignItems: "center", borderBottom: 1, borderColor: "divider", py: 0.75 }}>
               <InputBase
                 fullWidth
@@ -726,7 +816,7 @@ const Compose = ({ fullscreen, onToggleFullscreen, canPopOut }: ComposeProps) =>
           <Box sx={{ flex: 1, display: "flex", flexDirection: "column", minHeight: 320, p: 2, pt: 1, "& .tox .tox-edit-area__iframe": { borderRadius: 1 }, "& .tox-tinymce": { border: "none !important", flex: 1 }, "& .tox .tox-edit-area::before": { border: "none !important" } }}>
             {!editorReady && <Box sx={{ display: "flex", justifyContent: "center", py: 4 }}><CircularProgress size={24} /></Box>}
             {editorBody && editorBody.key === key && <Editor
-              key={key}
+              key={`${key}-${plainText}`}
               tinymceScriptSrc={TINYMCE_SCRIPT_SRC}
               onInit={(_evt, editor) => handleEditorInit(editor)}
               initialValue={editorBody.html}
@@ -741,13 +831,14 @@ const Compose = ({ fullscreen, onToggleFullscreen, canPopOut }: ComposeProps) =>
                 skin: theme.palette.mode === "dark" ? "oxide-dark" : "oxide",
                 // Always a light page like the recipient sees it: quoted mails bring their own dark text colors
                 content_css: "default",
-                plugins: "lists link image table autolink emoticons charmap searchreplace",
-                toolbar: "undo redo | blocks fontfamily fontsize | bold italic underline strikethrough forecolor backcolor | alignleft aligncenter alignright | bullist numlist outdent indent | link image table emoticons | removeformat",
+                plugins: plainText ? "autolink searchreplace" : "lists link image table autolink emoticons charmap searchreplace",
+                toolbar: plainText ? false : "undo redo | blocks fontfamily fontsize | bold italic underline strikethrough forecolor backcolor | alignleft aligncenter alignright | bullist numlist outdent indent | link image table emoticons | removeformat",
                 toolbar_mode: "sliding",
                 // Fills the pane and scrolls inside, so recipients and formatting stay in view
                 height: "100%",
                 resize: false,
-                paste_data_images: true,
+                paste_data_images: !plainText,
+                paste_as_text: plainText,
                 automatic_uploads: true,
                 images_upload_handler: uploadImage,
                 convert_urls: false,
@@ -782,6 +873,21 @@ const Compose = ({ fullscreen, onToggleFullscreen, canPopOut }: ComposeProps) =>
         confirmLabel={t("Send anyway")}
         onConfirm={() => sendPrompt && handleSend(sendPrompt.sendAt, { subject: true, attachment: sendPrompt.kind === "attachment" })}
         onClose={() => setSendPrompt(null)}
+      />
+      <ConfirmDialog
+        open={confirmPlainText}
+        title={t("Switch to plain text?")}
+        description={t("Formatting, pictures in the text and links are removed.")}
+        confirmLabel={t("Switch")}
+        onConfirm={() => switchFormat(true)}
+        onClose={() => setConfirmPlainText(false)}
+      />
+      <TemplatesDialog
+        open={templatesOpen}
+        onClose={() => setTemplatesOpen(false)}
+        subject={subject}
+        getHtml={() => editorRef.current?.getContent() || ""}
+        onInsert={insertTemplate}
       />
       <ScheduleDialog open={scheduleOpen} onClose={() => setScheduleOpen(false)} onSchedule={sendAt => handleSend(sendAt)} />
     </Box>

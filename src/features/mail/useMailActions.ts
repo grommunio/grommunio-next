@@ -5,13 +5,13 @@ import { useCallback, useMemo } from "react";
 import { shallowEqual } from "react-redux";
 import { useTranslation } from "react-i18next";
 import type { Message, OutlookCategory } from "microsoft-graph";
-import { useTypeDispatch, useTypeSelector } from "../../store";
+import store, { useTypeDispatch, useTypeSelector } from "../../store";
 import {
-  classifyMessages, copyMessages, createFolder, findFolder, isInDeletedItems, moveMessages, requestDelete, startCompose, togglePinned,
+  addDraftAttachments, classifyMessages, copyMessages, createFolder, findFolder, isInDeletedItems, moveMessages, requestDelete, startCompose, togglePinned,
   updateMessages, findWellKnownFolder,
 } from "./mailSlice";
 import { pushAlertStack } from "../../features/alerts/alertsSlice";
-import { getMessageMime, getMessageSource } from "../../api/messages";
+import { createTaskFromMessage, getMessageMime, getMessageSource } from "../../api/messages";
 import { createMessageRule } from "../../api/rules";
 import { buildPrintDocument, downloadBlob, emlFileName, flagForPreset, folderSlug, isFlagSet, openPopout, printHtml } from "./utils";
 import type { FlagPreset, Inference } from "./types";
@@ -108,6 +108,33 @@ export default function useMailActions(ids: string[]) {
   const replyAll = useCallback(() => { if (first?.id) dispatch(startCompose({ mode: "replyAll", originalId: first.id })); }, [dispatch, first]);
   const forward = useCallback(() => { if (first?.id) dispatch(startCompose({ mode: "forward", originalId: first.id })); }, [dispatch, first]);
 
+  // The messages travel whole, as .eml files on a new message
+  const forwardAsAttachment = useCallback(async () => {
+    if (!targets.length) return;
+    try {
+      const files = await Promise.all(targets.map(async m => new File([await getMessageMime(m.id!)], emlFileName(m.subject), { type: "message/rfc822" })));
+      const previous = store.getState().mail.compose?.key;
+      await dispatch(startCompose({ mode: "new", subject: targets.length === 1 ? `FW: ${first?.subject || ""}` : "" }));
+      const compose = store.getState().mail.compose;
+      // What was being written could not be saved, so it stayed open
+      if (!compose || compose.key === previous || compose.mode !== "new") return;
+      dispatch(addDraftAttachments({ files, patch: {} }));
+    } catch (err: any) {
+      dispatch(pushAlertStack({ message: err?.message || String(err), severity: "error" }));
+    }
+  }, [dispatch, targets, first]);
+
+  const createTask = useCallback(async () => {
+    if (!first) return;
+    try {
+      await createTaskFromMessage(first);
+      // t("Task created")
+      dispatch(pushAlertStack({ message: "Task created", severity: "success" }));
+    } catch (err: any) {
+      dispatch(pushAlertStack({ message: err?.message || String(err), severity: "error" }));
+    }
+  }, [dispatch, first]);
+
   const print = useCallback((bodyHtml: string) => {
     if (first) printHtml(buildPrintDocument(first, bodyHtml));
   }, [first]);
@@ -187,7 +214,7 @@ export default function useMailActions(ids: string[]) {
     targets, first, allRead, allFlagged, allComplete, anyFlagSet, appliedCategories,
     remove, archive, junk, move, copy, moveToNewFolder, setRead, toggleRead, setFlag, toggleFlag,
     toggleCategory, clearCategories, togglePin, setImportance, reply, replyAll, forward, print, viewSource,
-    download, openWindow, classify, blockSender, alwaysMoveFromSender,
+    download, openWindow, classify, forwardAsAttachment, createTask, blockSender, alwaysMoveFromSender,
     isInbox: Boolean(first?.parentFolderId && first.parentFolderId === wellKnown("inbox")),
     isJunkFolder: Boolean(first?.parentFolderId && first.parentFolderId === wellKnown("junkemail")),
     isDeletedFolder: isInDeletedItems(folders, first?.parentFolderId),

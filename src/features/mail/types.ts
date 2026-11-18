@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: 2024 grommunio GmbH
 
 import type { Attachment, Importance, Message, OutlookCategory, Recipient } from "microsoft-graph";
-import type { ExtendedMailFolder } from "../../types/messages";
+import type { ExtendedMailFolder, MessageSensitivity } from "../../types/messages";
 
 export type MailFilter = "all" | "unread" | "flagged" | "attachments" | "tome" | `category:${string}`;
 
@@ -70,6 +70,14 @@ export type MailPrefs = {
   conversationOrder: ConversationOrder;
   // Seconds a sent message can still be taken back, 0 sends at once
   undoSendDelay: number;
+  templates: MailTemplate[];
+};
+
+// Text kept for reuse in new messages
+export type MailTemplate = {
+  id: string;
+  title: string;
+  html: string;
 };
 
 export type ConversationOrder = "newestFirst" | "oldestFirst";
@@ -86,9 +94,13 @@ export type ComposeDraft = {
   toRecipients: Recipient[];
   ccRecipients: Recipient[];
   bccRecipients: Recipient[];
+  replyTo: Recipient[];
   subject: string;
+  // Always HTML for the editor, plainText says how it is sent
   body: string;
+  plainText: boolean;
   importance: Importance;
+  sensitivity: MessageSensitivity;
   isReadReceiptRequested: boolean;
   isDeliveryReceiptRequested: boolean;
   attachments: Attachment[];

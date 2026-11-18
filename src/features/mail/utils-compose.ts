@@ -3,8 +3,18 @@
 
 import DOMPurify from "dompurify";
 import { normalizeCid } from "./utils";
+import type { Event, Message } from "microsoft-graph";
 import type { ComposeDraft, ComposeMode } from "./types";
+import { MessageSensitivity, SENSITIVITIES, SENSITIVITY_PROPERTY } from "../../types/messages";
 export { isValidEmail } from "./utils";
+
+export function messageSensitivity(message: Pick<Message, "singleValueExtendedProperties">): MessageSensitivity {
+  const value = message.singleValueExtendedProperties?.find(p => p.id?.toLowerCase() === SENSITIVITY_PROPERTY.toLowerCase())?.value;
+  return SENSITIVITIES[Number(value)] || "normal";
+}
+
+export const sensitivityProperty = (sensitivity: MessageSensitivity) =>
+  ({ id: SENSITIVITY_PROPERTY, value: String(SENSITIVITIES.indexOf(sensitivity)) });
 
 export function purify(html: string): string {
   return DOMPurify.sanitize(html, { USE_PROFILES: { html: true }, ADD_ATTR: ["target"] });
@@ -91,4 +101,50 @@ export function defaultSendTime(now: Date = new Date()): Date {
   date.setDate(date.getDate() + 1);
   date.setHours(8, 0, 0, 0);
   return date;
+}
+
+// A template outlives the message: its inline images are attachments of that draft and stay behind
+export function templateHtml(html: string): string {
+  const doc = new DOMParser().parseFromString(purify(html), "text/html");
+  doc.querySelectorAll("img").forEach(img => {
+    const src = img.getAttribute("src") || "";
+    if (!src || /^(cid|blob):/i.test(src)) img.remove();
+  });
+  return doc.body.innerHTML.trim();
+}
+
+const TEXT_BLOCKS = "p, div, li, tr, h1, h2, h3, h4, h5, h6, blockquote, pre, table, ul, ol";
+
+// What a message written without formatting is sent as
+export function htmlToPlainText(html: string): string {
+  const doc = new DOMParser().parseFromString(html, "text/html");
+  doc.querySelectorAll("style, script, head, title").forEach(el => el.remove());
+  doc.querySelectorAll("br").forEach(br => br.replaceWith("\n"));
+  doc.querySelectorAll(TEXT_BLOCKS).forEach(el => el.append("\n"));
+  return (doc.body.textContent || "").replace(/\u00a0/g, " ").replace(/[ \t]+\n/g, "\n").replace(/\n{3,}/g, "\n\n").trim();
+}
+
+export function nextHalfHour(now: Date = new Date()): Date {
+  const date = new Date(now);
+  date.setMinutes(date.getMinutes() < 30 ? 30 : 60, 0, 0);
+  return date;
+}
+
+// start and end as a datetime-local input gives them, wall time in timeZone
+export function eventFromMessage(message: Message, subject: string, start: string, end: string, timeZone: string): Event {
+  const html = message.body?.contentType !== "text";
+  return {
+    subject: subject || message.subject || "",
+    body: message.body?.content ?
+      { contentType: html ? "html" : "text", content: html ? purify(message.body.content) : message.body.content } :
+      { contentType: "text", content: message.bodyPreview || "" },
+    start: { dateTime: `${start.slice(0, 16)}:00`, timeZone },
+    end: { dateTime: `${end.slice(0, 16)}:00`, timeZone },
+  };
+}
+
+// Paragraphs a reader shows and reads out one at a time
+export function readingParagraphs(html: string, contentType?: string | null): string[] {
+  const text = contentType === "text" ? html : htmlToPlainText(html);
+  return text.split(/\n+/).map(line => line.trim()).filter(Boolean);
 }

@@ -1,17 +1,19 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import * as graph from "../../../api/graph";
-import { addFileAttachment, getMessage, getMessagesById, messageBatch, moveMessages } from "../../../api/messages";
+import { addFileAttachment, createTaskFromMessage, getDraft, getMessage, getMessagesById, messageBatch, moveMessages } from "../../../api/messages";
 
 vi.mock("../../../api/graph", async importOriginal => ({
   ...await importOriginal<typeof import("../../../api/graph")>(),
   batch: vi.fn(),
   get: vi.fn(),
+  getAll: vi.fn(),
   post: vi.fn(),
 }));
 
 const batch = vi.mocked(graph.batch);
 const get = vi.mocked(graph.get);
 const post = vi.mocked(graph.post);
+const getAll = vi.mocked(graph.getAll);
 const requests = (n: number) => Array.from({ length: n }, (_, i) => ({ id: String(i), method: "DELETE" as const, url: `/me/messages/m${i}` }));
 
 beforeEach(() => vi.resetAllMocks());
@@ -96,5 +98,49 @@ describe("addFileAttachment", () => {
     expect(fetchMock).toHaveBeenCalledTimes(2);
     expect(progress).toEqual([0.8, 1]);
     expect(result.id).toBe("att1");
+  });
+});
+
+describe("getDraft", () => {
+  it("asks for the sensitivity and falls back when the server cannot expand it", async () => {
+    get.mockRejectedValueOnce(new graph.ApiError("bad expand", 400)).mockResolvedValueOnce({ id: "d1" });
+    expect((await getDraft("d1")).id).toBe("d1");
+    expect(get.mock.calls[0][1]?.expand).toContain("Integer 0x0036");
+    expect(get.mock.calls[0][1]?.headers).toBeUndefined();
+    expect(get.mock.calls[1][1]).not.toHaveProperty("expand");
+  });
+
+  it("passes other errors on", async () => {
+    get.mockRejectedValueOnce(new graph.ApiError("gone", 404));
+    await expect(getDraft("d2")).rejects.toThrow("gone");
+    expect(get).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("createTaskFromMessage", () => {
+  const message = { id: "m1", subject: "Invoice", bodyPreview: "Please pay", importance: "high" as const, webLink: "https://outlook.example/m1" };
+
+  it("adds the task to the default list and links the message", async () => {
+    getAll.mockResolvedValue([{ id: "other" }, { id: "tasks", wellknownListName: "defaultList" }]);
+    post.mockResolvedValueOnce({ id: "t1" }).mockResolvedValueOnce({});
+    expect((await createTaskFromMessage(message)).id).toBe("t1");
+    expect(post.mock.calls[0]).toEqual(["/me/todo/lists/tasks/tasks", {
+      title: "Invoice", body: { contentType: "text", content: "Please pay" }, importance: "high",
+    }]);
+    expect(post.mock.calls[1]).toEqual(["/me/todo/lists/tasks/tasks/t1/linkedResources", {
+      webUrl: "https://outlook.example/m1", applicationName: "Mail", displayName: "Invoice", externalId: "m1",
+    }]);
+  });
+
+  it("keeps the task when the link cannot be added", async () => {
+    getAll.mockResolvedValue([{ id: "only" }]);
+    post.mockResolvedValueOnce({ id: "t2" }).mockRejectedValueOnce(new graph.ApiError("no", 500));
+    expect((await createTaskFromMessage(message)).id).toBe("t2");
+  });
+
+  it("fails without a task list", async () => {
+    getAll.mockResolvedValue([]);
+    await expect(createTaskFromMessage(message)).rejects.toThrow();
+    expect(post).not.toHaveBeenCalled();
   });
 });

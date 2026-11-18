@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // SPDX-FileCopyrightText: 2024 grommunio GmbH
 
-import type { FavoritePerson, MailPrefs, MailSort, PinnedMessage } from "./types";
+import type { FavoritePerson, MailPrefs, MailSort, MailTemplate, PinnedMessage } from "./types";
 
 const PREFS_KEY = "mail.prefs";
 const PINNED_KEY = "pinnedMsgs";
@@ -34,6 +34,7 @@ export const DEFAULT_MAIL_PREFS: MailPrefs = {
   conversationView: true,
   conversationOrder: "newestFirst",
   undoSendDelay: 0,
+  templates: [],
 };
 
 export const FOLDER_PANE_WIDTH = { min: 180, max: 480 };
@@ -44,6 +45,9 @@ export const READING_PANE_MIN = { width: 420, height: 200 };
 // Below this window width the folder pane opens as a drawer
 export const FOLDER_PANE_BREAKPOINT = 1100;
 export const UNDO_SEND_DELAYS = [0, 5, 10];
+// They travel with the roamed settings, which have to stay small
+export const MAX_TEMPLATES = 20;
+export const MAX_TEMPLATE_SIZE = 20000;
 
 export const clampWidth = (width: number, limits: { min: number; max: number }) =>
   Math.round(Math.min(limits.max, Math.max(limits.min, Number.isFinite(width) ? width : limits.min)));
@@ -67,7 +71,20 @@ function readArray(key: string): string[] {
   }
 }
 
-export const loadPrefs = (): MailPrefs => readJson(PREFS_KEY, DEFAULT_MAIL_PREFS);
+// Stored settings may come from another version or another browser
+export function validTemplates(value: unknown): MailTemplate[] {
+  if (!Array.isArray(value)) return [];
+  return value
+    .filter((entry): entry is MailTemplate => Boolean(entry) && typeof entry.id === "string" && typeof entry.title === "string" &&
+      typeof entry.html === "string" && entry.html.length <= MAX_TEMPLATE_SIZE)
+    .map(({ id, title, html }) => ({ id, title, html }))
+    .slice(0, MAX_TEMPLATES);
+}
+
+export function loadPrefs(): MailPrefs {
+  const prefs = readJson(PREFS_KEY, DEFAULT_MAIL_PREFS);
+  return { ...prefs, templates: validTemplates(prefs.templates) };
+}
 export const savePrefs = (prefs: MailPrefs) => window.localStorage.setItem(PREFS_KEY, JSON.stringify(prefs));
 
 // Older versions stored plain ids
