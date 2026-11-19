@@ -20,7 +20,7 @@ const errorMessage = (err: unknown) => err instanceof Error ? err.message : Stri
 export default function useReminders(onOpen: (reminder: Reminder) => void) {
   const { t } = useTranslation();
   const dispatch = useTypeDispatch();
-  const desktop = useTypeSelector(state => state.mail.prefs.desktopNotifications);
+  const desktop = useTypeSelector(state => state.mail.prefs.reminderNotifications);
   const eventChanges = useTypeSelector(state => state.calendar.changes);
   const timeFormat = timePattern(useTypeSelector(state => state.settings.mailboxSettings.timeFormat));
   const [reminders, setReminders] = useState<Reminder[]>([]);

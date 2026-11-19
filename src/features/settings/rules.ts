@@ -260,3 +260,31 @@ export function describeRule(rule: MessageRule, folderName: (id: string) => stri
 export function missingFolders(rule: MessageRule, folderIds: ReadonlySet<string>): string[] {
   return [rule.actions?.moveToFolder, rule.actions?.copyToFolder].filter((id): id is string => Boolean(id) && !folderIds.has(id!));
 }
+
+// What "Always move" and "Block sender" create
+export function senderRule(address: string, folderId: string, displayName: string): MessageRule {
+  return {
+    displayName,
+    sequence: 1,
+    isEnabled: true,
+    conditions: { senderContains: [address] },
+    actions: { moveToFolder: folderId, stopProcessingRules: true },
+  };
+}
+
+// Rules that do nothing but move the mail of some senders to Junk Email
+export function isBlockRule(rule: MessageRule, junkFolderId: string | undefined): boolean {
+  return Boolean(junkFolderId) && rule.actions?.moveToFolder === junkFolderId
+    && unmanagedKeys(rule.actions, ["moveToFolder", "stopProcessingRules"]).length === 0
+    && Boolean(rule.conditions?.senderContains?.length) && unmanagedKeys(rule.conditions, ["senderContains"]).length === 0
+    && unmanagedKeys(rule.exceptions, []).length === 0;
+}
+
+export type BlockedSender = { address: string; rule: MessageRule };
+
+export function blockedSenders(rules: MessageRule[], junkFolderId: string | undefined): BlockedSender[] {
+  return rules
+    .filter(rule => isBlockRule(rule, junkFolderId))
+    .flatMap(rule => rule.conditions!.senderContains!.map(address => ({ address, rule })))
+    .sort((a, b) => a.address.localeCompare(b.address));
+}

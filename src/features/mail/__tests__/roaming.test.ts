@@ -15,6 +15,7 @@ describe("roaming settings", () => {
     expect(prefs).not.toHaveProperty("listWidth");
     expect(prefs).not.toHaveProperty("folderPaneVisible");
     expect(prefs).not.toHaveProperty("desktopNotifications");
+    expect(prefs).not.toHaveProperty("reminderNotifications");
   });
 
   it("snapshots what roams", () => {

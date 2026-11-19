@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: 2024 grommunio GmbH
 
 import { Box, Dialog, IconButton, InputAdornment, List, ListItemButton, ListItemIcon, ListItemText, ListSubheader, TextField, Typography, useMediaQuery } from "@mui/material";
-import { AccountCircleOutlined, ArrowBack, CalendarMonthOutlined, Close, ForwardToInboxOutlined, InboxOutlined, KeyboardOutlined, LabelOutlined, LanguageOutlined, NotificationsOutlined, PaletteOutlined, ReplyAllOutlined, RuleOutlined, Search, ViewSidebarOutlined, DrawOutlined } from "@mui/icons-material";
+import { AccountCircleOutlined, ArrowBack, Block, CalendarMonthOutlined, Close, ForwardToInboxOutlined, InboxOutlined, KeyboardOutlined, LabelOutlined, LanguageOutlined, NotificationsOutlined, PaletteOutlined, ReplyAllOutlined, RuleOutlined, Search, ViewSidebarOutlined, DrawOutlined } from "@mui/icons-material";
 import { useTheme } from "@mui/material/styles";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -13,6 +13,7 @@ import { useSettingsDialog, useSettingsUrl } from "../useSettingsDialog";
 import { AccountSettings, AppearanceSettings, LanguageTimeSettings, NotificationSettings, ShortcutsHelp } from "./GeneralSettings";
 import { AutoRepliesSettings, MailLayoutSettings, SignatureSettings } from "./MailSettings";
 import { RulesSettings } from "./RulesSettings";
+import { BlockedSendersSettings } from "./BlockedSendersSettings";
 import { ForwardingSettings } from "./ForwardingSettings";
 import { FocusedInboxSettings } from "./FocusedInboxSettings";
 import { CalendarSettings } from "./CalendarSettings";
@@ -32,6 +33,7 @@ import { SaveHandler, UnsavedChangesContext, UnsavedChangesDialog } from "./Unsa
 // t("Layout")
 // t("Compose and reply")
 // t("Rules")
+// t("Blocked senders")
 // t("Automatic replies")
 // t("View and events")
 // t("Forwarding")
@@ -41,15 +43,16 @@ const NAV: Array<{ group: string; items: Array<{ key: SettingsPage; label: strin
   { group: "General", items: [
     { key: "appearance", label: "Appearance", icon: <PaletteOutlined fontSize="small" />, sections: ["Color mode", "Accent color"] },
     { key: "language", label: "Language and time", icon: <LanguageOutlined fontSize="small" />, sections: ["Language", "Time zone and formats"] },
-    { key: "notifications", label: "Notifications", icon: <NotificationsOutlined fontSize="small" />, sections: ["Desktop notifications"] },
+    { key: "notifications", label: "Notifications", icon: <NotificationsOutlined fontSize="small" />, sections: ["Desktop notifications", "New mail", "Reminders"] },
     { key: "categories", label: "Categories", icon: <LabelOutlined fontSize="small" />, sections: [] },
     { key: "shortcuts", label: "Keyboard shortcuts", icon: <KeyboardOutlined fontSize="small" />, sections: [] },
     { key: "account", label: "Account", icon: <AccountCircleOutlined fontSize="small" />, sections: [] },
   ] },
   { group: "Mail", items: [
     { key: "mail-layout", label: "Layout", icon: <ViewSidebarOutlined fontSize="small" />, sections: ["Reading pane", "Message list", "Conversations", "Mark as read", "Deleting", "Privacy"] },
-    { key: "mail-compose", label: "Compose and reply", icon: <DrawOutlined fontSize="small" />, sections: ["Email signature", "Default signatures"] },
+    { key: "mail-compose", label: "Compose and reply", icon: <DrawOutlined fontSize="small" />, sections: ["Email signature", "Default signatures", "Undo send"] },
     { key: "mail-rules", label: "Rules", icon: <RuleOutlined fontSize="small" />, sections: ["Inbox rules"] },
+    { key: "mail-blocked", label: "Blocked senders", icon: <Block fontSize="small" />, sections: [] },
     { key: "mail-forwarding", label: "Forwarding", icon: <ForwardToInboxOutlined fontSize="small" />, sections: [] },
     { key: "mail-focused", label: "Focused Inbox", icon: <InboxOutlined fontSize="small" />, sections: [] },
     { key: "mail-autoreplies", label: "Automatic replies", icon: <ReplyAllOutlined fontSize="small" />, sections: [] },
@@ -69,6 +72,7 @@ const PAGES: Record<SettingsPage, () => JSX.Element> = {
   "mail-layout": () => <MailLayoutSettings />,
   "mail-compose": () => <SignatureSettings />,
   "mail-rules": () => <RulesSettings />,
+  "mail-blocked": () => <BlockedSendersSettings />,
   "mail-forwarding": () => <ForwardingSettings />,
   "mail-focused": () => <FocusedInboxSettings />,
   "mail-autoreplies": () => <AutoRepliesSettings />,

@@ -157,18 +157,23 @@ export const NotificationSettings = () => {
   const supported = "Notification" in window;
   const [permission, setPermission] = useState<NotificationPermission | "unsupported">(supported ? Notification.permission : "unsupported");
 
-  const toggle = async (enabled: boolean) => {
+  const toggle = async (pref: "desktopNotifications" | "reminderNotifications", enabled: boolean) => {
     if (enabled && supported && Notification.permission !== "granted") {
       const result = await Notification.requestPermission();
       setPermission(result);
       if (result !== "granted") return;
     }
-    dispatch(updatePrefs({ desktopNotifications: enabled }));
+    dispatch(updatePrefs({ [pref]: enabled }));
   };
+  const control = (pref: "desktopNotifications" | "reminderNotifications") =>
+    <Switch checked={prefs[pref] && permission === "granted"} onChange={e => toggle(pref, e.target.checked)} disabled={!supported || permission === "denied"} />;
 
   return (
     <Section title={t("Desktop notifications")} description={t("Show a system notification when new mail arrives or a reminder is due while this tab is in the background.")}>
-      <FormControlLabel control={<Switch checked={prefs.desktopNotifications && permission === "granted"} onChange={e => toggle(e.target.checked)} disabled={!supported || permission === "denied"} />} label={t("Notify me about new mail and reminders")} />
+      <Box sx={{ display: "flex", flexDirection: "column" }}>
+        <FormControlLabel control={control("desktopNotifications")} label={t("New mail")} />
+        <FormControlLabel control={control("reminderNotifications")} label={t("Reminders")} />
+      </Box>
       {permission === "denied" && <Typography variant="caption" color="error" sx={{ display: "block" }}>{t("Notifications are blocked in the browser settings for this site.")}</Typography>}
       {!supported && <Typography variant="caption" color="text.secondary" sx={{ display: "block" }}>{t("This browser does not support notifications.")}</Typography>}
     </Section>

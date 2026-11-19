@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: 2024 grommunio GmbH
 
 import { createAsyncThunk, createSlice, PayloadAction } from "@reduxjs/toolkit";
-import type { AutomaticRepliesSetting, InferenceClassificationOverride, InferenceClassificationType, MailboxSettings, MessageRule, WorkingHours } from "microsoft-graph";
+import type { AutomaticRepliesSetting, InferenceClassificationOverride, InferenceClassificationType, MailboxSettings, MessageRule, MessageRulePredicates, WorkingHours } from "microsoft-graph";
 import type { RootState } from "../../store";
 import * as settingsApi from "../../api/settings";
 import type { TimeZoneStandard } from "../../api/settings";
@@ -39,6 +39,8 @@ export type SettingsState = {
   dialogPage: SettingsPage | null;
   // Opened without asking for a page: phones start with the list of pages
   dialogBrowse: boolean;
+  // Conditions for a rule about to be created, the rules page opens its editor with them
+  rulePreset: MessageRulePredicates | null;
 };
 
 // The calendar shades the working hours of the mailbox, not what this browser stored last
@@ -136,6 +138,7 @@ const initialState: SettingsState = {
   focusedOverridesLoaded: false,
   dialogPage: null,
   dialogBrowse: false,
+  rulePreset: null,
 };
 
 const settingsSlice = createSlice({
@@ -149,6 +152,16 @@ const settingsSlice = createSlice({
     showSettings(state, action: PayloadAction<SettingsPage | null>) {
       state.dialogPage = action.payload;
       state.dialogBrowse = false;
+      if (action.payload !== "mail-rules") state.rulePreset = null;
+    },
+    // Opens the rules page with the editor for a new rule
+    newRuleRequested(state, action: PayloadAction<MessageRulePredicates>) {
+      state.dialogPage = "mail-rules";
+      state.dialogBrowse = false;
+      state.rulePreset = action.payload;
+    },
+    rulePresetTaken(state) {
+      state.rulePreset = null;
     },
     browseSettings(state, action: PayloadAction<SettingsPage>) {
       state.dialogPage = action.payload;
@@ -204,5 +217,5 @@ const settingsSlice = createSlice({
   },
 });
 
-export const { setLanguage, showSettings, browseSettings } = settingsSlice.actions;
+export const { setLanguage, showSettings, browseSettings, newRuleRequested, rulePresetTaken } = settingsSlice.actions;
 export default settingsSlice.reducer;

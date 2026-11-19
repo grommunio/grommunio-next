@@ -3,7 +3,7 @@
 
 export const SETTINGS_PAGES = [
   "appearance", "language", "notifications", "categories", "shortcuts", "account",
-  "mail-layout", "mail-compose", "mail-rules", "mail-forwarding", "mail-focused", "mail-autoreplies", "calendar",
+  "mail-layout", "mail-compose", "mail-rules", "mail-blocked", "mail-forwarding", "mail-focused", "mail-autoreplies", "calendar",
 ] as const;
 
 export type SettingsPage = typeof SETTINGS_PAGES[number];

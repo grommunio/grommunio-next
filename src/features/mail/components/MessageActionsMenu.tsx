@@ -5,7 +5,7 @@ import { Divider, ListItemIcon, ListItemText, Menu, MenuItem } from "@mui/materi
 import {
   ArchiveOutlined, Block, ContentCopy, DeleteForeverOutlined, DeleteOutline, DraftsOutlined, DriveFileMoveOutlined,
   FileDownloadOutlined, Flag, FlagOutlined, Forward, LabelOutlined, MailOutline, PersonSearchOutlined, PriorityHigh, Print, PushPin,
-  PushPinOutlined, ReportGmailerrorredOutlined, Reply, ReplyAll, Code, Inbox, RuleFolderOutlined, SwapHoriz, CleaningServicesOutlined, OpenInNew,
+  PushPinOutlined, ReportGmailerrorredOutlined, Reply, ReplyAll, Code, Inbox, RuleFolderOutlined, RuleOutlined, SwapHoriz, CleaningServicesOutlined, OpenInNew,
   Star, StarBorder, AttachEmailOutlined, EventOutlined, TaskAltOutlined, ChromeReaderModeOutlined,
 } from "@mui/icons-material";
 import { useState } from "react";
@@ -21,6 +21,7 @@ import ConfirmDialog from "../../../components/common/ConfirmDialog";
 import { useTypeDispatch, useTypeSelector } from "../../../store";
 import { selectOwnAddress, toggleFavoritePerson } from "../mailSlice";
 import { popoutKind } from "../utils";
+import { newRuleRequested } from "../../settings/settingsSlice";
 
 type MessageActionsMenuProps = {
   ids: string[];
@@ -161,6 +162,13 @@ const MessageActionsMenu = ({ ids, anchorEl, anchorPosition, open, onClose, body
           <ListItemIcon><RuleFolderOutlined fontSize="small" /></ListItemIcon>
           <ListItemText>{t("Always move messages from sender…")}</ListItemText>
         </MenuItem>,
+        // The settings only exist in the main window
+        !popoutKind(window.location.search) ? (
+          <MenuItem key="newRule" onClick={run(() => dispatch(newRuleRequested({ senderContains: [foreignSender] })))}>
+            <ListItemIcon><RuleOutlined fontSize="small" /></ListItemIcon>
+            <ListItemText>{t("Create rule…")}</ListItemText>
+          </MenuItem>
+        ) : null,
         <MenuItem key="sweep" onClick={() => { setSubIds(ids); setSweeping(true); onClose(); }}>
           <ListItemIcon><CleaningServicesOutlined fontSize="small" /></ListItemIcon>
           <ListItemText>{t("Sweep…")}</ListItemText>

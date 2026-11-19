@@ -7,7 +7,7 @@ import { useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { Importance, MessageRule, Sensitivity } from "microsoft-graph";
 import { useTypeDispatch, useTypeSelector } from "../../../store";
-import { createRule, deleteRule, loadRules, updateRule } from "../settingsSlice";
+import { createRule, deleteRule, loadRules, rulePresetTaken, updateRule } from "../settingsSlice";
 import { loadAllFolders, loadFolders } from "../../mail/mailSlice";
 import { pushAlertStack } from "../../alerts/alertsSlice";
 import { selectFlatFolders } from "../../mail/selectors";
@@ -123,6 +123,7 @@ const PredicatesEditor = ({ value, onChange }: { value: PredicatesDraft; onChang
   </>;
 };
 
+// A rule without an id only prefills a new one
 const RuleEditor = ({ rule, sequence, onClose }: { rule?: MessageRule; sequence: number; onClose: () => void }) => {
   const { t } = useTranslation();
   const dispatch = useTypeDispatch();
@@ -152,7 +153,7 @@ const RuleEditor = ({ rule, sequence, onClose }: { rule?: MessageRule; sequence:
 
   return (
     <Dialog open onClose={onClose} maxWidth="sm" fullWidth>
-      <DialogTitle>{rule ? t("Edit rule") : t("New rule")}</DialogTitle>
+      <DialogTitle>{rule?.id ? t("Edit rule") : t("New rule")}</DialogTitle>
       <DialogContent dividers sx={{ display: "flex", flexDirection: "column", gap: 2 }}>
         {hasUnsupported(unsupported) && (
           <Alert severity="info">
@@ -218,7 +219,7 @@ const RuleEditor = ({ rule, sequence, onClose }: { rule?: MessageRule; sequence:
 export const RulesSettings = () => {
   const { t } = useTranslation();
   const dispatch = useTypeDispatch();
-  const { rules, rulesLoaded, rulesLoading, rulesError } = useTypeSelector(state => state.settings);
+  const { rules, rulesLoaded, rulesLoading, rulesError, rulePreset } = useTypeSelector(state => state.settings);
   const folders = useTypeSelector(selectFlatFolders);
   const [editor, setEditor] = useState<{ rule?: MessageRule } | null>(null);
   const [confirmDelete, setConfirmDelete] = useState<MessageRule | null>(null);
@@ -235,6 +236,13 @@ export const RulesSettings = () => {
     };
     loadTargets();
   }, []);
+
+  // "Create rule" on a message: the new rule needs the sequence after the loaded ones
+  useEffect(() => {
+    if (!rulePreset || !rulesLoaded) return;
+    setEditor({ rule: { conditions: rulePreset } });
+    dispatch(rulePresetTaken());
+  }, [rulePreset, rulesLoaded]);
 
   const folderIds = useMemo(() => new Set(folders.map(f => f.id!)), [folders]);
 

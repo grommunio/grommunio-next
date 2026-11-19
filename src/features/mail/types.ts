@@ -60,6 +60,8 @@ export type MailPrefs = {
   signatureOnReply: boolean;
   confirmDelete: boolean;
   desktopNotifications: boolean;
+  // The same for reminders that are due
+  reminderNotifications: boolean;
   blockRemoteImages: boolean;
   listWidth: number;
   // Of the list above a reading pane at the bottom
@@ -196,6 +198,8 @@ export type MailState = {
   lastSync: number;
   // Arrived through sync since the list was opened
   newArrivals: string[];
+  // The latest of them, newest first, for the notifications in the top bar
+  recentArrivals: string[];
   // Kept across list reloads
   sync: Record<string, FolderSyncState>;
   conversations: Record<string, ConversationLoadState>;

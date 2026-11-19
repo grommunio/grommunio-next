@@ -16,7 +16,7 @@ export type RoamingSettings = {
 };
 
 // Pane sizes depend on the screen, notifications on a permission of the browser
-const LOCAL_PREFS: Array<keyof MailPrefs> = ["listWidth", "listHeight", "folderPaneWidth", "folderPaneVisible", "focusedTab", "desktopNotifications"];
+const LOCAL_PREFS: Array<keyof MailPrefs> = ["listWidth", "listHeight", "folderPaneWidth", "folderPaneVisible", "focusedTab", "desktopNotifications", "reminderNotifications"];
 
 export function roamingPrefs(prefs: Partial<MailPrefs>): Partial<MailPrefs> {
   return Object.fromEntries(Object.entries(prefs).filter(([key]) => !LOCAL_PREFS.includes(key as keyof MailPrefs)));

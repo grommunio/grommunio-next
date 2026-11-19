@@ -86,3 +86,9 @@ export const selectFlatFolders = createSelector([selectFolders], folders => {
   walk(folders, []);
   return result;
 });
+
+// New mail that is still there and unread
+export const selectRecentArrivals = createSelector(
+  [(state: RootState) => state.mail.recentArrivals, (state: RootState) => state.mail.messages],
+  (ids, messages) => ids.map(id => messages[id]).filter((m): m is Message => Boolean(m) && !m.isRead),
+);

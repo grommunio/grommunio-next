@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { MessageRule } from "microsoft-graph";
-import { cleanPhrases, describeRule, draftHasAction, draftHasCondition, hasUnsupported, missingFolders, toDraft, toPredicatesDraft, toRule, unsupportedParts, validSizeRange } from "../rules";
+import { blockedSenders, cleanPhrases, describeRule, draftHasAction, draftHasCondition, hasUnsupported, missingFolders, senderRule, toDraft, toPredicatesDraft, toRule, unsupportedParts, validSizeRange } from "../rules";
 
 const t = (k: string, o?: Record<string, string>) => k.replace(/\{\{(\w+)\}\}/g, (_, n) => o?.[n] ?? "");
 
@@ -115,5 +115,25 @@ describe("rule editor payload", () => {
     expect(missingFolders({ actions: { moveToFolder: "archive", copyToFolder: "gone" } }, known)).toEqual(["gone"]);
     expect(missingFolders({ actions: { moveToFolder: "inbox" } }, known)).toEqual([]);
     expect(missingFolders({ actions: { markAsRead: true } }, known)).toEqual([]);
+  });
+});
+
+describe("blocked senders", () => {
+  const block = (id: string, address: string): MessageRule => ({ ...senderRule(address, "junk", `Block ${address}`), id });
+
+  it("lists the senders of rules that only move to Junk Email", () => {
+    const rules: MessageRule[] = [
+      block("r1", "spam@x.com"),
+      { ...block("r2", "b@x.com"), conditions: { senderContains: ["b@x.com", "a@x.com"] } },
+      { ...senderRule("news@x.com", "folder", "Move"), id: "r3" },
+      { ...block("r4", "c@x.com"), conditions: { senderContains: ["c@x.com"], subjectContains: ["offer"] } },
+      { ...block("r5", "d@x.com"), actions: { moveToFolder: "junk", markAsRead: true } },
+      { ...block("r6", "e@x.com"), exceptions: { hasAttachments: true } },
+    ];
+    expect(blockedSenders(rules, "junk").map(b => [b.address, b.rule.id])).toEqual([["a@x.com", "r2"], ["b@x.com", "r2"], ["spam@x.com", "r1"]]);
+  });
+
+  it("knows none before the Junk Email folder is known", () => {
+    expect(blockedSenders([block("r1", "spam@x.com")], undefined)).toEqual([]);
   });
 });

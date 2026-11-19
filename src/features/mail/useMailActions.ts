@@ -16,6 +16,7 @@ import { createMessageRule } from "../../api/rules";
 import { buildPrintDocument, downloadBlob, emlFileName, flagForPreset, folderSlug, isFlagSet, openPopout, printHtml } from "./utils";
 import type { FlagPreset, Inference } from "./types";
 import { groupByCategories } from "./categories";
+import { senderRule } from "../settings/rules";
 
 // Shared by toolbar, context menu and shortcuts
 export default function useMailActions(ids: string[]) {
@@ -182,13 +183,7 @@ export default function useMailActions(ids: string[]) {
   const moveFromSender = useCallback(async (destinationId: string | undefined, displayName: string) => {
     if (!sender?.address || !destinationId) return;
     try {
-      await createMessageRule({
-        displayName,
-        sequence: 1,
-        isEnabled: true,
-        conditions: { senderContains: [sender.address] },
-        actions: { moveToFolder: destinationId, stopProcessingRules: true },
-      });
+      await createMessageRule(senderRule(sender.address, destinationId, displayName));
       const moved = targets.filter(m => m.parentFolderId !== destinationId).map(m => m.id!);
       if (moved.length) dispatch(moveMessages({ ids: moved, destinationId, silent: true }));
       // t("Messages from {{sender}} will be moved to {{folder}}")

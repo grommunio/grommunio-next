@@ -26,6 +26,7 @@ export const DEFAULT_MAIL_PREFS: MailPrefs = {
   signatureOnReply: false,
   confirmDelete: false,
   desktopNotifications: false,
+  reminderNotifications: false,
   blockRemoteImages: false,
   listWidth: 380,
   listHeight: 320,
@@ -45,6 +46,8 @@ export const READING_PANE_MIN = { width: 420, height: 200 };
 // Below this window width the folder pane opens as a drawer
 export const FOLDER_PANE_BREAKPOINT = 1100;
 export const UNDO_SEND_DELAYS = [0, 5, 10];
+// Arrivals the top bar still lists
+export const MAX_RECENT_ARRIVALS = 20;
 // They travel with the roamed settings, which have to stay small
 export const MAX_TEMPLATES = 20;
 export const MAX_TEMPLATE_SIZE = 20000;
@@ -87,8 +90,10 @@ export function validTemplates(value: unknown): MailTemplate[] {
 }
 
 export function loadPrefs(): MailPrefs {
-  const prefs = readJson(PREFS_KEY, DEFAULT_MAIL_PREFS);
-  return { ...prefs, templates: validTemplates(prefs.templates) };
+  const stored = readJson<Partial<MailPrefs>>(PREFS_KEY, {});
+  const prefs = { ...DEFAULT_MAIL_PREFS, ...stored };
+  // Reminders used to follow the switch for new mail
+  return { ...prefs, reminderNotifications: stored.reminderNotifications ?? prefs.desktopNotifications, templates: validTemplates(prefs.templates) };
 }
 export const savePrefs = (prefs: MailPrefs) => write(PREFS_KEY, prefs);
 

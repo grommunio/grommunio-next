@@ -12,6 +12,7 @@ import { useTranslation } from "react-i18next";
 import type { AutomaticRepliesSetting, DateTimeTimeZone, NullableOption } from "microsoft-graph";
 import { useTypeDispatch, useTypeSelector } from "../../../store";
 import { updatePrefs } from "../../mail/mailSlice";
+import { UNDO_SEND_DELAYS } from "../../mail/prefs";
 import { saveAutomaticReplies } from "../settingsSlice";
 import { TINYMCE_SCRIPT_SRC } from "../../../constants";
 import { purify, tinymceLanguage } from "../../mail/utils-compose";
@@ -152,7 +153,7 @@ export const SignatureSettings = () => {
   );
 
   return <>
-    <Section title={t("Email signature")} description={t("Signatures are stored in this browser.")}>
+    <Section title={t("Email signature")} description={t("Signatures are kept in this browser. A browser without any starts with your default signature from the mailbox.")}>
       <Box sx={{ display: "flex", flexWrap: "wrap", gap: 1.5, mb: 1.5 }}>
         {settings.signatures.length > 0 && (
           <TextField select size="small" label={t("Edit signature")} value={current ? selected : ""} onChange={e => show(e.target.value)} SelectProps={{ displayEmpty: true }} InputLabelProps={{ shrink: true }} sx={{ minWidth: 200 }}>
@@ -192,6 +193,11 @@ export const SignatureSettings = () => {
         {defaultPicker(t("New messages"), "defaultNew")}
         {defaultPicker(t("Replies and forwards"), "defaultReply")}
       </Box>
+    </Section>
+    <Section title={t("Undo send")} description={t("Hold messages back for a few seconds after you choose Send, so you can still cancel them.")}>
+      <TextField select size="small" value={prefs.undoSendDelay} onChange={e => dispatch(updatePrefs({ undoSendDelay: Number(e.target.value) }))} inputProps={{ "aria-label": t("Undo send") }} sx={{ minWidth: 240, mt: 1 }}>
+        {UNDO_SEND_DELAYS.map(seconds => <MenuItem key={seconds} value={seconds}>{seconds === 0 ? t("Off") : t("{{seconds}} seconds", { seconds })}</MenuItem>)}
+      </TextField>
     </Section>
   </>;
 };

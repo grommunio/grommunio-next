@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { combineReducers, configureStore } from "@reduxjs/toolkit";
-import reducer, { browseSettings, createRule, deleteFocusedOverride, deleteRule, loadFocusedOverrides, loadMailboxSettings, loadRules, loadTimeZones, saveFocusedOverride, saveWorkingHours, setLanguage, showSettings, updateRule } from "../settingsSlice";
+import reducer, { browseSettings, createRule, deleteFocusedOverride, deleteRule, loadFocusedOverrides, loadMailboxSettings, loadRules, loadTimeZones, newRuleRequested, rulePresetTaken, saveFocusedOverride, saveWorkingHours, setLanguage, showSettings, updateRule } from "../settingsSlice";
 import calendarReducer from "../../calendar/calendarSlice";
 import alertsReducer from "../../alerts/alertsSlice";
 import * as settingsApi from "../../../api/settings";
@@ -77,6 +77,14 @@ describe("settings reducer", () => {
     state = reducer(state, showSettings("mail-rules"));
     expect(state).toMatchObject({ dialogPage: "mail-rules", dialogBrowse: false });
     expect(reducer(state, showSettings(null)).dialogPage).toBeNull();
+  });
+
+  it("opens the rules with conditions for a new rule and forgets them on another page", () => {
+    const asked = reducer(initial, newRuleRequested({ senderContains: ["a@x.com"] }));
+    expect(asked.dialogPage).toBe("mail-rules");
+    expect(asked.rulePreset).toEqual({ senderContains: ["a@x.com"] });
+    expect(reducer(asked, rulePresetTaken()).rulePreset).toBeNull();
+    expect(reducer(asked, showSettings(null)).rulePreset).toBeNull();
   });
 });
 

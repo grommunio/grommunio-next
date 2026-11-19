@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { combineReducers, configureStore } from "@reduxjs/toolkit";
 import type { Message } from "microsoft-graph";
 import mailReducer, {
+  clearNewArrivals, clearRecentArrivals,
   addDraftAttachments, adjustUnreadCount, classifyMessages, composeClosed, createComposeState, deleteFolder, deleteMessages, emptyFolder, loadAllFolders,
   loadFolders, loadMessageDetails, loadMessages, markFolderRead, messagesReceived, messagesRemoved, moveMessages, requestDelete, revalidateList,
   saveDraft, saveOpenCompose, sendCompose, setListFilter, setSelection, syncFolder, toggleFavoriteFolder, toggleFolderExpanded, togglePinned, updateMessages, updatePrefs,
@@ -12,6 +13,8 @@ import sessionReducer from "../../session/sessionSlice";
 import * as messagesApi from "../../../api/messages";
 import * as foldersApi from "../../../api/folders";
 import type { ExtendedMailFolder } from "../../../types/messages";
+import { selectRecentArrivals } from "../selectors";
+import type { RootState } from "../../../store";
 
 vi.mock("../../../api/messages", () => ({
   moveMessages: vi.fn(),
@@ -373,6 +376,12 @@ describe("syncFolder", () => {
     expect(mail.lists["folder:inbox"].ids).toEqual(["new", "n", "mid"]);
     // Only the recent unread message is announced
     expect(mail.newArrivals).toEqual(["new"]);
+    // And stays listed for the notifications until it is read
+    expect(selectRecentArrivals(store.getState() as unknown as RootState).map(m => m.id)).toEqual(["new"]);
+    store.dispatch(clearNewArrivals());
+    expect(store.getState().mail.recentArrivals).toEqual(["new"]);
+    store.dispatch(clearRecentArrivals());
+    expect(store.getState().mail.recentArrivals).toEqual([]);
   });
 
   it("syncs Focused/Other lists by inference classification", async () => {

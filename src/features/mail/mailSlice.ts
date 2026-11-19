@@ -17,7 +17,7 @@ import {
 import { sweepTargets, textToHtml } from "./utils";
 import { htmlToPlainText, messageSensitivity, sensitivityProperty } from "./utils-compose";
 import {
-  DEFAULT_MAIL_PREFS, loadExpanded, loadFavoriteCategories, loadFavoritePeople, loadFavorites, loadFolderSorts, loadPinned, loadPrefs,
+  DEFAULT_MAIL_PREFS, MAX_RECENT_ARRIVALS, loadExpanded, loadFavoriteCategories, loadFavoritePeople, loadFavorites, loadFolderSorts, loadPinned, loadPrefs,
   loadRoamingStamp, saveExpanded, saveFavoriteCategories, saveFavoritePeople, saveFavorites, saveFolderSorts, savePinned, savePrefs, saveRoamingStamp,
 } from "./prefs";
 import { parseRoaming, RoamingSettings, roamingSnapshot } from "./roaming";
@@ -1357,6 +1357,7 @@ const initialState: MailState = {
   prefs: loadPrefs(),
   lastSync: 0,
   newArrivals: [],
+  recentArrivals: [],
   sync: {},
   conversations: {},
   removedIds: [],
@@ -1706,6 +1707,9 @@ const mailSlice = createSlice({
     clearNewArrivals(state) {
       state.newArrivals = [];
     },
+    clearRecentArrivals(state) {
+      state.recentArrivals = [];
+    },
     // Local update so the badge reacts immediately
     adjustUnreadCount(state, action: PayloadAction<{ folderId: string; delta: number }>) {
       folderLoadOutdated(state);
@@ -1987,7 +1991,9 @@ const mailSlice = createSlice({
           const delta = applySyncToList(state, list, added, changed);
           if (list.total !== undefined) list.total = Math.max(0, list.total + delta);
         }
-        state.newArrivals.push(...arrivals.filter(id => !state.newArrivals.includes(id) && !removedIds.has(id)));
+        const fresh = arrivals.filter(id => !state.newArrivals.includes(id) && !removedIds.has(id));
+        state.newArrivals.push(...fresh);
+        state.recentArrivals = [...[...fresh].reverse(), ...state.recentArrivals.filter(id => !fresh.includes(id))].slice(0, MAX_RECENT_ARRIVALS);
       })
       .addCase(loadMessageDetails.pending, (state, action) => {
         state.loadingDetails[action.meta.arg] = true;
@@ -2091,7 +2097,7 @@ const mailSlice = createSlice({
 export const {
   messagesReceived, messagesPatched, messagesRemoved, messagesMoved, listsInvalidated, messagesRestored, setSelection, toggleSelection, clearSelection,
   setListFilter, setListSort, clearSearchLists, togglePinned, toggleFolderExpanded, toggleFavoriteFolder, moveFavoriteFolder,
-  updatePrefs, toggleFavoritePerson, toggleFavoriteCategory, roamingApplied, composeMinimized, composeClosed, openDraftClosed, uploadRemoved, clearNewArrivals, adjustUnreadCount, deleteConfirmRequested, deleteConfirmClosed,
+  updatePrefs, toggleFavoritePerson, toggleFavoriteCategory, roamingApplied, composeMinimized, composeClosed, openDraftClosed, uploadRemoved, clearNewArrivals, clearRecentArrivals, adjustUnreadCount, deleteConfirmRequested, deleteConfirmClosed,
 } = mailSlice.actions;
 
 export default mailSlice.reducer;
