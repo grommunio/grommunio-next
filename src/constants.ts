@@ -1,23 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // SPDX-FileCopyrightText: 2020-2023 grommunio GmbH
 
-import { IntMap } from "./types/misc";
-
 export const DRAWER_WIDTH = 260;
 export const TINYMCE_SCRIPT_SRC = import.meta.env.BASE_URL + "tinymce/tinymce.min.js";
-export const SCROLL_ITEMS = 25;
-
-// Custom folders follow alphabetically
-export const COMMON_FOLDER_ORDER: IntMap = {
-  "inbox": 0,
-  "drafts": 1,
-  "sentitems": 2,
-  "deleteditems": 3,
-  "junkemail": 4,
-  "archive": 5,
-  "outbox": 6,
-  "custom": 7,
-}
 
 // Dynamic translation keys, picked up by scripts/extractTranslations.py:
 // t("Don't remind me")

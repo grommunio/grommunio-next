@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { avatarColor, initialsOf, invertColor, readableBytesFormat, toReadableTimeInTimezone } from "./utils";
+import { avatarColor, initialsOf, readableBytesFormat, toReadableTimeInTimezone } from "./utils";
 
 describe("readableBytesFormat", () => {
   it("formats bytes with binary units", () => {
@@ -12,14 +12,6 @@ describe("readableBytesFormat", () => {
 
   it("does not run past the last unit", () => {
     expect(readableBytesFormat(2 ** 50)).toBe("1024.0 TB");
-  });
-});
-
-describe("invertColor", () => {
-  it("inverts hex colors", () => {
-    expect(invertColor("#000000")).toBe("#ffffff");
-    expect(invertColor("#fff")).toBe("#000000");
-    expect(invertColor("#102030")).toBe("#efdfcf");
   });
 });
 

@@ -29,10 +29,6 @@ export interface Map {
   [key: string]: string | undefined
 }
 
-export interface IntMap {
-  [key: string]: number | undefined
-}
-
 export type GabSelections = {
   toRecipients: Array<Contact>;
   ccRecipients: Array<Contact>;
