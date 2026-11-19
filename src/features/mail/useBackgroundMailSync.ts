@@ -10,6 +10,7 @@ import { selectWellKnownFolder } from "./selectors";
 import { folderSlug, popoutKind } from "./utils";
 import useMailNotifications from "./useMailNotifications";
 import useMailRoaming from "./useMailRoaming";
+import useOnline from "../../hooks/useOnline";
 
 const SYNC_INTERVAL = 30000;
 const HIDDEN_SYNC_INTERVAL = 120000;
@@ -23,15 +24,21 @@ export default function useBackgroundMailSync() {
   const inboxId = useTypeSelector(state => selectWellKnownFolder("inbox")(state)?.id);
   // The main window already syncs and notifies
   const popout = Boolean(popoutKind(window.location.search));
+  // No timers without a network, coming back online starts them with a fresh round
+  const online = useOnline();
 
   useEffect(() => {
     if (!foldersLoaded) dispatch(loadFolders());
-    const timer = setInterval(() => document.visibilityState === "visible" && dispatch(loadFolders()), FOLDER_REFRESH_INTERVAL);
-    return () => clearInterval(timer);
   }, []);
 
   useEffect(() => {
-    if (!inboxId || popout) return;
+    if (!online) return;
+    const timer = setInterval(() => document.visibilityState === "visible" && dispatch(loadFolders({ background: true })), FOLDER_REFRESH_INTERVAL);
+    return () => clearInterval(timer);
+  }, [online]);
+
+  useEffect(() => {
+    if (!inboxId || popout || !online) return;
     let last = 0;
     const run = () => {
       last = Date.now();
@@ -50,7 +57,7 @@ export default function useBackgroundMailSync() {
       clearInterval(timer);
       document.removeEventListener("visibilitychange", onVisibility);
     };
-  }, [inboxId]);
+  }, [inboxId, online]);
 
   const openArrival = useCallback((message: Message) => {
     const target = findFolder(store.getState().mail.folders, message.parentFolderId || undefined);

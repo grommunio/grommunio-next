@@ -156,12 +156,12 @@ const CalendarView = () => {
     if (!newEvent) return;
     const start = roundToStep(dayjs());
     setEditor({ mode: "create", start: start.toDate(), end: start.add(prefs.defaultDuration, "minute").toDate(), attendees: newEvent.attendees || [] });
-    navigate(`/calendar/${view}/${dayjs(date).format("YYYY-MM-DD")}`, { replace: true, state: null });
+    navigate({ pathname: `/calendar/${view}/${dayjs(date).format("YYYY-MM-DD")}`, search: location.search }, { replace: true, state: null });
   }, [location.state, navigate, view, date, prefs.defaultDuration]);
 
   useEffect(() => {
     if (!params.view || !params.date) {
-      navigate(`/calendar/${view}/${dayjs(date).format("YYYY-MM-DD")}`, { replace: true });
+      navigate({ pathname: `/calendar/${view}/${dayjs(date).format("YYYY-MM-DD")}`, search: location.search }, { replace: true });
     } else if (view !== storedView && view !== preferredView) {
       // The phone fallback must not replace the stored view
       dispatch(setView(view));
@@ -172,13 +172,15 @@ const CalendarView = () => {
 
   useEffect(() => {
     if (!calendarsLoaded || visibleCalendarIds.length === 0) return;
-    dispatch(loadEvents({ start: range.start.toISOString(), end: range.end.toISOString() }));
+    const load = dispatch(loadEvents({ start: range.start.toISOString(), end: range.end.toISOString() }));
+    // The range or the shown calendars changed before the answer came
+    return () => load.abort();
   }, [calendarsLoaded, visibleCalendarIds.join(","), range.start.getTime(), range.end.getTime()]);
 
   useEffect(() => {
     const timer = setInterval(() => {
       if (document.visibilityState === "visible" && visibleCalendarIds.length) {
-        dispatch(loadEvents({ start: range.start.toISOString(), end: range.end.toISOString() }));
+        dispatch(loadEvents({ start: range.start.toISOString(), end: range.end.toISOString(), background: true }));
       }
     }, 120000);
     return () => clearInterval(timer);
@@ -196,7 +198,8 @@ const CalendarView = () => {
 
   useGlobalSearch(t("Search events"), q => setSearch(q.trim()), () => setSearch(""));
 
-  const go = (newView: CalendarViewName, newDate: Date) => navigate(`/calendar/${newView}/${dayjs(newDate).format("YYYY-MM-DD")}`);
+  // The search in ?q= stays while moving through the calendar
+  const go = (newView: CalendarViewName, newDate: Date) => navigate({ pathname: `/calendar/${newView}/${dayjs(newDate).format("YYYY-MM-DD")}`, search: location.search });
 
   const reload = () => {
     if (!calendarsLoaded) dispatch(loadCalendars());

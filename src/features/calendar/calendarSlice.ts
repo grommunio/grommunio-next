@@ -175,21 +175,23 @@ export const deleteCalendar = createAsyncThunk<string, string, ThunkApi>(
   },
 );
 
-type LoadEventsArg = { start: string; end: string; calendarIds?: string[]; force?: boolean };
+// background: the periodic refresh, it waits behind what the user asked for
+type LoadEventsArg = { start: string; end: string; calendarIds?: string[]; force?: boolean; background?: boolean };
 
 export const loadEvents = createAsyncThunk<{ start: string; end: string; byCalendar: Record<string, Event[]>; errors: Record<string, string> }, LoadEventsArg, ThunkApi>(
   "calendar/loadEvents",
-  async ({ start, end, calendarIds }, { getState, rejectWithValue }) => {
+  async ({ start, end, calendarIds, background }, { getState, rejectWithValue, signal }) => {
     const state = getState().calendar;
     const ids = calendarIds || state.visibleCalendarIds;
+    const options = { signal, background };
     try {
       const errors: Record<string, string> = {};
       const results = await Promise.all(ids.map(async id => {
         // One failing calendar must not break the others
         try {
-          if (!isSharedCalendarId(id)) return [id, await api.getCalendarView(id, start, end, browserTimeZone())] as const;
+          if (!isSharedCalendarId(id)) return [id, await api.getCalendarView(id, start, end, browserTimeZone(), options)] as const;
           const ref = state.shared.find(r => sharedCalendarId(r.address) === id);
-          return [id, ref ? await api.getSharedCalendarView(ref.address, start, end, browserTimeZone()) : []] as const;
+          return [id, ref ? await api.getSharedCalendarView(ref.address, start, end, browserTimeZone(), options) : []] as const;
         } catch (err) {
           errors[id] = errorMessage(err);
           return [id, null] as const;
@@ -338,6 +340,7 @@ export const createEvent = createAsyncThunk<SavedEvent, { event: Event; calendar
         return { event: created, failed, attendeesPending: true };
       }
     }
+    // t("Invitation sent") t("Event saved")
     dispatch(pushAlertStack({ message: event.attendees?.length ? "Invitation sent" : "Event saved", severity: "success" }));
     return { event: created, failed };
   },
@@ -703,6 +706,8 @@ const calendarSlice = createSlice({
       .addCase(loadEvents.rejected, (state, action) => {
         const { start, end } = action.meta.arg;
         finishLoading(state, action.meta.requestId);
+        // Cancelled for a newer load, which reports its own result
+        if (action.meta.aborted) return;
         if (state.requestedRange && (state.requestedRange.start !== start || state.requestedRange.end !== end)) return;
         state.error = action.payload || action.error.message;
       })

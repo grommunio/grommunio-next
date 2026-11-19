@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: 2020-2024 grommunio GmbH
 
 import { MailFolder } from "microsoft-graph";
-import { ApiError, batch, BatchRequest, del, get, getAll, patch, post } from "./graph";
+import { ApiError, batch, BatchRequest, del, get, getAll, patch, post, ReadOptions } from "./graph";
 import { ExtendedMailFolder, WELL_KNOWN_FOLDERS, WellKnownFolderName } from "../types/messages";
 
 // Outlook hides these while they are empty
@@ -83,12 +83,12 @@ const isTruncated = (folder: MailFolder) => {
 };
 
 // The next link of an expanded list is not followed by the SDK: fetch those lists in full
-async function completeChildFolders(folders: MailFolder[]): Promise<MailFolder[]> {
+async function completeChildFolders(folders: MailFolder[], options?: ReadOptions): Promise<MailFolder[]> {
   return Promise.all(folders.map(async folder => {
     if (!isTruncated(folder)) return folder;
     const complete: MailFolder & Record<string, unknown> = {
       ...folder,
-      childFolders: await getAll<MailFolder>(`/me/mailFolders/${folder.id}/childFolders`, { select: FOLDER_SELECT, top: 100 }),
+      childFolders: await getAll<MailFolder>(`/me/mailFolders/${folder.id}/childFolders`, { select: FOLDER_SELECT, top: 100, ...options }),
     };
     delete complete[CHILDREN_NEXT_LINK];
     return complete;
@@ -96,13 +96,14 @@ async function completeChildFolders(folders: MailFolder[]): Promise<MailFolder[]
 }
 
 // Graph expands the first level, deeper ones load via getChildFolders()
-export async function getMailFolders(): Promise<{ value: ExtendedMailFolder[]; count: number }> {
+export async function getMailFolders(options?: ReadOptions): Promise<{ value: ExtendedMailFolder[]; count: number }> {
   const [folders, ids] = await Promise.all([
     getAll<MailFolder>("/me/mailFolders", {
       select: FOLDER_SELECT,
       expand: `childFolders($select=${FOLDER_SELECT.join(",")})`,
       top: 100,
-    }).then(completeChildFolders),
+      ...options,
+    }).then(list => completeChildFolders(list, options)),
     resolveFolderIds(),
   ]);
   known = ids;
@@ -111,12 +112,13 @@ export async function getMailFolders(): Promise<{ value: ExtendedMailFolder[]; c
   return { value: decorated, count };
 }
 
-export async function getChildFolders(parentFolderId: string): Promise<ExtendedMailFolder[]> {
+export async function getChildFolders(parentFolderId: string, options?: ReadOptions): Promise<ExtendedMailFolder[]> {
   const folders = await getAll<MailFolder>(`/me/mailFolders/${parentFolderId}/childFolders`, {
     select: FOLDER_SELECT,
     expand: `childFolders($select=${FOLDER_SELECT.join(",")})`,
     top: 100,
-  }).then(completeChildFolders);
+    ...options,
+  }).then(list => completeChildFolders(list, options));
   return hideEmptySystemFolders(decorate(folders, known.wellKnown), known.system);
 }
 

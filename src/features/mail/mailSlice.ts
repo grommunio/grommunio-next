@@ -7,7 +7,7 @@ import type { RootState } from "../../store";
 import { ExtendedMailFolder, MessageSensitivity, WELL_KNOWN_FOLDERS, WellKnownFolderName } from "../../types/messages";
 import * as foldersApi from "../../api/folders";
 import * as messagesApi from "../../api/messages";
-import { ApiError } from "../../api/graph";
+import { ApiError, ReadOptions } from "../../api/graph";
 import { createMessageRule } from "../../api/rules";
 import { pushAlertStack } from "../../features/alerts/alertsSlice";
 import {
@@ -21,6 +21,7 @@ import {
   loadRoamingStamp, saveExpanded, saveFavoriteCategories, saveFavoritePeople, saveFavorites, saveFolderSorts, savePinned, savePrefs, saveRoamingStamp,
 } from "./prefs";
 import { parseRoaming, RoamingSettings, roamingSnapshot } from "./roaming";
+import { loadSignatures, signatureFor } from "../settings/signatures";
 
 export const DEFAULT_SORT: MailSort = { field: "receivedDateTime", direction: "desc" };
 
@@ -214,7 +215,7 @@ type ThunkApi = { state: RootState; rejectValue: string };
 
 // Refetch subtrees loaded on demand so counts stay current, and load the ones below
 // expanded folders. Failed ones keep the old children.
-async function refreshLoadedSubtrees(fresh: ExtendedMailFolder[], old: ExtendedMailFolder[], expanded: ReadonlySet<string>): Promise<ExtendedMailFolder[]> {
+async function refreshLoadedSubtrees(fresh: ExtendedMailFolder[], old: ExtendedMailFolder[], expanded: ReadonlySet<string>, options?: ReadOptions): Promise<ExtendedMailFolder[]> {
   return Promise.all(fresh.map(async folder => {
     const before = old.find(f => f.id === folder.id);
     const open = expanded.has(folder.id!) && Boolean(folder.childFolderCount);
@@ -222,12 +223,12 @@ async function refreshLoadedSubtrees(fresh: ExtendedMailFolder[], old: ExtendedM
     let children = folder.childFolders;
     if (!children) {
       try {
-        children = await foldersApi.getChildFolders(folder.id!);
+        children = await foldersApi.getChildFolders(folder.id!, options);
       } catch {
         return folder;
       }
     }
-    return { ...folder, childFolders: await refreshLoadedSubtrees(children, before?.childFolders || [], expanded) };
+    return { ...folder, childFolders: await refreshLoadedSubtrees(children, before?.childFolders || [], expanded, options) };
   }));
 }
 
@@ -252,13 +253,15 @@ export const loadDetachedFolders = createAsyncThunk<Record<string, ExtendedMailF
   },
 );
 
-export const loadFolders = createAsyncThunk<ExtendedMailFolder[], void, ThunkApi>(
+// background: a refresh nobody asked for, it waits behind the user's requests and fails quietly
+export const loadFolders = createAsyncThunk<ExtendedMailFolder[], { background?: boolean } | void, ThunkApi>(
   "mail/loadFolders",
-  async (_arg, { dispatch, getState, rejectWithValue, requestId }) => {
+  async (arg, { dispatch, getState, rejectWithValue, requestId }) => {
+    const options: ReadOptions | undefined = arg?.background ? { background: true } : undefined;
     try {
-      const { value } = await foldersApi.getMailFolders();
+      const { value } = await foldersApi.getMailFolders(options);
       const { folders: old, expandedFolders, favoriteFolders } = getState().mail;
-      const folders = await refreshLoadedSubtrees(value, old, new Set(expandedFolders));
+      const folders = await refreshLoadedSubtrees(value, old, new Set(expandedFolders), options);
       const detached = favoriteFolders.filter(id => !findFolder(folders, id));
       if (detached.length) dispatch(loadDetachedFolders(detached));
       // A local change made this result outdated, fetch again
@@ -432,7 +435,7 @@ type PinLookup = Record<string, Message | null>;
 
 export const loadMessages = createAsyncThunk<{ key: string; messages: Message[]; nextLink?: string; total?: number; pins?: PinLookup }, LoadMessagesArg, ThunkApi>(
   "mail/loadMessages",
-  async (arg, { getState, rejectWithValue }) => {
+  async (arg, { getState, rejectWithValue, signal }) => {
     const key = listKey(arg.folderId, arg.search);
     const state = getState();
     const existing = state.mail.lists[key];
@@ -442,8 +445,8 @@ export const loadMessages = createAsyncThunk<{ key: string; messages: Message[];
     try {
       const params = buildListParams({ filter, inference, sort, search: arg.search }, selectOwnAddress(state));
       const page = arg.search && !arg.folderId ?
-        await messagesApi.searchMessages(arg.search) :
-        await messagesApi.getMessagesPage(arg.folderId || "inbox", params);
+        await messagesApi.searchMessages(arg.search, undefined, { signal }) :
+        await messagesApi.getMessagesPage(arg.folderId || "inbox", params, { signal });
       // Pinned messages stay on top even when they are far down the folder
       const onPage = new Set(page.value.map(m => m.id));
       const missing = arg.folderId && !arg.search && filter === "all" ?
@@ -499,7 +502,7 @@ export const revalidateList = createAsyncThunk<FirstPage, string, ThunkApi>(
     const state = getState();
     const list = state.mail.lists[key];
     try {
-      const page = await messagesApi.getMessagesPage(list.folderId!, buildListParams(list, selectOwnAddress(state)));
+      const page = await messagesApi.getMessagesPage(list.folderId!, buildListParams(list, selectOwnAddress(state)), { background: true });
       return { key, messages: page.value, nextLink: page.nextLink, total: page.count, requestId: list.requestId, known: list.ids };
     } catch (err) {
       return rejectWithValue(errorMessage(err));
@@ -552,7 +555,7 @@ export const syncFolder = createAsyncThunk<SyncResult, string, ThunkApi>(
       const arrivals = !isInbox ? [] : added
         .filter(m => !m.isRead && !m.isDraft && !moved.has(m.id!) && new Date(m.receivedDateTime || 0).getTime() >= threshold)
         .map(m => m.id!);
-      if (result.value.length || result.removed.length) dispatch(loadFolders());
+      if (result.value.length || result.removed.length) dispatch(loadFolders({ background: true }));
       // Only the server knows which new messages a search filter matches
       const list = getState().mail.lists[listKey(folderId)];
       if (list?.loaded && !list.loading && added.length && isSearchFilter(list.filter)) {
@@ -1005,6 +1008,12 @@ export function registerComposeFlusher(fn: (() => Promise<boolean>) | null) {
   composeFlusher = fn;
 }
 
+// New messages and replies can have different default signatures
+function signatureBlock(prefs: MailPrefs, kind: "new" | "reply"): string {
+  const html = signatureFor(loadSignatures(prefs, "Signature"), kind)?.html;
+  return html ? `<br><br><div class="signature">${html}</div>` : "";
+}
+
 export const createComposeState = createAsyncThunk<ComposeState, StartComposeArg, ThunkApi>(
   "mail/startCompose",
   async (arg, { dispatch, getState, rejectWithValue, requestId }) => {
@@ -1012,7 +1021,7 @@ export const createComposeState = createAsyncThunk<ComposeState, StartComposeArg
     const prefs = getState().mail.prefs;
     try {
       if (arg.mode === "new") {
-        const signature = prefs.signatureOnNew && prefs.signature ? `<br><br><div class="signature">${prefs.signature}</div>` : "";
+        const signature = signatureBlock(prefs, "new");
         return {
           key, mode: arg.mode, status: "ready", minimized: false, uploads: [],
           initial: {
@@ -1038,9 +1047,7 @@ export const createComposeState = createAsyncThunk<ComposeState, StartComposeArg
       }
       const attachments = draft.hasAttachments ? await messagesApi.getAttachments(draft.id!) : [];
       const initial = draftFromMessage(draft, attachments);
-      if (prefs.signatureOnReply && prefs.signature) {
-        initial.body = `<br><br><div class="signature">${prefs.signature}</div>` + initial.body;
-      }
+      initial.body = signatureBlock(prefs, "reply") + initial.body;
       return { key, mode: arg.mode, draftId: draft.id!, originalId: arg.originalId, status: "ready", minimized: false, uploads: [], initial };
     } catch (err) {
       dispatch(pushAlertStack({ message: errorMessage(err), severity: "error" }));
@@ -1735,6 +1742,8 @@ const mailSlice = createSlice({
         if (state.foldersRequestId && state.foldersRequestId !== action.meta.requestId) return;
         state.foldersLoading = false;
         state.foldersOutdated = false;
+        // The tree on screen is still good when a refresh in the background fails
+        if (action.meta.arg?.background && state.foldersLoaded) return;
         state.foldersError = action.payload || action.error.message;
       })
       .addCase(loadDetachedFolders.fulfilled, (state, action) => {
@@ -1887,6 +1896,8 @@ const mailSlice = createSlice({
         const list = state.lists[listKey(action.meta.arg.folderId, action.meta.arg.search)];
         if (list && list.requestId === action.meta.requestId) {
           list.loading = false;
+          // Cancelled because the view moved on, the next visit loads again
+          if (action.meta.aborted) return;
           list.loaded = true;
           list.error = action.payload || action.error.message;
         }

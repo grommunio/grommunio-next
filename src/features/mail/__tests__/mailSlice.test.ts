@@ -112,6 +112,25 @@ describe("mail reducer", () => {
     expect(unread(state)).toBe(1);
   });
 
+  it("keeps quiet when a refresh in the background fails", () => {
+    let state = reducer(initial, loadFolders.fulfilled(folders, "r0"));
+    state = reducer(state, loadFolders.pending("r1", { background: true }));
+    state = reducer(state, loadFolders.rejected(null, "r1", { background: true }, "No connection"));
+    expect(state.foldersError).toBeUndefined();
+    expect(state.foldersLoading).toBe(false);
+    state = reducer(state, loadFolders.pending("r2"));
+    state = reducer(state, loadFolders.rejected(null, "r2", undefined, "No connection"));
+    expect(state.foldersError).toBe("No connection");
+  });
+
+  it("shows no error for a list load that was cancelled", () => {
+    const arg = { folderId: "inbox-id" };
+    let state = reducer(initial, loadMessages.pending("r1", arg));
+    state = reducer(state, { ...loadMessages.rejected(null, "r1", arg), meta: { arg, requestId: "r1", aborted: true } });
+    expect(state.lists["folder:inbox-id"]).toMatchObject({ loading: false, loaded: false });
+    expect(state.lists["folder:inbox-id"].error).toBeUndefined();
+  });
+
   it("manages selection and pins", () => {
     let state = reducer(initial, setSelection(["a", "b"]));
     state = reducer(state, toggleSelection("a"));

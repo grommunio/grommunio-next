@@ -7,7 +7,7 @@ import {
 } from "microsoft-graph";
 import { fileToBase64 } from "../utils";
 import { MessageCategory, MessageListParams, SENSITIVITY_PROPERTY } from "../types/messages";
-import { ApiError, batch, BatchRequest, BatchResponse, client, del, get, getAll, getBlob, getNextPage, getPage, normalizeError, odataString, Page, patch, post, quoteSearch, request } from "./graph";
+import { ApiError, batch, BatchRequest, BatchResponse, client, del, get, getAll, getBlob, getNextPage, getPage, normalizeError, odataString, Page, patch, post, quoteSearch, ReadOptions, request, schedule } from "./graph";
 
 // A tall window in compact density shows more than 25 rows
 export const MESSAGE_PAGE_SIZE = 50;
@@ -30,7 +30,7 @@ const HTML_BODY_HEADER = { Prefer: 'outlook.body-content-type="html"' };
 
 const SENSITIVITY_EXPAND = `singleValueExtendedProperties($filter=id eq '${SENSITIVITY_PROPERTY}')`;
 
-export async function getMessagesPage(folderId = "inbox", params: MessageListParams = {}): Promise<Page<Message>> {
+export async function getMessagesPage(folderId = "inbox", params: MessageListParams = {}, options?: ReadOptions): Promise<Page<Message>> {
   const { filter, search, orderby, skip, top } = params;
   if (search) {
     // $search cannot be combined with $orderby, $skip or $count
@@ -38,6 +38,7 @@ export async function getMessagesPage(folderId = "inbox", params: MessageListPar
       select: MESSAGE_LIST_SELECT,
       search: quoteSearch(search),
       top: top ?? MESSAGE_PAGE_SIZE,
+      ...options,
     });
   }
   return getPage<Message>(`/me/mailFolders/${folderId}/messages`, {
@@ -47,14 +48,16 @@ export async function getMessagesPage(folderId = "inbox", params: MessageListPar
     skip,
     top: top ?? MESSAGE_PAGE_SIZE,
     count: true,
+    ...options,
   });
 }
 
-export async function searchMessages(search: string, top = MESSAGE_PAGE_SIZE): Promise<Page<Message>> {
+export async function searchMessages(search: string, top = MESSAGE_PAGE_SIZE, options?: ReadOptions): Promise<Page<Message>> {
   return getPage<Message>("/me/messages", {
     select: MESSAGE_LIST_SELECT,
     search: quoteSearch(search),
     top,
+    ...options,
   });
 }
 
@@ -118,7 +121,7 @@ export async function getDraft(id: string): Promise<Message> {
 
 export async function getMessageSource(id: string): Promise<string> {
   try {
-    const response = await client().api(`/me/messages/${id}/$value`).responseType("text" as any).get();
+    const response = await schedule(() => client().api(`/me/messages/${id}/$value`).responseType("text" as any).get());
     return typeof response === "string" ? response : String(response);
   } catch (err) {
     throw normalizeError(err);
@@ -142,6 +145,9 @@ export type DeltaResult = {
 const isExpiredSyncState = (err: unknown) =>
   err instanceof ApiError && (err.status === 410 || err.code === "SyncStateNotFound" || err.code === "SyncStateInvalid");
 
+// Polled, so it must not hold up what the user asked for
+const POLLING: ReadOptions = { background: true };
+
 // Without a delta link the first call returns the whole folder
 export async function getMessagesDelta(folderId: string, deltaLink?: string, top = 50): Promise<DeltaResult> {
   const value: Message[] = [];
@@ -149,7 +155,7 @@ export async function getMessagesDelta(folderId: string, deltaLink?: string, top
   let page: Page<Message>;
   if (deltaLink) {
     try {
-      page = await getNextPage<Message>(deltaLink);
+      page = await getNextPage<Message>(deltaLink, undefined, POLLING);
     } catch (err) {
       if (!isExpiredSyncState(err)) throw err;
       // Start over, the full folder content is not a change set
@@ -164,6 +170,7 @@ export async function getMessagesDelta(folderId: string, deltaLink?: string, top
       filter: `receivedDateTime ge ${since}`,
       top,
       headers: { Prefer: `odata.maxpagesize=${top}` },
+      ...POLLING,
     });
   }
   for (;;) {
@@ -175,7 +182,7 @@ export async function getMessagesDelta(folderId: string, deltaLink?: string, top
       }
     });
     if (page.nextLink) {
-      page = await getNextPage<Message>(page.nextLink);
+      page = await getNextPage<Message>(page.nextLink, undefined, POLLING);
       continue;
     }
     return { value, removed, deltaLink: page.deltaLink };

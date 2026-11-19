@@ -3,7 +3,7 @@
 
 import { PageCollection } from "@microsoft/microsoft-graph-client";
 import { Attachment, Calendar, CalendarGroup, CalendarPermission, Event, FileAttachment, ScheduleInformation } from "microsoft-graph";
-import { batch, del, get, getAll, patch, post } from "./graph";
+import { batch, del, get, getAll, patch, post, ReadOptions } from "./graph";
 import { EventReponseType } from "../types/calendar";
 import { fileToBase64 } from "../utils";
 
@@ -21,7 +21,7 @@ const eventsBase = (calendarId?: string) => calendarId ? `/me/calendars/${calend
 export const timeZoneHeaders = (timeZone?: string) => timeZone ? { Prefer: `outlook.timezone="${timeZone}"` } : undefined;
 
 // Graph expands recurring series for us
-export async function getCalendarView(calendarId: string | undefined, start: string, end: string, timeZone?: string): Promise<Event[]> {
+export async function getCalendarView(calendarId: string | undefined, start: string, end: string, timeZone?: string, options?: ReadOptions): Promise<Event[]> {
   const base = calendarId ? `/me/calendars/${calendarId}/calendarView` : "/me/calendarView";
   const path = `${base}?startDateTime=${encodeURIComponent(start)}&endDateTime=${encodeURIComponent(end)}`;
   return getAll<Event>(path, {
@@ -30,6 +30,7 @@ export async function getCalendarView(calendarId: string | undefined, start: str
     top: 250,
     // getAll keeps these on every nextLink page
     headers: timeZoneHeaders(timeZone),
+    ...options,
   });
 }
 
@@ -38,7 +39,7 @@ export async function getSharedCalendar(address: string): Promise<Calendar> {
   return get<Calendar>(`/users/${encodeURIComponent(address)}/calendar`, { select: ["id", "name", "owner", "canEdit", "color", "hexColor"] });
 }
 
-export async function getSharedCalendarView(address: string, start: string, end: string, timeZone?: string): Promise<Event[]> {
+export async function getSharedCalendarView(address: string, start: string, end: string, timeZone?: string, options?: ReadOptions): Promise<Event[]> {
   const path = `/users/${encodeURIComponent(address)}/calendar/calendarView?startDateTime=${encodeURIComponent(start)}&endDateTime=${encodeURIComponent(end)}`;
   return getAll<Event>(path, {
     select: EVENT_SELECT,
@@ -46,6 +47,7 @@ export async function getSharedCalendarView(address: string, start: string, end:
     top: 250,
     // getAll keeps these on every nextLink page
     headers: timeZoneHeaders(timeZone),
+    ...options,
   });
 }
 

@@ -23,6 +23,9 @@ export type QueryOptions = {
   signal?: AbortSignal;
 };
 
+// What a caller may set on a read it passes on
+export type ReadOptions = Pick<QueryOptions, "background" | "signal">;
+
 export class ApiError extends Error {
   status: number;
   code?: string;
@@ -263,8 +266,8 @@ export async function getPage<T>(path: string, options?: QueryOptions): Promise<
 }
 
 // Pass the headers of the first request (Prefer) again
-export async function getNextPage<T>(nextLink: string, headers?: Record<string, string>): Promise<Page<T>> {
-  const response: PageCollection = await get(nextLink, headers ? { headers } : undefined);
+export async function getNextPage<T>(nextLink: string, headers?: Record<string, string>, options?: ReadOptions): Promise<Page<T>> {
+  const response: PageCollection = await get(nextLink, headers || options ? { headers, ...options } : undefined);
   return toPage<T>(response);
 }
 

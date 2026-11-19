@@ -442,7 +442,7 @@ describe("undo and partial failures", () => {
     api.moveMessages.mockResolvedValue([{ id: "0", status: 201, body: { id: "a3" } }]);
     api.getMessagesPage.mockResolvedValue({ value: [msg("a3", "inbox"), msg("b", "inbox")] });
     await run(store, moveMessages({ ids: ["a2"], destinationId: "inbox", silent: true }));
-    expect(api.getMessagesPage).toHaveBeenCalledWith("inbox", expect.anything());
+    expect(api.getMessagesPage).toHaveBeenCalledWith("inbox", expect.anything(), expect.anything());
     await vi.waitFor(() => expect(store.getState().mail.lists["folder:inbox"].ids).toEqual(["a3", "b"]));
   });
 
@@ -475,7 +475,7 @@ describe("folders", () => {
     folderApi.getMailFolders.mockResolvedValue({ value: [{ ...deep[0], childFolders: [{ id: "l2", displayName: "L2", wellKnownName: "custom", parentFolderId: "inbox" }] }], count: 1 });
     folderApi.getChildFolders.mockResolvedValue([{ id: "l3", displayName: "L3", wellKnownName: "custom", parentFolderId: "l2", unreadItemCount: 7 }]);
     await run(store, loadFolders());
-    expect(folderApi.getChildFolders).toHaveBeenCalledWith("l2");
+    expect(folderApi.getChildFolders).toHaveBeenCalledWith("l2", undefined);
     expect(store.getState().mail.folders[0].childFolders![0].childFolders![0].unreadItemCount).toBe(7);
   });
 
@@ -491,7 +491,7 @@ describe("folders", () => {
     ], count: 2 });
     folderApi.getChildFolders.mockResolvedValue([{ id: "l3", displayName: "L3", wellKnownName: "custom", parentFolderId: "l2" }]);
     await run(store, loadFolders());
-    expect(folderApi.getChildFolders.mock.calls).toEqual([["l2"]]);
+    expect(folderApi.getChildFolders.mock.calls).toEqual([["l2", undefined]]);
     expect(store.getState().mail.folders[0].childFolders![0].childFolders![0].id).toBe("l3");
     store.dispatch(toggleFolderExpanded("inbox"));
     store.dispatch(toggleFolderExpanded("l2"));

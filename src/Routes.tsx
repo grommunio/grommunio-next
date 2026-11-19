@@ -26,7 +26,7 @@ const AppRoutes = () => {
   return (
     <Routes>
       <Route path="/login" element={<UnauthenticatedRoute><AsyncLogin /></UnauthenticatedRoute>} />
-      <Route path="/" element={<Navigate to="/mail" replace />} />
+      <Route path="/" element={<Navigate to={{ pathname: "/mail", search: location.search }} replace />} />
       <Route path="/mail/:folder?/:messageId?" element={authenticated(<AsyncMail />)} />
       <Route path="/calendar/:view?/:date?" element={authenticated(<AsyncCalendar />)} />
       <Route path="/tasks/:listId?/:taskId?" element={authenticated(<AsyncTasks />)} />

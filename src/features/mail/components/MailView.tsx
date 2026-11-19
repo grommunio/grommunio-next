@@ -12,6 +12,7 @@ import type { Message } from "microsoft-graph";
 import { RootState, useTypeDispatch, useTypeSelector } from "../../../store";
 import { useGlobalSearch, useSearchContext } from "../../../components/layout/SearchContext";
 import useKeyboardShortcuts from "../../../hooks/useKeyboardShortcuts";
+import useOnline from "../../../hooks/useOnline";
 import EmptyState from "../../../components/common/EmptyState";
 import ConfirmDialog from "../../../components/common/ConfirmDialog";
 import FolderPane, { folderLabel } from "./FolderPane";
@@ -127,9 +128,12 @@ const MailView = () => {
     dispatch(loadCategories());
   }, []);
 
+  // Keeps ?q= and ?settings= in the address
+  const withSearch = useCallback((pathname: string) => ({ pathname, search: location.search }), [location.search]);
+
   useEffect(() => {
     if (foldersLoaded && !params.folder) {
-      navigate("/mail/inbox", { replace: true });
+      navigate(withSearch("/mail/inbox"), { replace: true });
     }
   }, [foldersLoaded, params.folder]);
 
@@ -139,7 +143,7 @@ const MailView = () => {
     const slug = params.folder;
     if (!foldersLoaded || !slug || folder || resolving.current === slug) return;
     resolving.current = slug;
-    const fallback = () => navigate("/mail/inbox", { replace: true });
+    const fallback = () => navigate(withSearch("/mail/inbox"), { replace: true });
     if ((WELL_KNOWN_FOLDERS as string[]).includes(slug)) return fallback();
     const reveal = async (id: string, depth: number): Promise<void> => {
       const info = await getMailFolder(id);
@@ -158,7 +162,7 @@ const MailView = () => {
     const state = location.state as { compose?: { to?: string; subject?: string } } | null;
     if (state?.compose) {
       dispatch(startCompose({ mode: "new", to: state.compose.to ? [{ emailAddress: { address: state.compose.to } }] : [], subject: state.compose.subject }));
-      navigate(location.pathname, { replace: true, state: null });
+      navigate(withSearch(location.pathname), { replace: true, state: null });
     }
   }, [location.state]);
 
@@ -166,7 +170,9 @@ const MailView = () => {
   const inference: Inference | null = folder?.wellKnownName === "inbox" && prefs.focusedInbox && !search ? focusedTab : null;
   useEffect(() => {
     if (!folder?.id && !search) return;
-    dispatch(loadMessages({ folderId: listFolderId, search: search || undefined, inference: search ? undefined : inference }));
+    const load = dispatch(loadMessages({ folderId: listFolderId, search: search || undefined, inference: search ? undefined : inference }));
+    // Another folder or search: the answer to this one is no longer needed
+    return () => load.abort();
   }, [listFolderId, folder?.id, search, inference]);
 
   // Sync only reports recent mail. Check the first page when a loaded folder is opened
@@ -185,8 +191,9 @@ const MailView = () => {
 
   // The inbox is synced app-wide by useBackgroundMailSync
   const syncIds = useMemo(() => (!search && folder?.id && folder.id !== inboxId ? [folder.id] : []), [folder?.id, inboxId, search]);
+  const online = useOnline();
   useEffect(() => {
-    if (syncIds.length === 0) return;
+    if (syncIds.length === 0 || !online) return;
     let last = 0;
     const run = () => {
       last = Date.now();
@@ -205,7 +212,7 @@ const MailView = () => {
       clearInterval(timer);
       document.removeEventListener("visibilitychange", onVisibility);
     };
-  }, [syncIds.join("|"), list?.loaded]);
+  }, [syncIds.join("|"), list?.loaded, online]);
 
   const selectedRowId = conversationMode ? findSelectedRow(rows, messageId, childSelected) : messageId;
   const selectedRow = useMemo(() => rows.find(r => r.id === selectedRowId), [rows, selectedRowId]);
@@ -264,9 +271,8 @@ const MailView = () => {
   };
 
   const openMessage = useCallback((id: string, replace = false) => {
-    if (folder) navigate(`/mail/${folderSlug(folder)}/${encodeURIComponent(id)}`, { replace });
-  }, [folder, navigate]);
-
+    if (folder) navigate(withSearch(`/mail/${folderSlug(folder)}/${encodeURIComponent(id)}`), { replace });
+  }, [folder, navigate, withSearch]);
 
   const handleSelectFolder = useCallback((next: ExtendedMailFolder) => {
     dispatch(clearSelection());
@@ -486,7 +492,7 @@ const MailView = () => {
       (prevIds.current.includes(messageId) || selectedError)) {
       const idx = prevIds.current.indexOf(messageId);
       const next = idx === -1 ? undefined : messages[Math.min(idx, messages.length - 1)];
-      if (folder) navigate(`/mail/${folderSlug(folder)}${next ? "/" + encodeURIComponent(next.id!) : ""}`, { replace: true });
+      if (folder) navigate(withSearch(`/mail/${folderSlug(folder)}${next ? "/" + encodeURIComponent(next.id!) : ""}`), { replace: true });
     }
     prevIds.current = messages.map(m => m.id!);
   }, [messages, messageId, selectedMessage, list?.loaded, selectedError]);
@@ -571,7 +577,7 @@ const MailView = () => {
           message={selectedMessage}
           currentFolderId={folder?.id || undefined}
           onMore={(anchor, id, html) => setMore({ anchor, id, bodyHtml: html })}
-          onBack={isMobile || prefs.readingPane === "off" ? () => folder && navigate(`/mail/${folderSlug(folder)}`) : undefined}
+          onBack={isMobile || prefs.readingPane === "off" ? () => folder && navigate(withSearch(`/mail/${folderSlug(folder)}`)) : undefined}
           onBodyHtml={handleBodyHtml}
         />
       ) : selectedMessage ? (
@@ -581,7 +587,7 @@ const MailView = () => {
           onReplyAll={replyActions.replyAll}
           onForward={replyActions.forward}
           onMore={anchor => setMore({ anchor, id: selectedMessage.id! })}
-          onBack={isMobile || prefs.readingPane === "off" ? () => folder && navigate(`/mail/${folderSlug(folder)}`) : undefined}
+          onBack={isMobile || prefs.readingPane === "off" ? () => folder && navigate(withSearch(`/mail/${folderSlug(folder)}`)) : undefined}
           onBodyHtml={handleBodyHtml}
         />
       ) : messageId && selectedLoading ? (
