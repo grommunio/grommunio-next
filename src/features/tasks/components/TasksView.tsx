@@ -581,10 +581,10 @@ const TasksView = () => {
             <Box sx={{ flex: 1, overflowY: "auto", px: 2, pb: 2 }} onKeyDown={moveRowFocus}>
               {listLoading && Array.from({ length: 6 }).map((_, i) => <Skeleton key={i} variant="rounded" height={52} sx={{ mb: 0.5 }} />)}
               {list && !listsError && errors[listId!] && !loading[listId!] && (
-                <EmptyState icon={<ErrorOutline />} title={t("Could not load tasks")} description={errors[listId!]} action={<Button variant="outlined" onClick={() => dispatch(loadTasks({ listId: listId!, force: true }))}>{t("Retry")}</Button>} />
+                <EmptyState icon={<ErrorOutline />} title={t("Could not load tasks")} description={t(errors[listId!])} action={<Button variant="outlined" onClick={() => dispatch(loadTasks({ listId: listId!, force: true }))}>{t("Retry")}</Button>} />
               )}
               {listsError && (
-                <EmptyState icon={<ErrorOutline />} title={t("Could not load task lists")} description={listsError} action={<Button variant="outlined" onClick={() => dispatch(loadTaskLists())}>{t("Retry")}</Button>} />
+                <EmptyState icon={<ErrorOutline />} title={t("Could not load task lists")} description={t(listsError)} action={<Button variant="outlined" onClick={() => dispatch(loadTaskLists())}>{t("Retry")}</Button>} />
               )}
               {(list || smart) && !listsError && listLoaded && !listLoading && (!allCompleted || completedReady) && !(listId && errors[listId]) && filtered.open.length === 0 && filtered.done.length === 0 && (
                 <EmptyState icon={<TaskAltOutlined />} title={search ? t("No results") : t("No tasks")} description={search || allCompleted ? undefined : smart?.id === "myday" ? t("Add tasks to My Day to focus on them today.") : t("Add a task above to get started.")} />

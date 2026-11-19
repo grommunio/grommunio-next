@@ -7,6 +7,7 @@ import i18n from "../../i18n";
 import type { ExtendedMailFolder } from "../../types/messages";
 import type { FlagPreset, SweepMode } from "./types";
 import { convertHtmlMailToDarkmode } from "../../htmlUtils";
+import { mailboxHour12, mailboxShortDate } from "../settings/formats";
 
 const DAY = 24 * 60 * 60 * 1000;
 
@@ -16,8 +17,11 @@ function startOfDay(date: Date): Date {
   return d;
 }
 
+// The mailbox setting decides between 12 and 24 hours
+const clock = (): Intl.DateTimeFormatOptions => ({ hour: "numeric", minute: "2-digit", hour12: mailboxHour12() });
+
 export function formatTime(date: Date): string {
-  return new Intl.DateTimeFormat(i18n.language, { hour: "numeric", minute: "2-digit" }).format(date);
+  return new Intl.DateTimeFormat(i18n.language, clock()).format(date);
 }
 
 export function formatListDate(iso?: string | null, now: Date = new Date()): string {
@@ -26,16 +30,16 @@ export function formatListDate(iso?: string | null, now: Date = new Date()): str
   if (isNaN(date.getTime())) return "";
   const days = Math.round((startOfDay(now).getTime() - startOfDay(date).getTime()) / DAY);
   if (days <= 0) return formatTime(date);
-  if (days < 7) return new Intl.DateTimeFormat(i18n.language, { weekday: "short", hour: "numeric", minute: "2-digit" }).format(date);
+  if (days < 7) return new Intl.DateTimeFormat(i18n.language, { weekday: "short", ...clock() }).format(date);
   if (date.getFullYear() === now.getFullYear()) return new Intl.DateTimeFormat(i18n.language, { day: "numeric", month: "short" }).format(date);
-  return new Intl.DateTimeFormat(i18n.language, { dateStyle: "short" }).format(date);
+  return mailboxShortDate(date) || new Intl.DateTimeFormat(i18n.language, { dateStyle: "short" }).format(date);
 }
 
 export function formatFullDate(iso?: string | null): string {
   if (!iso) return "";
   const date = new Date(iso);
   if (isNaN(date.getTime())) return "";
-  return new Intl.DateTimeFormat(i18n.language, { weekday: "short", day: "numeric", month: "short", year: "numeric", hour: "numeric", minute: "2-digit" }).format(date);
+  return new Intl.DateTimeFormat(i18n.language, { weekday: "short", day: "numeric", month: "short", year: "numeric", ...clock() }).format(date);
 }
 
 // Local midnight, sent as UTC so no time zone name has to match the server's list

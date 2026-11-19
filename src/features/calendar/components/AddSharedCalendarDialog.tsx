@@ -64,7 +64,7 @@ const AddSharedCalendarDialog = ({ open, onClose }: AddSharedCalendarDialogProps
         {errors.map(e => (
           <Typography key={e.name} variant="body2" color="error" role="alert" sx={{ mt: 1 }}>
             {t("The calendar of {{name}} could not be opened. It may not be shared with you.", { name: e.name })}
-            {e.error && <Typography component="span" variant="caption" color="text.secondary" sx={{ display: "block" }}>{e.error}</Typography>}
+            {e.error && <Typography component="span" variant="caption" color="text.secondary" sx={{ display: "block" }}>{t(e.error)}</Typography>}
           </Typography>
         ))}
       </DialogContent>

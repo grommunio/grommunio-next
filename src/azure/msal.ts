@@ -48,7 +48,7 @@ export async function createMsalInstance(config: AppConfig): Promise<PublicClien
 }
 
 // The tenant every personal Microsoft account signs in to
-const CONSUMER_TENANT = "9188040d-6c67-4c5b-b112-36a304b66dad";
+export const CONSUMER_TENANT = "9188040d-6c67-4c5b-b112-36a304b66dad";
 
 // Personal mailboxes belong to no organization
 export function isPersonalAccount(): boolean {

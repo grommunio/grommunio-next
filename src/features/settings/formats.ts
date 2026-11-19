@@ -49,4 +49,23 @@ export function toDayjsPattern(pattern: string): string {
   });
 }
 
+type MailboxFormats = { dateFormat?: string | null; timeFormat?: string | null };
+
+let mailboxFormats: MailboxFormats = {};
+
+// Kept here by the store for helpers that format outside of a component
+export function setMailboxFormats(formats: MailboxFormats) {
+  mailboxFormats = { dateFormat: formats.dateFormat, timeFormat: formats.timeFormat };
+}
+
+// 12 or 24 hours as the mailbox has it, undefined leaves it to the language
+export function mailboxHour12(): boolean | undefined {
+  const pattern = mailboxFormats.timeFormat?.replace(/'[^']*'/g, "");
+  return pattern ? pattern.includes("h") : undefined;
+}
+
+// A short date in the format of the mailbox, undefined without one
+export const mailboxShortDate = (date: Date): string | undefined =>
+  mailboxFormats.dateFormat ? dayjs(date).format(toDayjsPattern(mailboxFormats.dateFormat)) : undefined;
+
 export const formatExample = (pattern: string, date = dayjs()) => `${pattern} (${date.format(toDayjsPattern(pattern))})`;

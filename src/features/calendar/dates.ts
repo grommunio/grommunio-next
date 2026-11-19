@@ -329,14 +329,22 @@ export function originalZoneRange(event: Pick<Event, "start" | "end" | "isAllDay
   return `${times} (${zone.replace(/_/g, " ")}, ${utcOffsetLabel(zone, start)})`;
 }
 
-export function formatDuration(start: Date, end: Date): string {
+// "45 min", "2 hr 30 min" or "2 days", in the words of the language
+export function formatDuration(start: Date, end: Date, language: string = dayjs.locale()): string {
+  const unit = (value: number, name: "minute" | "hour" | "day") => {
+    const options = { style: "unit", unit: name, unitDisplay: "short" } as const;
+    try {
+      return new Intl.NumberFormat(language, options).format(value);
+    } catch {
+      return new Intl.NumberFormat(undefined, options).format(value);
+    }
+  };
   const minutes = dayjs(end).diff(dayjs(start), "minute");
-  if (minutes < 60) return `${minutes} min`;
+  if (minutes < 60) return unit(minutes, "minute");
   const hours = Math.floor(minutes / 60);
   const rest = minutes % 60;
-  if (hours < 24) return rest ? `${hours} h ${rest} min` : `${hours} h`;
-  const days = Math.round(hours / 24);
-  return `${days} d`;
+  if (hours < 24) return rest ? `${unit(hours, "hour")} ${unit(rest, "minute")}` : unit(hours, "hour");
+  return unit(Math.round(hours / 24), "day");
 }
 
 // ISO weeks when the week starts on Monday, otherwise the week with 1 January is week 1

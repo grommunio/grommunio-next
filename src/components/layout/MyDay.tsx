@@ -9,6 +9,7 @@ import { useNavigate } from "react-router-dom";
 import type { Event, TodoTask } from "microsoft-graph";
 import { getCalendarView } from "../../api/calendar";
 import { browserTimeZone, dayjs, graphEventRange } from "../../features/calendar/dates";
+import { timePattern } from "../../features/calendar/eventUtils";
 import { taskDueDate } from "../../features/tasks/taskDates";
 import { createTask, loadTaskLists, loadTasks, updateTask } from "../../features/tasks/tasksSlice";
 import { useTypeDispatch, useTypeSelector } from "../../store";
@@ -37,6 +38,7 @@ const MyDay = ({ open, onClose }: { open: boolean; onClose: () => void }) => {
   const [failed, setFailed] = useState(false);
   const [title, setTitle] = useState("");
   const lists = useTypeSelector(state => state.tasks.lists);
+  const timeFormat = timePattern(useTypeSelector(state => state.settings.mailboxSettings.timeFormat));
   const listId = (lists.find(list => list.wellknownListName === "defaultList") || lists[0])?.id;
   const tasks = useTypeSelector(state => listId ? state.tasks.tasks[listId] : undefined);
   const tasksLoaded = useTypeSelector(state => listId ? Boolean(state.tasks.loaded[listId]) : state.tasks.listsLoaded);
@@ -112,7 +114,7 @@ const MyDay = ({ open, onClose }: { open: boolean; onClose: () => void }) => {
                 <ListItem key={event.id} disablePadding>
                   <ListItemButton onClick={() => go(`/calendar/day/${day}`)} sx={{ gap: 1.5, alignItems: "flex-start", opacity: event.isCancelled ? 0.6 : 1 }}>
                     <Typography variant="caption" color="text.secondary" sx={{ width: 72, flexShrink: 0, pt: 0.25 }}>
-                      {event.isAllDay ? t("All day") : <>{dayjs(start).format("LT")}<br />{dayjs(end).format("LT")}</>}
+                      {event.isAllDay ? t("All day") : <>{dayjs(start).format(timeFormat)}<br />{dayjs(end).format(timeFormat)}</>}
                     </Typography>
                     <Box sx={{ minWidth: 0 }}>
                       <Typography variant="body2" noWrap sx={{ fontWeight: 500, textDecoration: event.isCancelled ? "line-through" : undefined }}>{event.subject || t("(No subject)")}</Typography>

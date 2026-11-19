@@ -13,6 +13,7 @@ import type { SettingsPage } from "./pages";
 import { workTimeChanges } from "./workingHours";
 import { updateCalendarPrefs } from "../calendar/calendarSlice";
 import { pushAlertStack } from "../../features/alerts/alertsSlice";
+import { setMe } from "../session/sessionSlice";
 
 const errorMessage = (err: unknown) => err instanceof ApiError || err instanceof Error ? err.message : String(err);
 type ThunkApi = { state: RootState; rejectValue: string };
@@ -143,7 +144,7 @@ const settingsSlice = createSlice({
   reducers: {
     setLanguage(state, action: PayloadAction<string>) {
       state.language = action.payload;
-      window.localStorage.setItem("lang", action.payload);
+      try { window.localStorage.setItem("lang", action.payload); } catch { /* not kept */ }
     },
     showSettings(state, action: PayloadAction<SettingsPage | null>) {
       state.dialogPage = action.payload;
@@ -156,6 +157,11 @@ const settingsSlice = createSlice({
   },
   extraReducers: builder => {
     builder
+      // The profile brings a copy, so formats and automatic replies are known before the first view renders
+      .addCase(setMe, (state, action) => {
+        const settings = action.payload?.mailboxSettings;
+        if (settings && !state.mailboxSettingsLoaded) state.mailboxSettings = settings;
+      })
       .addCase(loadMailboxSettings.pending, state => { state.mailboxSettingsLoading = true; })
       .addCase(loadMailboxSettings.fulfilled, (state, action) => {
         state.mailboxSettings = action.payload;

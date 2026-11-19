@@ -222,7 +222,7 @@ const ContactList = ({
           </Box>
         ))}
         {!loading && list?.error && contacts.length === 0 && (
-          <EmptyState icon={<ErrorOutline />} title={t("Could not load contacts")} description={list.error} action={<Button variant="outlined" onClick={onRetry}>{t("Retry")}</Button>} />
+          <EmptyState icon={<ErrorOutline />} title={t("Could not load contacts")} description={t(list.error)} action={<Button variant="outlined" onClick={onRetry}>{t("Retry")}</Button>} />
         )}
         {!loading && list?.loaded && !list.error && contacts.length === 0 && (
           search ? <EmptyState icon={<SearchOff />} title={t("No results")} /> : <EmptyState icon={<PeopleAltOutlined />} title={t("No contacts")} description={t("Contacts you add will show up here.")} />

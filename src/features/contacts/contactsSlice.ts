@@ -124,6 +124,7 @@ async function uploadPhoto(id: string, photo: File, dispatch: ThunkDispatch<Root
   }
 }
 
+// t("Contact saved")
 const savedAlert = (photoOk: boolean) => photoOk
   ? pushAlertStack({ message: "Contact saved", severity: "success" })
   // t("Contact saved, but the photo could not be uploaded")
@@ -170,7 +171,7 @@ export const deleteContacts = createAsyncThunk<string[], string[], ThunkApi>(
     }
     const { photos } = getState().contacts;
     ok.forEach(id => { if (photos[id]) URL.revokeObjectURL(photos[id]!); });
-    // t("Could not delete the contact") t("{{count}} contacts deleted") t("{{count}} contacts deleted, {{failed}} could not be deleted")
+    // t("Could not delete the contact") t("Contact deleted") t("{{count}} contacts deleted") t("{{count}} contacts deleted, {{failed}} could not be deleted")
     if (failed) dispatch(pushAlertStack({ message: "{{count}} contacts deleted, {{failed}} could not be deleted", params: { count: ok.length, failed }, severity: "warning" }));
     else dispatch(pushAlertStack({ message: ok.length === 1 ? "Contact deleted" : "{{count}} contacts deleted", params: { count: ok.length }, severity: "success" }));
     return ok;

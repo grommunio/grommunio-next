@@ -9,6 +9,7 @@ import { useNavigate } from "react-router-dom";
 import { useTypeDispatch, useTypeSelector } from "../../../store";
 import { SNOOZE_OPTIONS } from "../../../components/layout/reminders";
 import { dayjs } from "../../calendar/dates";
+import { timePattern } from "../../calendar/eventUtils";
 import { loadTaskLists, loadTasks, updateTask } from "../tasksSlice";
 import { dueTaskReminders, REMINDER_MAX_AGE, reminderValue, TaskReminder } from "../taskReminders";
 
@@ -47,6 +48,7 @@ const ActiveReminders = () => {
   const lists = useTypeSelector(state => state.tasks.lists);
   const tasks = useTypeSelector(state => state.tasks.tasks);
   const desktop = useTypeSelector(state => state.mail.prefs.desktopNotifications);
+  const timeFormat = timePattern(useTypeSelector(state => state.settings.mailboxSettings.timeFormat));
   const [now, setNow] = useState(Date.now());
   const [snoozing, setSnoozing] = useState<{ anchor: HTMLElement; reminder: TaskReminder } | null>(null);
   const since = useRef(Date.now() - REMINDER_MAX_AGE);
@@ -103,7 +105,7 @@ const ActiveReminders = () => {
               <NotificationsOutlined fontSize="small" color="primary" />
               <Box sx={{ flex: 1, minWidth: 0 }}>
                 <Typography variant="body2" noWrap sx={{ fontWeight: 600 }}>{reminder.task.title}</Typography>
-                <Typography variant="caption" color="text.secondary">{time.isSame(now, "day") ? time.format("LT") : time.format("ddd, LL LT")}</Typography>
+                <Typography variant="caption" color="text.secondary">{time.isSame(now, "day") ? time.format(timeFormat) : `${time.format("ddd, LL")} ${time.format(timeFormat)}`}</Typography>
               </Box>
             </Box>
             <Box sx={{ display: "flex", justifyContent: "flex-end", gap: 0.5 }}>

@@ -140,6 +140,7 @@ describe("compose helpers", () => {
     expect(tinymceLanguage("de-DE")).toBe("de-DE");
     expect(tinymceLanguage("en-US")).toBeUndefined();
     expect(tinymceLanguage("is-IS")).toBeUndefined();
+    expect(tinymceLanguage("sl-SI")).toBe("sl-SL");
   });
 
   it("references uploaded inline images by cid", () => {

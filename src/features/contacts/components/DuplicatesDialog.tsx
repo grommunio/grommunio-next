@@ -62,7 +62,7 @@ const DuplicatesDialog = ({ onMerge, onClose }: DuplicatesDialogProps) => {
         {!ready ? (
           <Box sx={{ display: "flex", justifyContent: "center", p: 4 }}><CircularProgress size={28} aria-label={t("Loading")} /></Box>
         ) : list?.error ? (
-          <Typography variant="body2" color="error" sx={{ p: 3 }}>{list.error}</Typography>
+          <Typography variant="body2" color="error" sx={{ p: 3 }}>{t(list.error)}</Typography>
         ) : groups.length === 0 ? (
           <Typography variant="body2" color="text.secondary" sx={{ p: 3 }}>{t("No duplicate contacts found.")}</Typography>
         ) : <>

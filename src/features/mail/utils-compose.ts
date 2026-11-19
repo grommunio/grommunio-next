@@ -26,8 +26,12 @@ const TINYMCE_LANGUAGES = new Set([
   "nb-NO", "nl-NL", "pl-PL", "pt-BR", "pt-PT", "ru-RU", "sl-SL", "tr-TR", "uk-UA", "zh-CN", "zh-TW",
 ]);
 
+// UI locales whose pack has another name
+const TINYMCE_ALIASES: Record<string, string> = { "sl-SI": "sl-SL" };
+
 export function tinymceLanguage(locale: string): string | undefined {
-  return TINYMCE_LANGUAGES.has(locale) ? locale : undefined;
+  const pack = TINYMCE_ALIASES[locale] || locale;
+  return TINYMCE_LANGUAGES.has(pack) ? pack : undefined;
 }
 
 // blob:/data: URLs of uploaded inline images back to cid:

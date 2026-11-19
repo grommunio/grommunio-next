@@ -9,6 +9,8 @@ import { useNavigate } from "react-router-dom";
 import type { Reminder } from "microsoft-graph";
 import useReminders from "../../hooks/useReminders";
 import { dayjs, graphDateToDate } from "../../features/calendar/dates";
+import { timePattern } from "../../features/calendar/eventUtils";
+import { useTypeSelector } from "../../store";
 import { SNOOZE_OPTIONS, STARTS_IN_LABELS, reminderKey, startsIn } from "./reminders";
 
 const Reminders = () => {
@@ -23,6 +25,7 @@ const Reminders = () => {
   };
 
   const { due, now, dismiss, snooze } = useReminders(open);
+  const timeFormat = timePattern(useTypeSelector(state => state.settings.mailboxSettings.timeFormat));
 
   return <>
     <Tooltip title={t("Reminders")}>
@@ -64,7 +67,7 @@ const Reminders = () => {
                     </Typography>
                   </Box>
                   <Typography variant="caption" color="text.secondary" noWrap>
-                    {start.isSame(now, "day") ? start.format("LT") : start.format("ddd, LL LT")}
+                    {start.isSame(now, "day") ? start.format(timeFormat) : `${start.format("ddd, LL")} ${start.format(timeFormat)}`}
                     {reminder.eventLocation?.displayName ? ` · ${reminder.eventLocation.displayName}` : ""}
                   </Typography>
                 </ListItemButton>

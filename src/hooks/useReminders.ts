@@ -6,6 +6,7 @@ import { useTranslation } from "react-i18next";
 import type { Reminder } from "microsoft-graph";
 import { dismissReminder, getReminderView, snoozeReminder } from "../api/reminders";
 import { dayjs, graphDateToDate } from "../features/calendar/dates";
+import { timePattern } from "../features/calendar/eventUtils";
 import { pushAlert } from "../features/alerts/alertsSlice";
 import { useTypeDispatch, useTypeSelector } from "../store";
 import { dueReminders, isCurrent, nextFireTime, reminderKey } from "../components/layout/reminders";
@@ -20,6 +21,8 @@ export default function useReminders(onOpen: (reminder: Reminder) => void) {
   const { t } = useTranslation();
   const dispatch = useTypeDispatch();
   const desktop = useTypeSelector(state => state.mail.prefs.desktopNotifications);
+  const eventChanges = useTypeSelector(state => state.calendar.changes);
+  const timeFormat = timePattern(useTypeSelector(state => state.settings.mailboxSettings.timeFormat));
   const [reminders, setReminders] = useState<Reminder[]>([]);
   const [now, setNow] = useState(() => Date.now());
   const announced = useRef(new Set<string>());
@@ -48,6 +51,11 @@ export default function useReminders(onOpen: (reminder: Reminder) => void) {
     };
   }, [load]);
 
+  // A saved or deleted event may have brought or taken a reminder
+  useEffect(() => {
+    if (eventChanges) load();
+  }, [eventChanges, load]);
+
   // Between two polls the list changes when the next reminder fires
   useEffect(() => {
     const next = nextFireTime(reminders, now);
@@ -63,7 +71,7 @@ export default function useReminders(onOpen: (reminder: Reminder) => void) {
     fresh.forEach(reminder => announced.current.add(reminderKey(reminder)));
     for (const reminder of fresh.filter(r => isCurrent(r, now))) {
       const subject = reminder.eventSubject || t("(No subject)");
-      const time = dayjs(graphDateToDate(reminder.eventStartTime)).format("LT");
+      const time = dayjs(graphDateToDate(reminder.eventStartTime)).format(timeFormat);
       if (desktop && "Notification" in window && Notification.permission === "granted" && document.visibilityState !== "visible") {
         const body = reminder.eventLocation?.displayName ? `${time} · ${reminder.eventLocation.displayName}` : time;
         const notification = new Notification(subject, { body, tag: `grommunio-next-reminder-${reminder.eventId}` });

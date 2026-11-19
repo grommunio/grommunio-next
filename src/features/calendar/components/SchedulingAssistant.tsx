@@ -8,7 +8,7 @@ import type { Recipient, ScheduleInformation } from "microsoft-graph";
 import { getCalendarView, getSchedule } from "../../../api/calendar";
 import { useTypeSelector } from "../../../store";
 import { browserTimeZone, dayjs, Dayjs, graphEventRange } from "../dates";
-import { AVAILABILITY_INTERVAL, availabilityFromEvents, availabilityRanges, availabilitySelection, availabilityWindow, scheduleAddresses } from "../eventUtils";
+import { AVAILABILITY_INTERVAL, availabilityFromEvents, availabilityRanges, availabilitySelection, availabilityWindow, scheduleAddresses, timePattern } from "../eventUtils";
 import PersonAvatar from "../../../components/common/PersonAvatar";
 
 type SchedulingAssistantProps = {
@@ -41,6 +41,7 @@ let lookupUnsupported = false;
 const SchedulingAssistant = ({ attendees, ownAddress, start, end, onSelect }: SchedulingAssistantProps) => {
   const { t } = useTranslation();
   const prefs = useTypeSelector(state => state.calendar.prefs);
+  const timeFormat = timePattern(useTypeSelector(state => state.settings.mailboxSettings.timeFormat));
   const [schedules, setSchedules] = useState<ScheduleInformation[]>([]);
   const [loading, setLoading] = useState(false);
   // Only the own calendar could be read
@@ -93,9 +94,9 @@ const SchedulingAssistant = ({ attendees, ownAddress, start, end, onSelect }: Sc
 
   const selection = availabilitySelection(grid, start, end);
   // Locale-aware short hour labels
-  const hourFormat = /a/i.test(dayjs.localeData().longDateFormat("LT")) ? "h A" : "H";
+  const hourFormat = /a/i.test(timeFormat === "LT" ? dayjs.localeData().longDateFormat("LT") : timeFormat) ? "h A" : "H";
   const slotStart = (i: number) => from.add(i * INTERVAL, "minute");
-  const slotTime = (i: number) => slotStart(i).format("LT");
+  const slotTime = (i: number) => slotStart(i).format(timeFormat);
   const describe = (view: string) => {
     const ranges = availabilityRanges(view.slice(0, slots));
     if (!view) return t("No information");

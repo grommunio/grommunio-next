@@ -4,6 +4,7 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from "react";
 import { ThemeProvider } from "@mui/material/styles";
 import createAppTheme, { ColorMode, ColorModePreference, DEFAULT_COLOR_THEME, THEME_COLORS, toggledPreference } from "../theme";
+import { setCategoryColorMode } from "../features/mail/categories";
 
 type ThemeContextValue = {
   // resolved from the system preference
@@ -89,6 +90,9 @@ export default function AppThemeProvider({ children }: { children: React.ReactNo
   const theme = useMemo(() => createAppTheme(mode, colorTheme), [mode, colorTheme]);
   const value = useMemo(() => ({ mode, preference, setPreference, toggleMode, colorTheme, setColorTheme }),
     [mode, preference, setPreference, toggleMode, colorTheme, setColorTheme]);
+
+  // Before the children render, they read the colors while rendering
+  setCategoryColorMode(mode === "dark");
 
   // Same as public/theme-init.js does before the bundle has loaded
   useEffect(() => {

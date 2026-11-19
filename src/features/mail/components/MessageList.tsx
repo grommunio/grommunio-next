@@ -299,7 +299,7 @@ const MessageList = ({
           </Box>
         ))}
         {!loading && list?.error && (
-          <EmptyState title={t("Messages could not be loaded")} description={list.error} action={<Button onClick={onRefresh}>{t("Try again")}</Button>} />
+          <EmptyState title={t("Messages could not be loaded")} description={t(list.error)} action={<Button onClick={onRefresh}>{t("Try again")}</Button>} />
         )}
         {!loading && !list?.error && list?.loaded && messages.length === 0 && (
           isSearch ?
@@ -381,7 +381,7 @@ const MessageList = ({
         )}
         {list?.loadMoreError && !list.loadingMore && (
           <Box role="alert" sx={{ display: "flex", alignItems: "center", justifyContent: "center", gap: 1, p: 1.5 }}>
-            <Typography variant="body2" color="text.secondary" title={list.loadMoreError}>{t("More messages could not be loaded")}</Typography>
+            <Typography variant="body2" color="text.secondary" title={list.loadMoreError && t(list.loadMoreError)}>{t("More messages could not be loaded")}</Typography>
             <Button size="small" onClick={onLoadMore}>{t("Try again")}</Button>
           </Box>
         )}

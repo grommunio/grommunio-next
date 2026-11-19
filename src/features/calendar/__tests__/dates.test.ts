@@ -51,9 +51,10 @@ describe("roundToStep", () => {
 describe("formatting", () => {
   it("formats durations", () => {
     const start = new Date("2024-09-11T10:00:00");
-    expect(formatDuration(start, new Date("2024-09-11T10:45:00"))).toBe("45 min");
-    expect(formatDuration(start, new Date("2024-09-11T12:30:00"))).toBe("2 h 30 min");
-    expect(formatDuration(start, new Date("2024-09-13T10:00:00"))).toBe("2 d");
+    expect(formatDuration(start, new Date("2024-09-11T10:45:00"), "en-US")).toBe("45 min");
+    expect(formatDuration(start, new Date("2024-09-11T12:30:00"), "en-US")).toBe("2 hr 30 min");
+    expect(formatDuration(start, new Date("2024-09-13T10:00:00"), "en-US")).toBe("2 days");
+    expect(formatDuration(start, new Date("2024-09-11T12:00:00"), "de-DE")).toBe("2 Std.");
   });
 
   it("formats ranges, treating the all-day end as exclusive", () => {

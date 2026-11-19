@@ -15,6 +15,7 @@ import tasksReducer from './features/tasks/tasksSlice';
 import alertsReducer from './features/alerts/alertsSlice';
 import sessionReducer from './features/session/sessionSlice';
 import mailReducer from './features/mail/mailSlice';
+import { setMailboxFormats } from './features/settings/formats';
 
 const rootReducer = combineReducers({
   alerts: alertsReducer,
@@ -31,6 +32,15 @@ const rootReducer = combineReducers({
 export const store = configureStore({
   reducer: rootReducer,
   middleware: getDefaultMiddleware => import.meta.env.DEV ? getDefaultMiddleware().concat(logger) : getDefaultMiddleware(),
+});
+
+// Dates in lists follow the formats of the mailbox
+let shownSettings: unknown;
+store.subscribe(() => {
+  const { mailboxSettings } = store.getState().settings;
+  if (mailboxSettings === shownSettings) return;
+  shownSettings = mailboxSettings;
+  setMailboxFormats(mailboxSettings);
 });
 
 // Infer the `RootState` and `AppDispatch` types from the store itself

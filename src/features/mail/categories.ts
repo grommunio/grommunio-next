@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // SPDX-FileCopyrightText: 2024 grommunio GmbH
 
-import { getContrastRatio } from "@mui/material/styles";
+import { getContrastRatio, lighten } from "@mui/material/styles";
 import type { Message, OutlookCategory } from "microsoft-graph";
+import { DARK_PAPER } from "../../theme";
 
 // Outlook's 25 preset colors, keyed by Graph preset name
 // Dynamic translation keys, picked up by scripts/extractTranslations.py:
@@ -61,8 +62,26 @@ export const CATEGORY_PRESETS: Array<{ preset: string; label: string; color: str
 
 const PRESET_MAP = new Map(CATEGORY_PRESETS.map(p => [p.preset, p.color]));
 
+const MIN_CONTRAST = 3;
+
+// Black, the dark grays and other dark presets vanish on a dark surface
+function visibleOnDark(color: string): string {
+  let result = color;
+  for (let step = 1; step <= 9 && getContrastRatio(result, DARK_PAPER) < MIN_CONTRAST; step++) result = lighten(color, step / 10);
+  return result;
+}
+
+const DARK_PRESET_MAP = new Map(CATEGORY_PRESETS.map(p => [p.preset, visibleOnDark(p.color)]));
+
+let darkMode = false;
+
+// Set by the theme provider, so the many dots and labels need not know the theme
+export function setCategoryColorMode(dark: boolean) {
+  darkMode = dark;
+}
+
 export function presetColor(preset?: string | null): string {
-  return (preset && PRESET_MAP.get(preset)) || "#8a8886";
+  return (preset && (darkMode ? DARK_PRESET_MAP : PRESET_MAP).get(preset)) || "#8a8886";
 }
 
 export function categoryColor(name: string, categories: OutlookCategory[]): string {
@@ -70,8 +89,8 @@ export function categoryColor(name: string, categories: OutlookCategory[]): stri
   return presetColor(category?.color || undefined);
 }
 
-// Black, the dark grays and other dark presets vanish on a dark surface
-export const needsOutline = (color: string, background: string) => getContrastRatio(color, background) < 3;
+// For colors shown as they are, like the palette to pick from
+export const needsOutline = (color: string, background: string) => getContrastRatio(color, background) < MIN_CONTRAST;
 
 type CategoryGroup = { ids: string[]; categories: string[] };
 

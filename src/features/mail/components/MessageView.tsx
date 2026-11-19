@@ -253,7 +253,7 @@ export const MessageContent = ({ message, onBodyHtml, trimQuoted }: { message: M
       <Box sx={{ display: "flex", justifyContent: "center", py: 6 }}><CircularProgress size={28} /></Box>
     ) : !loaded && error ? (
       <Alert severity="error" action={<Button color="inherit" size="small" onClick={() => dispatch(loadMessageDetails(message.id!))}>{t("Try again")}</Button>}>
-        {t("The message could not be loaded.")} {error}
+        {t("The message could not be loaded.")} {t(error)}
       </Alert>
     ) : (
       <MessageBody message={message} inlineAttachments={inlineAttachments} inlinePending={inlinePending} onHtml={onBodyHtml} trimQuoted={trimQuoted} />
