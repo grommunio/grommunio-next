@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: 2024 grommunio GmbH
 
 import {
-  Box, Button, CircularProgress, Dialog, DialogActions, DialogContent, DialogTitle, Divider, IconButton, InputBase, ListItemIcon, ListItemText,
+  Alert, Box, Button, CircularProgress, Dialog, DialogActions, DialogContent, DialogTitle, Divider, IconButton, InputBase, ListItemIcon, ListItemText,
   ListSubheader, Menu, MenuItem, TextField, Tooltip, Typography,
 } from "@mui/material";
 import {
@@ -30,12 +30,15 @@ import {
   carriesFiles, composeFocusTarget, defaultSendTime, dropsAsAttachments, htmlToPlainText, isValidEmail, mentionsAttachment, purify,
   replaceInlineImageSources, resolveCidSources, tinymceLanguage, toDateTimeLocal,
 } from "../utils-compose";
-import { listedAttachments, openPendingPopout, popoutUrl, textToHtml } from "../utils";
+import { listedAttachments, openPendingPopout, popoutKind, popoutUrl, textToHtml } from "../utils";
 import { UNDO_SEND_DELAYS } from "../prefs";
 import { getAttachment } from "../../../api/messages";
 import { MessageSensitivity, SENSITIVITIES } from "../../../types/messages";
 import TemplatesDialog from "./TemplatesDialog";
 import { getAttachmentRaw, loadInlineImageUrls } from "../attachments";
+import { loadSignatures } from "../../settings/signatures";
+import { autoRepliesActive } from "../../settings/autoReplies";
+import { useSettingsDialog } from "../../settings/useSettingsDialog";
 
 type ComposeProps = {
   fullscreen?: boolean;
@@ -100,6 +103,9 @@ const ScheduleDialog = ({ open, onClose, onSchedule }: { open: boolean; onClose:
   );
 };
 
+// Where the message that is answered or forwarded starts
+const QUOTE_SELECTOR = "hr, blockquote, #divRplyFwdMsg, #appendonsend, #mail-editor-reference-message-container, .gmail_quote";
+
 const Compose = ({ fullscreen, onToggleFullscreen, canPopOut }: ComposeProps) => {
   const { t, i18n } = useTranslation();
   const theme = useTheme();
@@ -107,6 +113,11 @@ const Compose = ({ fullscreen, onToggleFullscreen, canPopOut }: ComposeProps) =>
   const compose = useTypeSelector(state => state.mail.compose);
   const undoSendDelay = useTypeSelector(state => state.mail.prefs.undoSendDelay);
   const scheduleSendUnsupported = useTypeSelector(state => state.mail.scheduleSendUnsupported);
+  const mailPrefs = useTypeSelector(state => state.mail.prefs);
+  const autoReplies = useTypeSelector(state => autoRepliesActive(state.settings.mailboxSettings.automaticRepliesSetting));
+  const { open: openSettings } = useSettingsDialog();
+  // The settings only exist in the main window
+  const hasSettings = !popoutKind(window.location.search);
   const editorRef = useRef<any>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [to, setTo] = useState<Recipient[]>([]);
@@ -129,6 +140,8 @@ const Compose = ({ fullscreen, onToggleFullscreen, canPopOut }: ComposeProps) =>
   const [dirty, setDirty] = useState(false);
   const [editorReady, setEditorReady] = useState(false);
   const [optionsAnchor, setOptionsAnchor] = useState<HTMLElement | null>(null);
+  // Read again whenever the menu opens, the settings may have changed them
+  const signatures = useMemo(() => loadSignatures(mailPrefs, t("Signature")).signatures, [Boolean(optionsAnchor), mailPrefs, t]);
   const [sendAnchor, setSendAnchor] = useState<HTMLElement | null>(null);
   const [confirmDiscard, setConfirmDiscard] = useState(false);
   const [dragging, setDragging] = useState(false);
@@ -531,6 +544,31 @@ const Compose = ({ fullscreen, onToggleFullscreen, canPopOut }: ComposeProps) =>
     markDirty();
   };
 
+  // Swaps the signature in the text, a new one goes above the quoted message
+  const insertSignature = (html: string | null) => {
+    const editor = editorRef.current;
+    if (!editor) return;
+    const body: HTMLElement = editor.getBody();
+    const content = html === null ? "" : plainText ? textToHtml(htmlToPlainText(html)) : html;
+    editor.undoManager.transact(() => {
+      const existing = body.querySelector("div.signature");
+      if (existing) {
+        if (html === null) existing.remove();
+        else existing.innerHTML = content;
+        return;
+      }
+      if (html === null) return;
+      const block: HTMLElement = editor.getDoc().createElement("div");
+      block.className = "signature";
+      block.innerHTML = content;
+      let quote = body.querySelector(QUOTE_SELECTOR);
+      while (quote?.parentElement && quote.parentElement !== body) quote = quote.parentElement;
+      body.insertBefore(block, quote);
+    });
+    editor.nodeChanged();
+    markDirty();
+  };
+
   const handleEditorInit = (editor: any) => {
     pendingBody.current = null;
     editorRef.current = editor;
@@ -672,6 +710,21 @@ const Compose = ({ fullscreen, onToggleFullscreen, canPopOut }: ComposeProps) =>
             <ListItemText>{t("My templates")}</ListItemText>
           </MenuItem>
           <Divider />
+          <ListSubheader sx={{ lineHeight: "32px", bgcolor: "transparent" }}>{t("Insert signature")}</ListSubheader>
+          {signatures.map(signature => (
+            <MenuItem key={signature.id} dense disabled={!editorReady} onClick={() => { setOptionsAnchor(null); insertSignature(signature.html); }}>
+              <ListItemText inset>{signature.name}</ListItemText>
+            </MenuItem>
+          ))}
+          <MenuItem dense disabled={!editorReady} onClick={() => { setOptionsAnchor(null); insertSignature(null); }}>
+            <ListItemText inset>{t("No signature")}</ListItemText>
+          </MenuItem>
+          {hasSettings && (
+            <MenuItem dense onClick={() => { setOptionsAnchor(null); openSettings("mail-compose"); }}>
+              <ListItemText inset>{t("Manage signatures")}</ListItemText>
+            </MenuItem>
+          )}
+          <Divider />
           <ListSubheader sx={{ lineHeight: "32px", bgcolor: "transparent" }}>{t("Sensitivity")}</ListSubheader>
           {SENSITIVITIES.map(value => (
             <MenuItem key={value} dense selected={sensitivity === value} onClick={() => { setSensitivity(value); setOptionsAnchor(null); }}>
@@ -726,6 +779,12 @@ const Compose = ({ fullscreen, onToggleFullscreen, canPopOut }: ComposeProps) =>
               <Button size="small" variant="outlined" onClick={undoSend} autoFocus>{t("Undo")}</Button>
               <Button size="small" onClick={() => send()}>{t("Send now")}</Button>
             </Box>
+          )}
+          {autoReplies && (
+            <Alert severity="info" sx={{ borderRadius: 0, py: 0, alignItems: "center", flexShrink: 0 }}
+              action={hasSettings ? <Button color="inherit" size="small" onClick={() => openSettings("mail-autoreplies")}>{t("Edit")}</Button> : undefined}>
+              {t("Automatic replies are on")}
+            </Alert>
           )}
           <Box sx={{ px: 2 }}>
             <Box sx={{ display: "flex", alignItems: "center", borderBottom: 1, borderColor: "divider", py: 0.25 }}>
@@ -782,7 +841,7 @@ const Compose = ({ fullscreen, onToggleFullscreen, canPopOut }: ComposeProps) =>
                 {compose.uploads.map(upload => (
                   <Box
                     key={upload.id}
-                    title={upload.error}
+                    title={upload.error && t(upload.error)}
                     sx={{ display: "inline-flex", alignItems: "center", gap: 1, pl: 1, pr: 0.5, py: 0.5, border: 1, borderColor: upload.error ? "error.main" : "divider", borderRadius: 1.5 }}
                   >
                     {upload.error ?

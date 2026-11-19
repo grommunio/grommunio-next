@@ -14,7 +14,7 @@ import { useGlobalSearch } from "../../../components/layout/SearchContext";
 import useKeyboardShortcuts from "../../../hooks/useKeyboardShortcuts";
 import EmptyState from "../../../components/common/EmptyState";
 import ConfirmDialog from "../../../components/common/ConfirmDialog";
-import { createNote, deleteNote, isEmptyNote, loadNotes, NOTE_COLORS, NOTE_SORTS, NoteColor, noteColor, notePreview, noteText, setNoteCategories, setNoteColor, setNoteSort, sortNotes, updateNote } from "../notesSlice";
+import { createNote, deleteNote, trashNote, isEmptyNote, loadNotes, NOTE_COLORS, NOTE_SORTS, NoteColor, noteColor, notePreview, noteText, setNoteCategories, setNoteColor, setNoteSort, sortNotes, updateNote } from "../notesSlice";
 import { TINYMCE_SCRIPT_SRC } from "../../../constants";
 import { purify, tinymceLanguage } from "../../mail/utils-compose";
 import { formatListDate } from "../../mail/utils";
@@ -218,8 +218,8 @@ const NotesView = () => {
 
   const handleDelete = async () => {
     if (!selected?.id) return;
-    const result = await dispatch(deleteNote(selected.id));
-    if (deleteNote.fulfilled.match(result)) navigate("/notes");
+    const result = await dispatch(trashNote(selected.id));
+    if (trashNote.fulfilled.match(result)) navigate("/notes");
   };
 
   useKeyboardShortcuts([
@@ -277,7 +277,7 @@ const NotesView = () => {
         {showList && (
           <Box sx={{ width: isMobile ? "100%" : 340, flexShrink: 0, borderRight: isMobile ? 0 : 1, borderColor: "divider", bgcolor: "background.paper", overflowY: "auto", p: 1 }} role="listbox" aria-label={t("Notes")} onKeyDown={moveOptionFocus}>
             {loading && !loaded && Array.from({ length: 5 }).map((_, i) => <Skeleton key={i} variant="rounded" height={88} sx={{ mb: 1 }} />)}
-            {error && !loading && <EmptyState icon={<ErrorOutline />} title={t("Could not load notes")} description={error} action={<Button variant="outlined" onClick={() => dispatch(loadNotes())}>{t("Retry")}</Button>} />}
+            {error && !loading && <EmptyState icon={<ErrorOutline />} title={t("Could not load notes")} description={t(error)} action={<Button variant="outlined" onClick={() => dispatch(loadNotes())}>{t("Retry")}</Button>} />}
             {loaded && !error && shown.length === 0 && <EmptyState icon={<StickyNote2Outlined />} title={search ? t("No results") : t("No notes yet")} description={search ? undefined : t("Create a note to jot something down.")} />}
             {shown.map((note, index) => {
               const color = colorOf(note);
@@ -353,7 +353,7 @@ const NotesView = () => {
           </Box>
         )}
       </Box>
-      <ConfirmDialog open={confirmDelete} title={t("Delete note?")} description={t("This cannot be undone.")} confirmLabel={t("Delete")} destructive onConfirm={handleDelete} onClose={() => setConfirmDelete(false)} />
+      <ConfirmDialog open={confirmDelete} title={t("Delete note?")} confirmLabel={t("Delete")} destructive onConfirm={handleDelete} onClose={() => setConfirmDelete(false)} />
     </Box>
   );
 };

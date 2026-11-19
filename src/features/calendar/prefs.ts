@@ -21,6 +21,11 @@ export const DEFAULT_CALENDAR_PREFS: CalendarPrefs = {
   splitView: false,
 };
 
+// A full or disabled storage must not break the reducer that saves
+function write(key: string, value: unknown) {
+  try { window.localStorage.setItem(key, typeof value === "string" ? value : JSON.stringify(value)); } catch { /* not kept */ }
+}
+
 export function loadCalendarPrefs(): CalendarPrefs {
   try {
     const raw = window.localStorage.getItem(PREFS_KEY);
@@ -30,7 +35,7 @@ export function loadCalendarPrefs(): CalendarPrefs {
   }
 }
 
-export const saveCalendarPrefs = (prefs: CalendarPrefs) => window.localStorage.setItem(PREFS_KEY, JSON.stringify(prefs));
+export const saveCalendarPrefs = (prefs: CalendarPrefs) => write(PREFS_KEY, prefs);
 
 export function loadVisibleCalendars(): string[] | null {
   try {
@@ -41,14 +46,14 @@ export function loadVisibleCalendars(): string[] | null {
   }
 }
 
-export const saveVisibleCalendars = (ids: string[]) => window.localStorage.setItem(VISIBLE_KEY, JSON.stringify(ids));
+export const saveVisibleCalendars = (ids: string[]) => write(VISIBLE_KEY, ids);
 
 export function loadView(): CalendarViewName {
   const stored = window.localStorage.getItem(VIEW_KEY);
   return (["day", "week", "work_week", "month", "agenda"].includes(stored || "") ? stored : "week") as CalendarViewName;
 }
 
-export const saveView = (view: CalendarViewName) => window.localStorage.setItem(VIEW_KEY, view);
+export const saveView = (view: CalendarViewName) => write(VIEW_KEY, view);
 
 // Other people's calendars added from the directory
 export type SharedCalendarRef = { address: string; name: string; color?: string };
@@ -69,4 +74,4 @@ export function loadSharedCalendars(): SharedCalendarRef[] {
   }
 }
 
-export const saveSharedCalendars = (refs: SharedCalendarRef[]) => window.localStorage.setItem(SHARED_KEY, JSON.stringify(refs));
+export const saveSharedCalendars = (refs: SharedCalendarRef[]) => write(SHARED_KEY, refs);

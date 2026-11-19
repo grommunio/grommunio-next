@@ -61,6 +61,11 @@ function readJson<T>(key: string, fallback: T): T {
   }
 }
 
+// A full or disabled storage must not break the reducer that saves
+function write(key: string, value: unknown) {
+  try { window.localStorage.setItem(key, JSON.stringify(value)); } catch { /* not kept */ }
+}
+
 function readArray(key: string): string[] {
   try {
     const raw = window.localStorage.getItem(key);
@@ -85,7 +90,7 @@ export function loadPrefs(): MailPrefs {
   const prefs = readJson(PREFS_KEY, DEFAULT_MAIL_PREFS);
   return { ...prefs, templates: validTemplates(prefs.templates) };
 }
-export const savePrefs = (prefs: MailPrefs) => window.localStorage.setItem(PREFS_KEY, JSON.stringify(prefs));
+export const savePrefs = (prefs: MailPrefs) => write(PREFS_KEY, prefs);
 
 // Older versions stored plain ids
 export function loadPinned(): PinnedMessage[] {
@@ -100,13 +105,13 @@ export function loadPinned(): PinnedMessage[] {
     return [];
   }
 }
-export const savePinned = (pins: PinnedMessage[]) => window.localStorage.setItem(PINNED_KEY, JSON.stringify(pins));
+export const savePinned = (pins: PinnedMessage[]) => write(PINNED_KEY, pins);
 export const loadExpanded = () => readArray(EXPANDED_KEY);
-export const saveExpanded = (ids: string[]) => window.localStorage.setItem(EXPANDED_KEY, JSON.stringify(ids));
+export const saveExpanded = (ids: string[]) => write(EXPANDED_KEY, ids);
 export const loadFavorites = () => readArray(FAVORITES_KEY);
-export const saveFavorites = (ids: string[]) => window.localStorage.setItem(FAVORITES_KEY, JSON.stringify(ids));
+export const saveFavorites = (ids: string[]) => write(FAVORITES_KEY, ids);
 export const loadFavoriteCategories = () => readArray(FAVORITE_CATEGORIES_KEY);
-export const saveFavoriteCategories = (names: string[]) => window.localStorage.setItem(FAVORITE_CATEGORIES_KEY, JSON.stringify(names));
+export const saveFavoriteCategories = (names: string[]) => write(FAVORITE_CATEGORIES_KEY, names);
 
 export function loadFavoritePeople(): FavoritePerson[] {
   try {
@@ -119,7 +124,7 @@ export function loadFavoritePeople(): FavoritePerson[] {
     return [];
   }
 }
-export const saveFavoritePeople = (people: FavoritePerson[]) => window.localStorage.setItem(FAVORITE_PEOPLE_KEY, JSON.stringify(people));
+export const saveFavoritePeople = (people: FavoritePerson[]) => write(FAVORITE_PEOPLE_KEY, people);
 
 // When the settings that roam were last changed here or taken from the mailbox
 export function loadRoamingStamp(): number {
@@ -147,4 +152,4 @@ export function loadFolderSorts(): Record<string, MailSort> {
     return {};
   }
 }
-export const saveFolderSorts = (sorts: Record<string, MailSort>) => window.localStorage.setItem(SORTS_KEY, JSON.stringify(sorts));
+export const saveFolderSorts = (sorts: Record<string, MailSort>) => write(SORTS_KEY, sorts);

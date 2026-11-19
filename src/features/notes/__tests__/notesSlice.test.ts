@@ -1,11 +1,12 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import reducer, { createNote, deleteNote, isEmptyNote, loadNotes, noteColor, notePreview, noteSubject, noteText, setNoteCategories, setNoteColor, setNoteSort, sortNotes, updateNote } from "../notesSlice";
+import reducer, { createNote, deleteNote, trashNote, isEmptyNote, loadNotes, noteColor, notePreview, noteSubject, noteText, setNoteCategories, setNoteColor, setNoteSort, sortNotes, updateNote } from "../notesSlice";
 import * as api from "../../../api/notes";
 import { ApiError } from "../../../api/graph";
+import { hasUndoHandler } from "../../alerts/alertsSlice";
 
 vi.mock("../../../api/notes", async () => {
   const actual = await vi.importActual<typeof import("../../../api/notes")>("../../../api/notes");
-  return { isNonDraftUpdateError: actual.isNonDraftUpdateError, noteColorValue: actual.noteColorValue, NOTE_COLOR: actual.NOTE_COLOR, patchNote: vi.fn(), patchNoteColor: vi.fn(), patchNoteCategories: vi.fn(), postNote: vi.fn(), deleteNote: vi.fn(), getNotes: vi.fn() };
+  return { isNonDraftUpdateError: actual.isNonDraftUpdateError, noteColorValue: actual.noteColorValue, NOTE_COLOR: actual.NOTE_COLOR, patchNote: vi.fn(), patchNoteColor: vi.fn(), patchNoteCategories: vi.fn(), postNote: vi.fn(), deleteNote: vi.fn(), trashNote: vi.fn(), restoreNote: vi.fn(), getNotes: vi.fn() };
 });
 const mocked = vi.mocked(api);
 
@@ -243,5 +244,18 @@ describe("updateNote", () => {
     const { result } = await run([{ id: "a" }], { id: "a", content: "<p>x</p>" });
     expect(result.type).toBe("notes/update/rejected");
     expect(mocked.postNote).not.toHaveBeenCalled();
+  });
+});
+
+describe("trashNote", () => {
+  it("removes the note and offers to bring it back", async () => {
+    mocked.trashNote.mockResolvedValue("trashed");
+    let state = { notes: reducer(reducer(undefined, { type: "init" }), loadNotes.fulfilled([{ id: "a" }, { id: "b" }], "r")) } as any;
+    const dispatch = vi.fn((action: any) => { if (action?.type) state = { notes: reducer(state.notes, action) }; return action; });
+    await trashNote("a")(dispatch as any, () => state, undefined);
+    expect(mocked.trashNote).toHaveBeenCalledWith("a");
+    expect(state.notes.notes.map((n: any) => n.id)).toEqual(["b"]);
+    const alert = dispatch.mock.calls.map(([action]) => action).find(action => action?.payload?.message === "Note deleted");
+    expect(hasUndoHandler(alert.payload.id)).toBe(true);
   });
 });

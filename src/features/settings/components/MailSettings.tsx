@@ -100,12 +100,12 @@ export const SignatureSettings = () => {
   const store = (next: SignatureStore) => {
     try {
       saveSignatures(next);
-      dispatch(updatePrefs(toMailPrefs(next)));
     } catch {
       // The browser storage is full
       dispatch(pushAlertStack({ message: "The signature could not be saved.", severity: "error" }));
       return false;
     }
+    dispatch(updatePrefs(toMailPrefs(next)));
     setSettings(next);
     return true;
   };

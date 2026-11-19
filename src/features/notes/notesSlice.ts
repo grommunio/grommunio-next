@@ -6,7 +6,7 @@ import type { Message } from "microsoft-graph";
 import type { RootState } from "../../store";
 import * as api from "../../api/notes";
 import { ApiError } from "../../api/graph";
-import { pushAlertStack } from "../../features/alerts/alertsSlice";
+import { pushAlertStack, pushUndoAlert } from "../../features/alerts/alertsSlice";
 
 const errorMessage = (err: unknown) => err instanceof ApiError || err instanceof Error ? err.message : String(err);
 type ThunkApi = { state: RootState; rejectValue: string };
@@ -153,6 +153,27 @@ export const deleteNote = createAsyncThunk<string, string, ThunkApi>("notes/dele
   try { await api.deleteNote(id); return id; } catch (err) { dispatch(pushAlertStack({ message: errorMessage(err), severity: "error" })); return rejectWithValue(errorMessage(err)); }
 });
 
+// Deleting on request: the note goes to Deleted Items and Undo brings it back
+export const trashNote = createAsyncThunk<string, string, ThunkApi>("notes/trash", async (id, { dispatch, getState, rejectWithValue }) => {
+  const color = getState().notes.colors[id];
+  try {
+    const trashedId = await api.trashNote(id);
+    // t("Note deleted")
+    const alert = { message: "Note deleted", severity: "success" as const };
+    dispatch(trashedId ? pushUndoAlert(alert, () => { dispatch(restoreNote({ id: trashedId, color })); }) : pushAlertStack(alert));
+    return id;
+  } catch (err) { dispatch(pushAlertStack({ message: errorMessage(err), severity: "error" })); return rejectWithValue(errorMessage(err)); }
+});
+
+// The note comes back under a new id, a color only this browser knew moves along
+export const restoreNote = createAsyncThunk<void, { id: string; color?: NoteColor }, ThunkApi>("notes/restore", async ({ id, color }, { dispatch }) => {
+  try {
+    const restored = await api.restoreNote(id);
+    if (restored?.id && color) dispatch(notesSlice.actions.colorSet({ id: restored.id, color }));
+    await dispatch(loadNotes());
+  } catch (err) { dispatch(pushAlertStack({ message: errorMessage(err), severity: "error" })); }
+});
+
 export const setNoteColor = createAsyncThunk<void, { id: string; color: NoteColor }, ThunkApi>("notes/setColor", async ({ id, color }, { dispatch }) => {
   dispatch(notesSlice.actions.colorSet({ id, color }));
   try {
@@ -173,6 +194,12 @@ export const setNoteCategories = createAsyncThunk<void, { id: string; categories
     return rejectWithValue(errorMessage(err));
   }
 });
+
+function noteRemoved(state: NotesState, action: PayloadAction<string>) {
+  state.notes = state.notes.filter(n => n.id !== action.payload);
+  delete state.colors[action.payload];
+  writeItem(COLORS_KEY, JSON.stringify(state.colors));
+}
 
 const initialState: NotesState = { notes: [], loaded: false, loading: false, colors: loadColors(), replaced: {}, sort: loadSort() };
 
@@ -217,11 +244,8 @@ const notesSlice = createSlice({
         }
         state.notes.sort((a, b) => (b.lastModifiedDateTime || "").localeCompare(a.lastModifiedDateTime || ""));
       })
-      .addCase(deleteNote.fulfilled, (state, action) => {
-        state.notes = state.notes.filter(n => n.id !== action.payload);
-        delete state.colors[action.payload];
-        writeItem(COLORS_KEY, JSON.stringify(state.colors));
-      });
+      .addCase(deleteNote.fulfilled, noteRemoved)
+      .addCase(trashNote.fulfilled, noteRemoved);
   },
 });
 

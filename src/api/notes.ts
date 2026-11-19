@@ -115,6 +115,16 @@ export async function deleteNote(noteId: string): Promise<void> {
   return del(`${await notesPath()}/${noteId}`);
 }
 
+// Into Deleted Items. Returns the id the note has there, which restoreNote() takes.
+export async function trashNote(noteId: string): Promise<string | undefined> {
+  const moved = await post<Message>(`${await notesPath()}/${noteId}/move`, { destinationId: "deleteditems" });
+  return moved?.id;
+}
+
+export async function restoreNote(trashedId: string): Promise<Message> {
+  return post<Message>(`/me/messages/${trashedId}/move`, { destinationId: await getNotesFolderId() });
+}
+
 export async function patchNote(note: Message): Promise<Message> {
   const { id, ...props } = note;
   return patch<Message>(`${await notesPath()}/${id}`, props);
