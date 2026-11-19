@@ -48,7 +48,8 @@ export type EditScope = "occurrence" | "series" | "following";
 
 // All-day end is exclusive, like in Graph
 export type EventEditorTarget =
-  | { mode: "create"; start: Date; end: Date; allDay?: boolean; calendarId?: string; attendees?: Recipient[] }
+  // body is HTML
+  | { mode: "create"; start: Date; end: Date; allDay?: boolean; calendarId?: string; attendees?: Recipient[]; subject?: string; body?: string }
   | { mode: "edit"; event: CalendarEvent; scope: EditScope };
 
 type EventEditorProps = {
@@ -174,6 +175,7 @@ const EventEditor = ({ target, onClose }: EventEditorProps) => {
       }
       setAllDay(Boolean(target.allDay));
       setAttendees(target.attendees || []);
+      setSubject(target.subject || "");
       setCalendarId(defaultCalendarId);
       setInitialised(true);
       return;
@@ -727,7 +729,7 @@ const EventEditor = ({ target, onClose }: EventEditorProps) => {
                     tinymceScriptSrc={TINYMCE_SCRIPT_SRC}
                     onInit={(_e, editor) => { editorRef.current = editor; }}
                     onKeyDown={handleShortcut}
-                    initialValue={source?.body?.content || ""}
+                    initialValue={source?.body?.content || (target.mode === "create" && target.body) || ""}
                     init={{
                       language: tinymceLanguage(i18n.language),
                       menubar: false, statusbar: false, branding: false, promotion: false,

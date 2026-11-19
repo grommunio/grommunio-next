@@ -12,7 +12,6 @@ import "./calendar.css";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useLocation, useNavigate, useParams } from "react-router-dom";
-import type { Recipient } from "microsoft-graph";
 import { useTypeDispatch, useTypeSelector } from "../../../store";
 import { useGlobalSearch, useSearchContext } from "../../../components/layout/SearchContext";
 import useKeyboardShortcuts from "../../../hooks/useKeyboardShortcuts";
@@ -29,7 +28,7 @@ import { isSharedCalendarId } from "../prefs";
 import { createLocalizer } from "../localizer";
 import { isAllDaySelection, isWorkingTime, timePattern, workingTime } from "../eventUtils";
 import { loadCategories } from "../../mail/mailSlice";
-import type { CalendarEvent, CalendarViewName } from "../types";
+import type { CalendarEvent, CalendarViewName, NewEventState } from "../types";
 import { pushAlertStack } from "../../../features/alerts/alertsSlice";
 
 // Split view: one column per visible calendar
@@ -150,12 +149,12 @@ const CalendarView = () => {
     dispatch(loadCategories());
   }, []);
 
-  // "Schedule meeting" from contacts
+  // "Schedule meeting" from contacts, a message dropped on the calendar
   useEffect(() => {
-    const newEvent = (location.state as { newEvent?: { attendees?: Recipient[] } } | null)?.newEvent;
+    const newEvent = (location.state as { newEvent?: NewEventState } | null)?.newEvent;
     if (!newEvent) return;
     const start = roundToStep(dayjs());
-    setEditor({ mode: "create", start: start.toDate(), end: start.add(prefs.defaultDuration, "minute").toDate(), attendees: newEvent.attendees || [] });
+    setEditor({ mode: "create", start: start.toDate(), end: start.add(prefs.defaultDuration, "minute").toDate(), attendees: newEvent.attendees || [], subject: newEvent.subject, body: newEvent.body });
     navigate({ pathname: `/calendar/${view}/${dayjs(date).format("YYYY-MM-DD")}`, search: location.search }, { replace: true, state: null });
   }, [location.state, navigate, view, date, prefs.defaultDuration]);
 

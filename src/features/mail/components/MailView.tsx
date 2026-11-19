@@ -33,7 +33,7 @@ import {
   buildRows, ConversationGroup, conversationRowId, conversationViewApplies, flatRows, ListRow, rowIds, rowMessage,
   selectedRowId as findSelectedRow,
 } from "../conversations";
-import { flagForPreset, folderSlug, isFlagSet, openPopout, popoutKind } from "../utils";
+import { flagForPreset, folderSlug, isFlagSet, MESSAGE_DRAG, openPopout, popoutKind } from "../utils";
 import { clampWidth, FOLDER_PANE_BREAKPOINT, FOLDER_PANE_WIDTH, LIST_HEIGHT, LIST_WIDTH, READING_PANE_MIN } from "../prefs";
 import { makeSelectConversationGroups, makeSelectListMessages, selectFlatFolders } from "../selectors";
 import { buildSearchQuery, defaultSearchScope, EMPTY_SEARCH_FILTERS, SearchFilters, SearchScope } from "../search";
@@ -404,7 +404,7 @@ const MailView = () => {
   }, []);
 
   const handleConversationDragStart = useCallback((group: ConversationGroup, e: React.DragEvent) => {
-    e.dataTransfer.setData("application/x-message-ids", JSON.stringify(conversationTargets(group)));
+    e.dataTransfer.setData(MESSAGE_DRAG, JSON.stringify(conversationTargets(group)));
     e.dataTransfer.effectAllowed = "move";
   }, []);
 
@@ -425,7 +425,7 @@ const MailView = () => {
   const handleDragStart = useCallback((message: Message, e: React.DragEvent) => {
     const { selection } = latest.current;
     const ids = selection.includes(message.id!) ? selection : [message.id!];
-    e.dataTransfer.setData("application/x-message-ids", JSON.stringify(ids));
+    e.dataTransfer.setData(MESSAGE_DRAG, JSON.stringify(ids));
     e.dataTransfer.effectAllowed = "move";
   }, []);
 

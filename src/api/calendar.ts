@@ -34,6 +34,22 @@ export async function getCalendarView(calendarId: string | undefined, start: str
   });
 }
 
+// Named property on the default calendar that carries settings shared between browsers
+const ROAMING_PROPERTY = "String {7c2b6c0e-5d0b-4f3a-9c57-2f1b8e4a6d93} Name GrommunioNextCalendarSettings";
+
+export async function getRoamingSettings(): Promise<string | null> {
+  const calendar = await get<Calendar>("/me/calendar", {
+    select: ["id"],
+    expand: `singleValueExtendedProperties($filter=id eq '${ROAMING_PROPERTY}')`,
+    background: true,
+  });
+  return calendar.singleValueExtendedProperties?.[0]?.value ?? null;
+}
+
+export async function setRoamingSettings(value: string): Promise<void> {
+  await patch("/me/calendar", { singleValueExtendedProperties: [{ id: ROAMING_PROPERTY, value }] });
+}
+
 // Needs Calendars.Read.Shared
 export async function getSharedCalendar(address: string): Promise<Calendar> {
   return get<Calendar>(`/users/${encodeURIComponent(address)}/calendar`, { select: ["id", "name", "owner", "canEdit", "color", "hexColor"] });

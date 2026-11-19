@@ -291,6 +291,9 @@ export function parseMailto(href?: string | null): MailtoLink | null {
   return link;
 }
 
+// Ids of the messages being dragged, as JSON
+export const MESSAGE_DRAG = "application/x-message-ids";
+
 // Plain text as the HTML the editor starts with
 export function textToHtml(text: string): string {
   return escapeHtml(text).replace(/\r\n|\r|\n/g, "<br>");

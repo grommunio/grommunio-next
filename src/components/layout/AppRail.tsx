@@ -6,12 +6,18 @@ import {
   CalendarMonth, CalendarMonthOutlined, MailOutlined, Mail, PeopleAltOutlined, PeopleAlt,
   TaskAltOutlined, TaskAlt, StickyNote2Outlined, StickyNote2,
 } from "@mui/icons-material";
-import { useEffect } from "react";
+import { DragEvent, useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { Link as RouterLink, useLocation } from "react-router-dom";
+import { Link as RouterLink, useLocation, useNavigate } from "react-router-dom";
 import { useTheme } from "@mui/material/styles";
 import type { SvgIconComponent } from "@mui/icons-material";
+import type { Message } from "microsoft-graph";
 import { lastLocation, rememberLocation } from "./lastLocation";
+import store, { useTypeDispatch } from "../../store";
+import { createTaskFromMessage } from "../../api/messages";
+import { pushAlertStack } from "../../features/alerts/alertsSlice";
+import { MESSAGE_DRAG } from "../../features/mail/utils";
+import { eventTextFromMessage } from "../../features/mail/utils-compose";
 
 export const RAIL_WIDTH = 64;
 // On phones the rail is a bar along the bottom
@@ -41,6 +47,19 @@ export const RAIL_ITEMS: RailItem[] = [
   { key: "notes", label: "Notes", route: "/notes", match: ["/notes"], icon: StickyNote2Outlined, activeIcon: StickyNote2 },
 ];
 
+// Messages dragged here become an event or tasks
+const DROP_TARGETS = ["calendar", "tasks"];
+
+function draggedMessages(e: DragEvent): Message[] {
+  try {
+    const ids: unknown = JSON.parse(e.dataTransfer.getData(MESSAGE_DRAG));
+    const known = store.getState().mail.messages;
+    return Array.isArray(ids) ? ids.map(id => known[id]).filter(Boolean) : [];
+  } catch {
+    return [];
+  }
+}
+
 function isActive(item: RailItem, pathname: string) {
   return item.match.some(m => m === "/" ? pathname === "/" : pathname === m || pathname.startsWith(m + "/"));
 }
@@ -48,9 +67,42 @@ function isActive(item: RailItem, pathname: string) {
 const AppRail = () => {
   const { t } = useTranslation();
   const { pathname } = useLocation();
+  const navigate = useNavigate();
+  const dispatch = useTypeDispatch();
+  const [dropTarget, setDropTarget] = useState<string | null>(null);
   const dark = useTheme().palette.mode === "dark";
 
   useEffect(() => rememberLocation(pathname), [pathname]);
+
+  const acceptsDrop = (item: RailItem, e: DragEvent) => DROP_TARGETS.includes(item.key) && Array.from(e.dataTransfer.types).includes(MESSAGE_DRAG);
+
+  const handleDragOver = (item: RailItem) => (e: DragEvent) => {
+    if (!acceptsDrop(item, e)) return;
+    e.preventDefault();
+    e.dataTransfer.dropEffect = "move";
+    setDropTarget(item.key);
+  };
+
+  const handleDrop = (item: RailItem) => async (e: DragEvent) => {
+    if (!acceptsDrop(item, e)) return;
+    e.preventDefault();
+    setDropTarget(null);
+    const messages = draggedMessages(e);
+    if (!messages.length) return;
+    if (item.key === "calendar") {
+      navigate("/calendar", { state: { newEvent: eventTextFromMessage(messages[0]) } });
+      return;
+    }
+    try {
+      for (const message of messages) await createTaskFromMessage(message);
+      // t("Task created")
+      // t("{{count}} tasks created")
+      dispatch(pushAlertStack(messages.length === 1 ? { message: "Task created", severity: "success" } :
+        { message: "{{count}} tasks created", params: { count: messages.length }, severity: "success" }));
+    } catch (err: any) {
+      dispatch(pushAlertStack({ message: err?.message || String(err), severity: "error" }));
+    }
+  };
 
   return (
     <Box
@@ -85,6 +137,9 @@ const AppRail = () => {
               component={RouterLink}
               to={lastLocation(item.route)}
               aria-current={active ? "page" : undefined}
+              onDragOver={handleDragOver(item)}
+              onDragLeave={() => setDropTarget(null)}
+              onDrop={handleDrop(item)}
               sx={{
                 mx: { xs: 0, sm: 1 },
                 py: { xs: 0.5, sm: 1 },
@@ -98,6 +153,7 @@ const AppRail = () => {
                 gap: 0.25,
                 color: active ? "primary.main" : "text.secondary",
                 position: "relative",
+                bgcolor: dropTarget === item.key ? "action.selected" : undefined,
                 "&:hover": { bgcolor: "action.hover" },
                 "&::before": active ? {
                   content: '""',

@@ -23,6 +23,7 @@ import {
 } from "../mailSlice";
 import ConfirmDialog from "../../../components/common/ConfirmDialog";
 import MoveToMenu from "./MoveToMenu";
+import { MESSAGE_DRAG } from "../utils";
 
 const FOLDER_ICONS: Record<WellKnownFolderName, typeof InboxOutlined> = {
   inbox: InboxOutlined,
@@ -73,7 +74,6 @@ type FolderPaneProps = {
 
 type MenuState = { anchor: { top: number; left: number }; folder: ExtendedMailFolder } | null;
 
-const MESSAGE_DRAG = "application/x-message-ids";
 const FOLDER_DRAG = "application/x-folder-id";
 const FAVORITE_DRAG = "application/x-favorite-id";
 const EXPAND_DELAY = 700;

@@ -6,6 +6,7 @@ import type { CalendarPrefs, CalendarViewName } from "./types";
 const PREFS_KEY = "calendar.prefs";
 const VISIBLE_KEY = "calendar.visible";
 const VIEW_KEY = "calendarView";
+const ROAMING_STAMP_KEY = "calendar.roamingStamp";
 
 export const DEFAULT_CALENDAR_PREFS: CalendarPrefs = {
   weekStartsOn: 1,
@@ -36,6 +37,17 @@ export function loadCalendarPrefs(): CalendarPrefs {
 }
 
 export const saveCalendarPrefs = (prefs: CalendarPrefs) => write(PREFS_KEY, prefs);
+
+// When the settings that roam were last changed here or taken from the mailbox
+export function loadRoamingStamp(): number {
+  try {
+    return Number(window.localStorage.getItem(ROAMING_STAMP_KEY)) || 0;
+  } catch {
+    return 0;
+  }
+}
+
+export const saveRoamingStamp = (stamp: number) => write(ROAMING_STAMP_KEY, String(stamp));
 
 export function loadVisibleCalendars(): string[] | null {
   try {

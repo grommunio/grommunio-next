@@ -8,7 +8,8 @@ import * as api from "../../api/calendar";
 import { ApiError } from "../../api/graph";
 import { pushAlertStack } from "../../features/alerts/alertsSlice";
 import { CalendarEvent, CalendarGroupInfo, CalendarPrefs, CalendarState, CalendarViewName } from "./types";
-import { isSharedCalendarId, loadSharedCalendars, saveSharedCalendars, sharedCalendarId, SharedCalendarRef, loadCalendarPrefs, loadView, loadVisibleCalendars, saveCalendarPrefs, saveView, saveVisibleCalendars } from "./prefs";
+import { isSharedCalendarId, loadSharedCalendars, saveSharedCalendars, sharedCalendarId, SharedCalendarRef, loadCalendarPrefs, loadRoamingStamp, loadView, loadVisibleCalendars, saveCalendarPrefs, saveRoamingStamp, saveView, saveVisibleCalendars, DEFAULT_CALENDAR_PREFS } from "./prefs";
+import { CalendarRoaming, parseRoaming, roamingPrefs } from "./roaming";
 import { browserTimeZone, graphEventRange } from "./dates";
 import { occurrenceDate, truncateRecurrence, withoutNulls } from "./eventUtils";
 import { EventReponseType } from "../../types/calendar";
@@ -73,6 +74,36 @@ export function groupCalendars(groups: CalendarGroupInfo[], calendars: Calendar[
     calendars: calendars.filter(c => g.calendarIds.includes(c.id!) || (g === defaultGroup && !grouped.includes(c.id!))),
   }));
 }
+
+// Settings in the mailbox that are newer than the ones here, null when this side is current or ahead
+export const fetchRoaming = createAsyncThunk<{ remote: CalendarRoaming | null; ahead: boolean }, void, ThunkApi>(
+  "calendar/fetchRoaming",
+  async (_arg, { rejectWithValue }) => {
+    try {
+      const remote = parseRoaming(await api.getRoamingSettings(), DEFAULT_CALENDAR_PREFS);
+      const stamp = loadRoamingStamp();
+      if (remote && remote.updated > stamp) return { remote, ahead: false };
+      return { remote: null, ahead: !remote || stamp > remote.updated };
+    } catch (err) {
+      // Backends without extended properties keep the settings in the browser
+      return rejectWithValue(errorMessage(err));
+    }
+  },
+);
+
+export const pushRoaming = createAsyncThunk<number, void, ThunkApi>(
+  "calendar/pushRoaming",
+  async (_arg, { getState, rejectWithValue }) => {
+    try {
+      const updated = Math.max(Date.now(), loadRoamingStamp());
+      await api.setRoamingSettings(JSON.stringify({ prefs: roamingPrefs(getState().calendar.prefs), updated }));
+      saveRoamingStamp(updated);
+      return updated;
+    } catch (err) {
+      return rejectWithValue(errorMessage(err));
+    }
+  },
+);
 
 export const loadCalendars = createAsyncThunk<Calendar[], void, ThunkApi>(
   "calendar/loadCalendars",
@@ -608,6 +639,12 @@ const calendarSlice = createSlice({
       state.prefs = { ...state.prefs, ...action.payload };
       saveCalendarPrefs(state.prefs);
     },
+    // Newer settings from the mailbox replace the ones of this browser
+    roamingApplied(state, action: PayloadAction<CalendarRoaming>) {
+      state.prefs = { ...state.prefs, ...action.payload.prefs };
+      saveCalendarPrefs(state.prefs);
+      saveRoamingStamp(action.payload.updated);
+    },
     // Optimistic move/resize while the request runs
     eventMoved(state, action: PayloadAction<{ id: string; start: Event["start"]; end: Event["end"]; isAllDay?: boolean }>) {
       const { id, start, end, isAllDay } = action.payload;
@@ -752,7 +789,7 @@ const calendarSlice = createSlice({
   },
 });
 
-export const { setView, toggleCalendarVisible, removeSharedCalendar, setSharedCalendarColor, updateCalendarPrefs, eventMoved } = calendarSlice.actions;
+export const { setView, toggleCalendarVisible, removeSharedCalendar, setSharedCalendarColor, updateCalendarPrefs, roamingApplied, eventMoved } = calendarSlice.actions;
 export default calendarSlice.reducer;
 
 export const selectCalendars = (state: RootState) => state.calendar.calendars;

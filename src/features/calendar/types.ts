@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // SPDX-FileCopyrightText: 2024 grommunio GmbH
 
-import type { Calendar, Event } from "microsoft-graph";
+import type { Calendar, Event, Recipient } from "microsoft-graph";
 
 export type CalendarViewName = "day" | "week" | "work_week" | "month" | "agenda";
 
@@ -54,3 +54,6 @@ export type CalendarPrefs = {
   // One column per calendar in the time grid
   splitView: boolean;
 };
+
+// Router state that opens the editor for a new event; body is HTML
+export type NewEventState = { attendees?: Recipient[]; subject?: string; body?: string };

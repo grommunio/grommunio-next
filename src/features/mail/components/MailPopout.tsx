@@ -16,7 +16,7 @@ import useMarkAsRead from "../useMarkAsRead";
 import { loadCategories, loadMessageDetails, startCompose } from "../mailSlice";
 import type { PopoutKind } from "../utils";
 
-// A message or a draft in a window of its own, on top of the app frame
+// A message or a draft in a window of its own, the layout leaves the app frame out
 const MailPopout = ({ kind }: { kind: PopoutKind }) => {
   const { t } = useTranslation();
   const dispatch = useTypeDispatch();
@@ -60,7 +60,7 @@ const MailPopout = ({ kind }: { kind: PopoutKind }) => {
   const missing = kind === "compose" ? draftRequested && !compose : failed && !message;
 
   return (
-    <Box sx={{ position: "fixed", inset: 0, zIndex: theme => theme.zIndex.drawer + 1, display: "flex", flexDirection: "column", bgcolor: "background.paper" }}>
+    <Box sx={{ position: "fixed", inset: 0, display: "flex", flexDirection: "column", bgcolor: "background.paper" }}>
       {compose ? (
         <Box sx={{ flex: 1, minHeight: 0 }}><Compose /></Box>
       ) : message ? (

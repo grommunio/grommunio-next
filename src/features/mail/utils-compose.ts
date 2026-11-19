@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: 2024 grommunio GmbH
 
 import DOMPurify from "dompurify";
-import { normalizeCid } from "./utils";
+import { normalizeCid, textToHtml } from "./utils";
 import type { Event, Message } from "microsoft-graph";
 import type { ComposeDraft, ComposeMode } from "./types";
 import { MessageSensitivity, SENSITIVITIES, SENSITIVITY_PROPERTY } from "../../types/messages";
@@ -145,6 +145,13 @@ export function eventFromMessage(message: Message, subject: string, start: strin
     start: { dateTime: `${start.slice(0, 16)}:00`, timeZone },
     end: { dateTime: `${end.slice(0, 16)}:00`, timeZone },
   };
+}
+
+// For the event editor. Text only, the editor would load the remote content of the message
+export function eventTextFromMessage(message: Message): { subject: string; body: string } {
+  const content = message.body?.content;
+  const text = !content ? message.bodyPreview || "" : message.body?.contentType === "text" ? content : htmlToPlainText(content);
+  return { subject: message.subject || "", body: textToHtml(text) };
 }
 
 // Paragraphs a reader shows and reads out one at a time
