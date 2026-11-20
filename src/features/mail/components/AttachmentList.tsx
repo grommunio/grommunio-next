@@ -4,7 +4,7 @@
 import { Box, Button, ButtonBase, CircularProgress, Dialog, DialogContent, IconButton, Tooltip, Typography } from "@mui/material";
 import {
   Close, Description, Download, Image as ImageIcon, InsertDriveFileOutlined, PictureAsPdf, Slideshow, TableChart,
-  FolderZip, AudioFile, VideoFile, Event, ContactPage, DeleteOutline, MailOutline, CloudOutlined, OpenInNew,
+  FolderZip, AudioFile, VideoFile, Event, EventAvailableOutlined, ContactPage, DeleteOutline, MailOutline, CloudOutlined, OpenInNew,
 } from "@mui/icons-material";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -15,6 +15,8 @@ import { itemFileExtension, itemKind } from "../attachments";
 import MessageBody from "./MessageBody";
 import { useTypeDispatch } from "../../../store";
 import { pushAlertStack } from "../../alerts/alertsSlice";
+import { importToDefaultCalendar } from "../../calendar/calendarSlice";
+import { parseIcs } from "../../calendar/ics";
 
 type AttachmentListProps = {
   // Without the images the body shows, see listedAttachments
@@ -33,6 +35,11 @@ type AttachmentListProps = {
 const odataType = (attachment: Attachment) => (attachment as any)["@odata.type"] as string | undefined;
 
 const isCloudFile = (attachment: Attachment) => odataType(attachment) === "#microsoft.graph.referenceAttachment";
+
+const isCalendarFile = (attachment: Attachment) => odataType(attachment) !== "#microsoft.graph.itemAttachment" && !isCloudFile(attachment)
+  && ((attachment.contentType || "").toLowerCase().startsWith("text/calendar") || /\.ics$/i.test(attachment.name || ""));
+
+const MAX_ICS_SIZE = 5 * 1024 * 1024;
 
 const NO_INLINE: Attachment[] = [];
 
@@ -155,6 +162,26 @@ const AttachmentList = ({ attachments, fetchContent, fetchRaw, fetchItem, onRemo
     setPreview({ name: file.name || "", url, type: kind });
   };
 
+  // t("The file is too large")
+  // t("None of the events in this file can be imported.")
+  // t("This file contains no events.")
+  const addToCalendar = async (attachment: Attachment) => {
+    if ((attachment.size || 0) > MAX_ICS_SIZE) {
+      dispatch(pushAlertStack({ message: "The file is too large", severity: "error" }));
+      return;
+    }
+    await run(attachment, async () => {
+      const file = await fetchContent(attachment);
+      if (!file.contentBytes) return unsupported();
+      const content = parseIcs(new TextDecoder().decode(base64ToBytes(file.contentBytes)));
+      if (!content.events.length) {
+        dispatch(pushAlertStack({ message: content.skipped ? "None of the events in this file can be imported." : "This file contains no events.", severity: "warning" }));
+        return;
+      }
+      await dispatch(importToDefaultCalendar(content.events));
+    });
+  };
+
   const closePreview = () => {
     if (preview) URL.revokeObjectURL(preview.url);
     setPreview(null);
@@ -203,6 +230,13 @@ const AttachmentList = ({ attachments, fetchContent, fetchRaw, fetchItem, onRemo
                   </Typography>
                 </Box>
               </ButtonBase>
+              {!onRemove && isCalendarFile(attachment) && (
+                <Tooltip title={t("Add to calendar")}>
+                  <IconButton size="small" aria-label={t("Add {{name}} to calendar", { name: attachment.name })} onClick={() => addToCalendar(attachment)} disabled={busy.has(attachment.id || "")}>
+                    <EventAvailableOutlined fontSize="small" />
+                  </IconButton>
+                </Tooltip>
+              )}
               <Tooltip title={onRemove ? t("Remove") : cloud ? t("Open") : t("Download")}>
                 <IconButton size="small" aria-label={actionLabel} onClick={() => onRemove ? onRemove(attachment) : handleDownload(attachment)}>
                   {onRemove ? <DeleteOutline fontSize="small" /> : cloud ? <OpenInNew fontSize="small" /> : <Download fontSize="small" />}

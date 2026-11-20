@@ -11,7 +11,7 @@ import { CalendarEvent, CalendarGroupInfo, CalendarPrefs, CalendarState, Calenda
 import { isSharedCalendarId, loadSharedCalendars, saveSharedCalendars, sharedCalendarId, SharedCalendarRef, loadCalendarPrefs, loadRoamingStamp, loadView, loadVisibleCalendars, saveCalendarPrefs, saveRoamingStamp, saveView, saveVisibleCalendars, DEFAULT_CALENDAR_PREFS } from "./prefs";
 import { CalendarRoaming, parseRoaming, roamingPrefs } from "./roaming";
 import { browserTimeZone, graphEventRange } from "./dates";
-import { occurrenceDate, truncateRecurrence, withoutNulls } from "./eventUtils";
+import { isWritableCalendar, occurrenceDate, truncateRecurrence, withoutNulls } from "./eventUtils";
 import { EventReponseType } from "../../types/calendar";
 
 const errorMessage = (err: unknown) => err instanceof ApiError || err instanceof Error ? err.message : String(err);
@@ -295,6 +295,22 @@ export const importEvents = createAsyncThunk<{ imported: number; failed: number 
     // t("{{imported}} events imported")
     if (imported) dispatch(refreshEvents());
     return { imported, failed };
+  },
+);
+
+// For events that arrive outside the calendar, like an .ics file attached to a message
+export const importToDefaultCalendar = createAsyncThunk<void, Event[], ThunkApi>(
+  "calendar/importToDefaultCalendar",
+  async (events, { dispatch, getState }) => {
+    if (!getState().calendar.calendarsLoaded) await dispatch(loadCalendars());
+    const calendars = getState().calendar.calendars.filter(isWritableCalendar);
+    const calendarId = (calendars.find(c => c.isDefaultCalendar) || calendars[0])?.id;
+    if (!calendarId) {
+      // t("No calendar to add the events to")
+      dispatch(pushAlertStack({ message: "No calendar to add the events to", severity: "error" }));
+      return;
+    }
+    await dispatch(importEvents({ calendarId, events }));
   },
 );
 

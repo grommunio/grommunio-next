@@ -157,11 +157,12 @@ const MailView = () => {
       .catch(fallback);
   }, [foldersLoaded, folder, params.folder]);
 
-  // Navigated here with recipients, from contacts
+  // Navigated here with recipients, from contacts or the calendar
   useEffect(() => {
-    const state = location.state as { compose?: { to?: string; subject?: string } } | null;
+    const state = location.state as { compose?: { to?: string | string[]; subject?: string } } | null;
     if (state?.compose) {
-      dispatch(startCompose({ mode: "new", to: state.compose.to ? [{ emailAddress: { address: state.compose.to } }] : [], subject: state.compose.subject }));
+      const to = [state.compose.to || []].flat().map(address => ({ emailAddress: { address } }));
+      dispatch(startCompose({ mode: "new", to, subject: state.compose.subject }));
       navigate(withSearch(location.pathname), { replace: true, state: null });
     }
   }, [location.state]);

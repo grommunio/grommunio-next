@@ -7,7 +7,7 @@ process.env.TZ = "Europe/Berlin";
 import { dayjs } from "../dates";
 import {
   alignRecurrence, attendeeList, availabilityFromEvents, availabilitySelection, availabilityWindow, eventChanges, followingRecurrence, isMovableEvent, occurrenceDate,
-  onlineMeetingProviderOf, reminderLabel, reminderValues, restoreTimes, scheduleAddresses, shiftEnd, showAsOptions, truncateRecurrence, weekdaysFrom, weekIndexOf, weekStartDay,
+  onlineMeetingProviderOf, reminderLabel, reminderValues, replyAllAddresses, restoreTimes, scheduleAddresses, shiftEnd, showAsOptions, truncateRecurrence, weekdaysFrom, weekIndexOf, weekStartDay,
   withoutNulls,
 } from "../eventUtils";
 import { describeRecurrence } from "../components/RecurrenceEditor";
@@ -277,6 +277,23 @@ describe("scheduleAddresses", () => {
     const attendees = [{ emailAddress: { address: "Bob@Example.com" } }, { emailAddress: { address: "ME@example.com" } }, { emailAddress: { address: "bob@example.com" } }, { emailAddress: {} }];
     expect(scheduleAddresses("Me@Example.com", attendees)).toEqual(["me@example.com", "bob@example.com"]);
     expect(scheduleAddresses(undefined, attendees)).toEqual(["bob@example.com", "me@example.com"]);
+  });
+});
+
+describe("replyAllAddresses", () => {
+  it("lists organizer and attendees once, without rooms and the own mailbox", () => {
+    const event = {
+      organizer: { emailAddress: { address: "Ann@example.com" } },
+      attendees: [
+        { emailAddress: { address: "ann@example.com" } },
+        { emailAddress: { address: "me@example.com" } },
+        { emailAddress: { address: "bob@example.com" } },
+        { type: "resource" as const, emailAddress: { address: "room@example.com" } },
+        { emailAddress: {} },
+      ],
+    };
+    expect(replyAllAddresses(event, "Me@Example.com")).toEqual(["Ann@example.com", "bob@example.com"]);
+    expect(replyAllAddresses({}, "me@example.com")).toEqual([]);
   });
 });
 

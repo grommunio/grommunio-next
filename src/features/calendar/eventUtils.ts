@@ -135,11 +135,9 @@ export function onlineMeetingProviderOf(calendar?: Calendar): OnlineMeetingProvi
 // Fires at 6:00 on the day before, like Outlook
 export const ALL_DAY_REMINDER = 18 * 60;
 
-const REMINDER_PRESETS = [...REMINDER_OPTIONS.map(o => o.value), 10, 2 * 1440, 2 * 10080];
-
 // The presets plus the event's own value, so the select never renders blank
 export function reminderValues(current: number): number[] {
-  return [...new Set([...REMINDER_PRESETS, current])].sort((a, b) => a - b);
+  return [...new Set([...REMINDER_OPTIONS.map(o => o.value), current])].sort((a, b) => a - b);
 }
 
 // Dynamic translation keys, picked up by scripts/extractTranslations.py:
@@ -194,6 +192,18 @@ export function availabilityRanges(view: string): Array<{ from: number; to: numb
 export function scheduleAddresses(own: string | null | undefined, attendees: Recipient[]): string[] {
   const all = [own, ...attendees.map(a => a.emailAddress?.address)].map(a => (a || "").trim().toLowerCase()).filter(Boolean);
   return [...new Set(all)];
+}
+
+// Organizer and attendees without rooms and the own mailbox, every address once
+export function replyAllAddresses(event: Event, own?: string | null): string[] {
+  const seen = new Set([(own || "").trim().toLowerCase()]);
+  const people = [event.organizer, ...(event.attendees || []).filter(a => a.type !== "resource")];
+  return people.map(p => (p?.emailAddress?.address || "").trim()).filter(address => {
+    const key = address.toLowerCase();
+    if (!key || seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
 }
 
 export const AVAILABILITY_INTERVAL = 30;

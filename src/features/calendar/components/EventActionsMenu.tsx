@@ -2,17 +2,18 @@
 // SPDX-FileCopyrightText: 2024 grommunio GmbH
 
 import { Box, Divider, ListItemIcon, ListItemText, Menu, MenuItem } from "@mui/material";
-import { Check, ChevronRight, ContentCopy, EventAvailable, Forward, LabelOutlined, LockOutlined, OpenInNew, Reply } from "@mui/icons-material";
+import { Check, ChevronRight, ContentCopy, EventAvailable, Forward, LabelOutlined, LockOutlined, OpenInNew, Reply, ReplyAll } from "@mui/icons-material";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useNavigate } from "react-router-dom";
 import type { Event, FreeBusyStatus } from "microsoft-graph";
 import { useTypeDispatch, useTypeSelector } from "../../../store";
 import { createEvent, loadEventDetails, updateEvent } from "../calendarSlice";
-import { duplicatePayload, isWritableCalendar } from "../eventUtils";
+import { duplicatePayload, isWritableCalendar, replyAllAddresses } from "../eventUtils";
 import { isSharedCalendarId } from "../prefs";
 import { FREEBUSY_TYPES } from "../../../constants";
 import { presetColor } from "../../mail/categories";
+import { selectOwnAddress } from "../../mail/mailSlice";
 import ForwardEventDialog from "./ForwardEventDialog";
 import { pushAlertStack } from "../../../features/alerts/alertsSlice";
 import type { CalendarEvent } from "../types";
@@ -33,6 +34,7 @@ const EventActionsMenu = ({ event: snapshot, anchorEl, anchorPosition, onClose, 
   const stored = useTypeSelector(state => state.calendar.events[snapshot.calendarId]?.find(e => e.id === snapshot.id));
   const calendar = useTypeSelector(state => state.calendar.calendars.find(c => c.id === snapshot.calendarId));
   const categories = useTypeSelector(state => state.mail.categories);
+  const ownAddress = useTypeSelector(selectOwnAddress);
   const [sub, setSub] = useState<{ anchor: HTMLElement; kind: "showAs" | "categories" } | null>(null);
   const [forwarding, setForwarding] = useState(false);
 
@@ -41,6 +43,7 @@ const EventActionsMenu = ({ event: snapshot, anchorEl, anchorPosition, onClose, 
   const editable = !event.readOnly && !event.isCancelled;
   const organizer = event.organizer?.emailAddress?.address;
   const selected = event.categories || [];
+  const everyone = replyAllAddresses(event, ownAddress);
 
   const patch = (props: Event) => {
     dispatch(updateEvent({ event: { id: event.id!, ...props }, silent: true }));
@@ -49,8 +52,8 @@ const EventActionsMenu = ({ event: snapshot, anchorEl, anchorPosition, onClose, 
 
   const toggleCategory = (name: string) => patch({ categories: selected.includes(name) ? selected.filter(c => c !== name) : [...selected, name] });
 
-  const replyToOrganizer = () => {
-    navigate("/mail/inbox", { state: { compose: { to: organizer, subject: `RE: ${event.subject || ""}` } } });
+  const reply = (to: string | string[]) => {
+    navigate("/mail/inbox", { state: { compose: { to, subject: `RE: ${event.subject || ""}` } } });
     onClose();
   };
 
@@ -81,8 +84,13 @@ const EventActionsMenu = ({ event: snapshot, anchorEl, anchorPosition, onClose, 
           </MenuItem>
         )}
         {event.isOrganizer === false && organizer && (
-          <MenuItem onClick={replyToOrganizer}>
+          <MenuItem onClick={() => reply(organizer)}>
             <ListItemIcon><Reply fontSize="small" /></ListItemIcon><ListItemText>{t("Reply to organizer")}</ListItemText>
+          </MenuItem>
+        )}
+        {own && everyone.length > (event.isOrganizer === false ? 1 : 0) && (
+          <MenuItem onClick={() => reply(everyone)}>
+            <ListItemIcon><ReplyAll fontSize="small" /></ListItemIcon><ListItemText>{t("Reply all")}</ListItemText>
           </MenuItem>
         )}
         {own && !event.isCancelled && (
