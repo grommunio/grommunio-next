@@ -2,6 +2,7 @@
 // SPDX-FileCopyrightText: 2024 grommunio GmbH
 
 import { getLangs } from "../../utils";
+import { readItem } from "../../safeStorage";
 
 // Sign-in page choice, overrides the mailbox language for this session only
 const EXPLICIT_KEY = "lang.explicit";
@@ -29,7 +30,7 @@ export function matchUiLanguage(locale?: string | null, langs = getLangs().map(l
 
 // A language cached by an older version may not be offered any more
 export function cachedLanguage(): string | null {
-  try { return matchUiLanguage(window.localStorage.getItem("lang")); } catch { return null; }
+  return matchUiLanguage(readItem("lang"));
 }
 
 // First visit: the best offered match for the browser languages

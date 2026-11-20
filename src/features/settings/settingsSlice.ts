@@ -8,6 +8,7 @@ import * as settingsApi from "../../api/settings";
 import type { TimeZoneStandard } from "../../api/settings";
 import * as rulesApi from "../../api/rules";
 import { ApiError } from "../../api/graph";
+import { writeItem } from "../../safeStorage";
 import { browserLanguage, cachedLanguage } from "./language";
 import type { SettingsPage } from "./pages";
 import { workTimeChanges } from "./workingHours";
@@ -147,7 +148,7 @@ const settingsSlice = createSlice({
   reducers: {
     setLanguage(state, action: PayloadAction<string>) {
       state.language = action.payload;
-      try { window.localStorage.setItem("lang", action.payload); } catch { /* not kept */ }
+      writeItem("lang", action.payload);
     },
     showSettings(state, action: PayloadAction<SettingsPage | null>) {
       state.dialogPage = action.payload;

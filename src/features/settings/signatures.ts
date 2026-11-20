@@ -26,9 +26,9 @@ export function normalizeSignatures(value: any): SignatureStore {
 }
 
 // Older versions kept one signature in the mail preferences
-export function loadSignatures(legacy: LegacyPrefs, name: string, storage: Storage = window.localStorage): SignatureStore {
+export function loadSignatures(legacy: LegacyPrefs, name: string, storage?: Storage): SignatureStore {
   try {
-    const raw = storage.getItem(SIGNATURES_KEY);
+    const raw = (storage || window.localStorage).getItem(SIGNATURES_KEY);
     if (raw) return normalizeSignatures(JSON.parse(raw));
   } catch {
     // Damaged or unreadable, fall back to the old signature
@@ -42,8 +42,8 @@ export function loadSignatures(legacy: LegacyPrefs, name: string, storage: Stora
   };
 }
 
-export const saveSignatures = (settings: SignatureStore, storage: Storage = window.localStorage) =>
-  storage.setItem(SIGNATURES_KEY, JSON.stringify(settings));
+export const saveSignatures = (settings: SignatureStore, storage?: Storage) =>
+  (storage || window.localStorage).setItem(SIGNATURES_KEY, JSON.stringify(settings));
 
 export function signatureFor(settings: SignatureStore, kind: "new" | "reply"): Signature | undefined {
   const id = kind === "new" ? settings.defaultNew : settings.defaultReply;

@@ -6,6 +6,7 @@ import type { ChecklistItem, TodoTask, TodoTaskList } from "microsoft-graph";
 import type { RootState } from "../../store";
 import * as api from "../../api/tasks";
 import { ApiError } from "../../api/graph";
+import { readItem, writeItem } from "../../safeStorage";
 import { pushAlertStack } from "../../features/alerts/alertsSlice";
 
 const errorMessage = (err: unknown) => err instanceof ApiError || err instanceof Error ? err.message : String(err);
@@ -140,9 +141,6 @@ const MY_DAY_KEY = "tasks.myDay";
 const MY_DAY_LOCAL_KEY = "tasks.myDayLocal";
 const ORDER_KEY = "tasks.order";
 
-// Storage can be blocked or full, the app then runs without remembering
-const readItem = (key: string): string | null => { try { return window.localStorage.getItem(key); } catch { return null; } };
-const writeItem = (key: string, value: string) => { try { window.localStorage.setItem(key, value); } catch { /* not kept */ } };
 const readJson = <T>(key: string, fallback: T): T => { try { return JSON.parse(readItem(key) || "") ?? fallback; } catch { return fallback; } };
 const loadMyDayCache = (): Record<string, string> => {
   const today = todayKey();

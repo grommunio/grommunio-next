@@ -2,6 +2,7 @@
 // SPDX-FileCopyrightText: 2024 grommunio GmbH
 
 import type { FavoritePerson, MailPrefs, MailSort, MailTemplate, PinnedMessage } from "./types";
+import { readItem, writeItem } from "../../safeStorage";
 
 const PREFS_KEY = "mail.prefs";
 const PINNED_KEY = "pinnedMsgs";
@@ -57,21 +58,18 @@ export const clampWidth = (width: number, limits: { min: number; max: number }) 
 
 function readJson<T>(key: string, fallback: T): T {
   try {
-    const raw = window.localStorage.getItem(key);
+    const raw = readItem(key);
     return raw ? { ...fallback, ...JSON.parse(raw) } : fallback;
   } catch {
     return fallback;
   }
 }
 
-// A full or disabled storage must not break the reducer that saves
-function write(key: string, value: unknown) {
-  try { window.localStorage.setItem(key, JSON.stringify(value)); } catch { /* not kept */ }
-}
+const write = (key: string, value: unknown) => writeItem(key, JSON.stringify(value));
 
 function readArray(key: string): string[] {
   try {
-    const raw = window.localStorage.getItem(key);
+    const raw = readItem(key);
     const parsed = raw ? JSON.parse(raw) : [];
     return Array.isArray(parsed) ? parsed.filter(x => typeof x === "string") : [];
   } catch {
@@ -100,7 +98,7 @@ export const savePrefs = (prefs: MailPrefs) => write(PREFS_KEY, prefs);
 // Older versions stored plain ids
 export function loadPinned(): PinnedMessage[] {
   try {
-    const parsed = JSON.parse(window.localStorage.getItem(PINNED_KEY) || "[]");
+    const parsed = JSON.parse(readItem(PINNED_KEY) || "[]");
     if (!Array.isArray(parsed)) return [];
     return parsed
       .map(entry => typeof entry === "string" ? { id: entry } : entry)
@@ -120,7 +118,7 @@ export const saveFavoriteCategories = (names: string[]) => write(FAVORITE_CATEGO
 
 export function loadFavoritePeople(): FavoritePerson[] {
   try {
-    const parsed = JSON.parse(window.localStorage.getItem(FAVORITE_PEOPLE_KEY) || "[]");
+    const parsed = JSON.parse(readItem(FAVORITE_PEOPLE_KEY) || "[]");
     if (!Array.isArray(parsed)) return [];
     return parsed
       .filter((entry): entry is FavoritePerson => Boolean(entry) && typeof entry.address === "string" && Boolean(entry.address))
@@ -132,22 +130,14 @@ export function loadFavoritePeople(): FavoritePerson[] {
 export const saveFavoritePeople = (people: FavoritePerson[]) => write(FAVORITE_PEOPLE_KEY, people);
 
 // When the settings that roam were last changed here or taken from the mailbox
-export function loadRoamingStamp(): number {
-  try {
-    return Number(window.localStorage.getItem(ROAMING_STAMP_KEY)) || 0;
-  } catch {
-    return 0;
-  }
-}
-export function saveRoamingStamp(stamp: number) {
-  try { window.localStorage.setItem(ROAMING_STAMP_KEY, String(stamp)); } catch { /* storage disabled */ }
-}
+export const loadRoamingStamp = (): number => Number(readItem(ROAMING_STAMP_KEY)) || 0;
+export const saveRoamingStamp = (stamp: number) => writeItem(ROAMING_STAMP_KEY, String(stamp));
 
 const SORT_FIELDS = ["receivedDateTime", "from", "subject", "importance", "hasAttachments"];
 
 export function loadFolderSorts(): Record<string, MailSort> {
   try {
-    const parsed = JSON.parse(window.localStorage.getItem(SORTS_KEY) || "{}");
+    const parsed = JSON.parse(readItem(SORTS_KEY) || "{}");
     if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return {};
     const valid = Object.entries(parsed as Record<string, MailSort>)
       .filter(([, sort]) => sort && SORT_FIELDS.includes(sort.field) && (sort.direction === "asc" || sort.direction === "desc"))

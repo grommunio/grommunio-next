@@ -2,6 +2,7 @@
 // SPDX-FileCopyrightText: 2024 grommunio GmbH
 
 import type { CalendarPrefs, CalendarViewName } from "./types";
+import { readItem, writeItem } from "../../safeStorage";
 
 const PREFS_KEY = "calendar.prefs";
 const VISIBLE_KEY = "calendar.visible";
@@ -22,14 +23,11 @@ export const DEFAULT_CALENDAR_PREFS: CalendarPrefs = {
   splitView: false,
 };
 
-// A full or disabled storage must not break the reducer that saves
-function write(key: string, value: unknown) {
-  try { window.localStorage.setItem(key, typeof value === "string" ? value : JSON.stringify(value)); } catch { /* not kept */ }
-}
+const write = (key: string, value: unknown) => writeItem(key, typeof value === "string" ? value : JSON.stringify(value));
 
 export function loadCalendarPrefs(): CalendarPrefs {
   try {
-    const raw = window.localStorage.getItem(PREFS_KEY);
+    const raw = readItem(PREFS_KEY);
     return raw ? { ...DEFAULT_CALENDAR_PREFS, ...JSON.parse(raw) } : DEFAULT_CALENDAR_PREFS;
   } catch {
     return DEFAULT_CALENDAR_PREFS;
@@ -40,18 +38,14 @@ export const saveCalendarPrefs = (prefs: CalendarPrefs) => write(PREFS_KEY, pref
 
 // When the settings that roam were last changed here or taken from the mailbox
 export function loadRoamingStamp(): number {
-  try {
-    return Number(window.localStorage.getItem(ROAMING_STAMP_KEY)) || 0;
-  } catch {
-    return 0;
-  }
+  return Number(readItem(ROAMING_STAMP_KEY)) || 0;
 }
 
 export const saveRoamingStamp = (stamp: number) => write(ROAMING_STAMP_KEY, String(stamp));
 
 export function loadVisibleCalendars(): string[] | null {
   try {
-    const raw = window.localStorage.getItem(VISIBLE_KEY);
+    const raw = readItem(VISIBLE_KEY);
     return raw ? JSON.parse(raw) : null;
   } catch {
     return null;
@@ -61,7 +55,7 @@ export function loadVisibleCalendars(): string[] | null {
 export const saveVisibleCalendars = (ids: string[]) => write(VISIBLE_KEY, ids);
 
 export function loadView(): CalendarViewName {
-  const stored = window.localStorage.getItem(VIEW_KEY);
+  const stored = readItem(VIEW_KEY);
   return (["day", "week", "work_week", "month", "agenda"].includes(stored || "") ? stored : "week") as CalendarViewName;
 }
 
@@ -78,7 +72,7 @@ export const isSharedCalendarId = (id?: string | null) => Boolean(id && id.start
 
 export function loadSharedCalendars(): SharedCalendarRef[] {
   try {
-    const raw = window.localStorage.getItem(SHARED_KEY);
+    const raw = readItem(SHARED_KEY);
     const parsed = raw ? JSON.parse(raw) : [];
     return Array.isArray(parsed) ? parsed.filter(r => r && typeof r.address === "string") : [];
   } catch {

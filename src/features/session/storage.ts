@@ -12,8 +12,9 @@ const PREFS_KEYS = ["mail.prefs", "calendar.prefs", SIGNATURES_KEY];
 const stashKey = (accountId: string) => `prefs.${accountId}`;
 
 // Device prefs like colorMode and lang stay
-export function clearUserStorage(accountId?: string, storage: Storage = window.localStorage) {
+export function clearUserStorage(accountId?: string, store?: Storage) {
   try {
+    const storage = store || window.localStorage;
     const keys: string[] = [];
     const prefs: Record<string, string> = {};
     for (let i = 0; i < storage.length; i++) {
@@ -33,9 +34,10 @@ export function clearUserStorage(accountId?: string, storage: Storage = window.l
 const isRecord = (value: unknown): value is Record<string, unknown> => Boolean(value) && typeof value === "object" && !Array.isArray(value);
 
 // Hands back what clearUserStorage kept for this account, once
-export function takeUserPrefs(accountId?: string, storage: Storage = window.localStorage): { mail?: Record<string, unknown>; calendar?: Record<string, unknown> } {
+export function takeUserPrefs(accountId?: string, store?: Storage): { mail?: Record<string, unknown>; calendar?: Record<string, unknown> } {
   if (!accountId) return {};
   try {
+    const storage = store || window.localStorage;
     const raw = storage.getItem(stashKey(accountId));
     if (!raw) return {};
     storage.removeItem(stashKey(accountId));

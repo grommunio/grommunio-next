@@ -6,6 +6,7 @@ import type { Message } from "microsoft-graph";
 import type { RootState } from "../../store";
 import * as api from "../../api/notes";
 import { ApiError } from "../../api/graph";
+import { readItem, writeItem } from "../../safeStorage";
 import { pushAlertStack, pushUndoAlert } from "../../features/alerts/alertsSlice";
 
 const errorMessage = (err: unknown) => err instanceof ApiError || err instanceof Error ? err.message : String(err);
@@ -73,9 +74,6 @@ export type NotesState = {
 
 const COLORS_KEY = "notes.colors";
 const SORT_KEY = "notes.sort";
-// Storage can be blocked or full, the app then runs without remembering
-const readItem = (key: string): string | null => { try { return window.localStorage.getItem(key); } catch { return null; } };
-const writeItem = (key: string, value: string) => { try { window.localStorage.setItem(key, value); } catch { /* not kept */ } };
 const loadColors = (): Record<string, NoteColor> => { try { return JSON.parse(readItem(COLORS_KEY) || "{}") || {}; } catch { return {}; } };
 const loadSort = (): NoteSort => NOTE_SORTS.find(s => s.value === readItem(SORT_KEY))?.value || "modified";
 

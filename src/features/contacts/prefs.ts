@@ -2,6 +2,7 @@
 // SPDX-FileCopyrightText: 2024 grommunio GmbH
 
 import type { ContactSort, NameOrder } from "./contactUtils";
+import { readItem, writeItem } from "../../safeStorage";
 
 const PREFS_KEY = "contacts.prefs";
 
@@ -21,7 +22,7 @@ export const clampListWidth = (width: number) => Math.round(Math.max(LIST_WIDTH.
 
 export function loadContactPrefs(): ContactPrefs {
   try {
-    const raw = window.localStorage.getItem(PREFS_KEY);
+    const raw = readItem(PREFS_KEY);
     const prefs = { ...DEFAULT_CONTACT_PREFS, ...(raw ? JSON.parse(raw) : {}) };
     return { ...prefs, listWidth: clampListWidth(Number(prefs.listWidth) || DEFAULT_CONTACT_PREFS.listWidth) };
   } catch {
@@ -29,10 +30,4 @@ export function loadContactPrefs(): ContactPrefs {
   }
 }
 
-export function saveContactPrefs(prefs: ContactPrefs) {
-  try {
-    window.localStorage.setItem(PREFS_KEY, JSON.stringify(prefs));
-  } catch {
-    // storage full or disabled
-  }
-}
+export const saveContactPrefs = (prefs: ContactPrefs) => writeItem(PREFS_KEY, JSON.stringify(prefs));

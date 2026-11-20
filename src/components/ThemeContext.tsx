@@ -5,6 +5,7 @@ import React, { createContext, useCallback, useContext, useEffect, useMemo, useS
 import { ThemeProvider } from "@mui/material/styles";
 import createAppTheme, { ColorMode, ColorModePreference, DEFAULT_COLOR_THEME, THEME_COLORS, toggledPreference } from "../theme";
 import { setCategoryColorMode } from "../features/mail/categories";
+import { readItem, writeItem, removeItem } from "../safeStorage";
 
 type ThemeContextValue = {
   // resolved from the system preference
@@ -32,10 +33,10 @@ const ThemeSettingsContext = createContext<ThemeContextValue>({
 export const useThemeSettings = () => useContext(ThemeSettingsContext);
 
 function readPreference(): ColorModePreference {
-  const stored = window.localStorage.getItem(STORAGE_MODE);
+  const stored = readItem(STORAGE_MODE);
   if (stored === "light" || stored === "dark" || stored === "system") return stored;
   // Migrate the old boolean setting
-  const legacy = window.localStorage.getItem("darkMode");
+  const legacy = readItem("darkMode");
   if (legacy === "true") return "dark";
   if (legacy === "false") return "light";
   return "system";
@@ -46,7 +47,7 @@ function systemMode(): ColorMode {
 }
 
 function readColorTheme(): string {
-  const stored = window.localStorage.getItem(STORAGE_THEME);
+  const stored = readItem(STORAGE_THEME);
   return stored && THEME_COLORS[stored] ? stored : DEFAULT_COLOR_THEME;
 }
 
@@ -75,13 +76,13 @@ export default function AppThemeProvider({ children }: { children: React.ReactNo
   }, []);
 
   const setPreference = useCallback((value: ColorModePreference) => {
-    window.localStorage.setItem(STORAGE_MODE, value);
-    window.localStorage.removeItem("darkMode");
+    writeItem(STORAGE_MODE, value);
+    removeItem("darkMode");
     setPreferenceState(value);
   }, []);
 
   const setColorTheme = useCallback((name: string) => {
-    window.localStorage.setItem(STORAGE_THEME, name);
+    writeItem(STORAGE_THEME, name);
     setColorThemeState(name);
   }, []);
 

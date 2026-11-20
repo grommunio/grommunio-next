@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // SPDX-FileCopyrightText: 2024 grommunio GmbH
 
+import { readItem, writeItem } from "../../safeStorage";
+
 // Per module, cleared at sign-out with the rest of the "search." keys
 const STORAGE_KEY = "search.recent";
 export const MAX_RECENT = 8;
@@ -17,7 +19,7 @@ export function addRecent(list: string[], query: string): string[] {
 
 function readAll(): RecentSearches {
   try {
-    const stored = JSON.parse(window.localStorage.getItem(STORAGE_KEY) || "{}");
+    const stored = JSON.parse(readItem(STORAGE_KEY) || "{}");
     return stored && typeof stored === "object" && !Array.isArray(stored) ? stored : {};
   } catch {
     return {};
@@ -30,9 +32,5 @@ export function loadRecent(module: string): string[] {
 }
 
 export function saveRecent(module: string, list: string[]) {
-  try {
-    window.localStorage.setItem(STORAGE_KEY, JSON.stringify({ ...readAll(), [module]: list }));
-  } catch {
-    // Storage may be disabled
-  }
+  writeItem(STORAGE_KEY, JSON.stringify({ ...readAll(), [module]: list }));
 }
