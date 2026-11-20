@@ -14,7 +14,6 @@ import useKeyboardShortcuts from "../../../hooks/useKeyboardShortcuts";
 import EmptyState from "../../../components/common/EmptyState";
 import ConfirmDialog from "../../../components/common/ConfirmDialog";
 import TaskDetail from "./TaskDetail";
-import TaskReminders from "./TaskReminders";
 import { createTask, createTaskList, deleteTask, deleteTaskList, loadCompletedTasks, loadMyDay, loadTaskLists, loadTasks, moveTask, orderTasks, renameTaskList, reorderIds, setCompletedOpen, setListsVisible, setMyDay, setShowCompleted, setTaskOrder, setTaskSort, sortCompleted, TaskSort, todayKey, updateTask } from "../tasksSlice";
 import { loadCategories } from "../../mail/mailSlice";
 import { dayjs } from "../../calendar/dates";
@@ -652,7 +651,6 @@ const TasksView = () => {
         onConfirm={() => { if (confirmDeleteTasks) deleteTasks(confirmDeleteTasks); }}
         onClose={() => setConfirmDeleteTasks(null)}
       />
-      <TaskReminders />
       <ConfirmDialog
         open={Boolean(confirmDeleteList)}
         title={t("Delete list")}

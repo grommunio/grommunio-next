@@ -16,7 +16,7 @@ import { dueTaskReminders, REMINDER_MAX_AGE, reminderValue, TaskReminder } from 
 const TICK = 30 * 1000;
 const RELOAD = 10 * 60 * 1000;
 
-// Mounted in more than one place, only one instance may remind
+// Only one instance may remind, should it ever be mounted twice
 let owner: symbol | null = null;
 const waiting = new Set<() => void>();
 
@@ -47,7 +47,7 @@ const ActiveReminders = () => {
   const navigate = useNavigate();
   const lists = useTypeSelector(state => state.tasks.lists);
   const tasks = useTypeSelector(state => state.tasks.tasks);
-  const desktop = useTypeSelector(state => state.mail.prefs.desktopNotifications);
+  const desktop = useTypeSelector(state => state.mail.prefs.reminderNotifications);
   const timeFormat = timePattern(useTypeSelector(state => state.settings.mailboxSettings.timeFormat));
   const [now, setNow] = useState(Date.now());
   const [snoozing, setSnoozing] = useState<{ anchor: HTMLElement; reminder: TaskReminder } | null>(null);

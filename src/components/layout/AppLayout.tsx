@@ -13,6 +13,7 @@ import useBackgroundMailSync from "../../features/mail/useBackgroundMailSync";
 import useCalendarRoaming from "../../features/calendar/useCalendarRoaming";
 import { popoutKind } from "../../features/mail/utils";
 import AutoRepliesBanner from "../../features/settings/components/AutoRepliesBanner";
+import TaskReminders from "../../features/tasks/components/TaskReminders";
 import { useTypeSelector } from "../../store";
 
 const BackgroundSync = () => {
@@ -57,6 +58,7 @@ const AppLayout = ({ children }: { children: React.ReactNode }) => {
             {/* A broken menu or dialog must not take the open module with it */}
             <ErrorBoundary compact><TopBar /></ErrorBoundary>
             <OfflineBanner />
+            <ErrorBoundary compact><TaskReminders /></ErrorBoundary>
           </Box>
           <Box sx={{ display: "flex", flexDirection: { xs: "column-reverse", sm: "row" }, flex: 1, minHeight: 0 }}>
             <Box className="gn-no-print" sx={{ display: "flex", flexShrink: 0 }}><AppRail /></Box>
