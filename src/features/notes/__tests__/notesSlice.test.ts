@@ -47,7 +47,7 @@ describe("isEmptyNote", () => {
 });
 
 describe("noteColor", () => {
-  const stored = (value: string) => ({ id: "a", singleValueExtendedProperties: [{ id: "Integer {0000000e-0000-0000-c000-000000000046} Id 0x8b00", value }] });
+  const stored = (value: string) => ({ id: "a", singleValueExtendedProperties: [{ id: "Integer {0006200e-0000-0000-c000-000000000046} Id 0x8b00", value }] });
 
   it("prefers the color saved with the note", () => {
     expect(noteColor(stored("1"), {})).toBe("green");
@@ -207,7 +207,7 @@ describe("updateNote", () => {
   it("takes the color along when a note is replaced", async () => {
     mocked.postNote.mockResolvedValue({ id: "b" });
     mocked.deleteNote.mockResolvedValue();
-    const props = [{ id: "Integer {0000000e-0000-0000-c000-000000000046} Id 0x8b00", value: "1" }];
+    const props = [{ id: "Integer {0006200e-0000-0000-c000-000000000046} Id 0x8b00", value: "1" }];
     const { state } = await run([{ id: "a", isDraft: false, singleValueExtendedProperties: props }], { id: "a", content: "<p>x</p>" });
     expect(mocked.postNote).toHaveBeenCalledWith(expect.anything(), 1);
     expect(noteColor(state.notes[0], state.colors)).toBe("green");

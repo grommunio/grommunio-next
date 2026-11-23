@@ -43,7 +43,7 @@ export function resetNotesFolderCache() {
 const notesPath = async () => `/me/mailFolders/${await getNotesFolderId()}/messages`;
 
 // PidLidNoteColor, the color Outlook shows a note in: 0 blue, 1 green, 2 pink, 3 yellow, 4 white
-export const NOTE_COLOR = "Integer {0000000E-0000-0000-C000-000000000046} Id 0x8B00";
+export const NOTE_COLOR = "Integer {0006200E-0000-0000-C000-000000000046} Id 0x8B00";
 let colorRefused = false;
 
 export function resetNoteColorSupport() {

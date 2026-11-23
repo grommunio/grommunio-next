@@ -56,6 +56,10 @@ describe("note colors", () => {
     resetNoteColorSupport();
   });
 
+  it("keeps the color where Outlook does, in PSETID_Note", () => {
+    expect(NOTE_COLOR).toBe("Integer {0006200E-0000-0000-C000-000000000046} Id 0x8B00");
+  });
+
   it("reads the color property whatever its casing", () => {
     expect(noteColorValue({ singleValueExtendedProperties: [{ id: NOTE_COLOR.toLowerCase(), value: "2" }] })).toBe(2);
     expect(noteColorValue({ singleValueExtendedProperties: [{ id: "String 0x001A", value: "IPM.StickyNote" }] })).toBeUndefined();
