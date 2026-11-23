@@ -1,9 +1,13 @@
 import { describe, expect, it } from "vitest";
 import { isAuthResponseFrame } from "../authFrame";
 
-const frame = (url: string, kind: "top" | "iframe" | "popup") => {
+const frame = (url: string, kind: "top" | "iframe" | "popup" | "opened") => {
   const { hash, search } = new URL(url);
-  const win: any = { location: { hash, search }, opener: kind === "popup" ? {} : null };
+  const win: any = {
+    location: { hash, search },
+    opener: kind === "popup" || kind === "opened" ? {} : null,
+    name: kind === "popup" ? "msal.client-id.User.Read.https://login.example.com.1234" : "",
+  };
   win.parent = kind === "iframe" ? {} : win;
   return win;
 };
@@ -22,5 +26,10 @@ describe("isAuthResponseFrame", () => {
   it("starts the app in a tab opened from another page", () => {
     expect(isAuthResponseFrame(frame("https://next.example.com/mail/inbox", "popup"))).toBe(false);
     expect(isAuthResponseFrame(frame("https://next.example.com/mail?q=state", "popup"))).toBe(false);
+  });
+
+  it("starts the app after a redirect sign-in in a popout or a tab with an opener", () => {
+    expect(isAuthResponseFrame(frame("https://next.example.com/#code=abc&state=xyz", "opened"))).toBe(false);
+    expect(isAuthResponseFrame(frame("https://next.example.com/?error=access_denied&state=xyz", "opened"))).toBe(false);
   });
 });

@@ -73,9 +73,10 @@ read from `config.json` next to `index.html` when the application starts:
 unknown paths fall back to `index.html` and place a `config.json` next to it.
 `deploy/` contains an nginx server block example and the security headers it
 includes (`nginx-security-headers.conf`). The Content-Security-Policy in there
-lists the Microsoft sign-in and Graph hosts: when `authority` or `graphBaseUrl`
-in `config.json` point elsewhere, change `connect-src` and `frame-src` to
-match. The `Dockerfile` builds an image that serves the bundle with nginx:
+lists the Microsoft sign-in and Graph hosts and the hosts large attachments are
+uploaded to: when `authority` or `graphBaseUrl` in `config.json` point
+elsewhere, change `connect-src` and `frame-src` to match and add the host your
+backend returns in attachment upload sessions. The `Dockerfile` builds an image that serves the bundle with nginx:
 
 ```sh
 docker build -t grommunio-next .
