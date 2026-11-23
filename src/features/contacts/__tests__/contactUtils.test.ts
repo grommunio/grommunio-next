@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { Contact } from "microsoft-graph";
 import {
-  birthdayDate, birthdayValue, buildContactPayload, categoryView, ContactDraft, findDuplicates, folderWithDescendants, formatBirthday, isFavorite, listName, matchesContact,
+  birthdayDate, birthdayValue, buildContactPayload, categoryView, contactFromAddress, ContactDraft, findDuplicates, folderWithDescendants, formatBirthday, isFavorite, listName, matchesContact,
   mergeContacts, orderFolders,
   parseView, rangeBetween, recipientsOf, runLimited, sectionOf, sortContacts, splitDuplicates,
 } from "../contactUtils";
@@ -267,5 +267,21 @@ describe("duplicates", () => {
     const keep: Contact = { id: "a", mobilePhone: "1", emailAddresses: [{ address: "1@x.io" }, { address: "2@x.io" }, { address: "3@x.io" }], homePhones: ["10", "20"] };
     const patch = mergeContacts(keep, [{ id: "b", mobilePhone: "2", emailAddresses: [{ address: "4@x.io" }], homePhones: ["30"] }]);
     expect(patch).toEqual({ personalNotes: "4@x.io\n\n30\n\n2" });
+  });
+});
+
+describe("contactFromAddress", () => {
+  it("splits the name of a sender into its parts", () => {
+    expect(contactFromAddress("Ada Maria Lovelace", "ada@example.org")).toEqual({
+      givenName: "Ada Maria", surname: "Lovelace", displayName: "Ada Maria Lovelace", emailAddresses: [{ address: "ada@example.org", name: "Ada Maria Lovelace" }],
+    });
+    expect(contactFromAddress("Lovelace, Ada", "ada@example.org")).toMatchObject({ givenName: "Ada", surname: "Lovelace", displayName: "Lovelace, Ada" });
+    expect(contactFromAddress("Ada", "ada@example.org")).toMatchObject({ givenName: "Ada", displayName: "Ada" });
+  });
+
+  it("leaves the name empty when only the address is known", () => {
+    const bare = { emailAddresses: [{ address: "ada@example.org", name: "ada@example.org" }] };
+    expect(contactFromAddress("ada@example.org", "ada@example.org")).toEqual(bare);
+    expect(contactFromAddress(null, "ada@example.org")).toEqual(bare);
   });
 });

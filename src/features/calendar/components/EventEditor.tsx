@@ -42,6 +42,7 @@ import DeclineDeleteDialog from "./DeclineDeleteDialog";
 import CancelMeetingDialog from "./CancelMeetingDialog";
 import EventBody from "./EventBody";
 import type { CalendarEvent } from "../types";
+import AddToContactsButton from "../../contacts/components/AddToContacts";
 
 // following: the occurrence and everything after it become a series of their own
 export type EditScope = "occurrence" | "series" | "following";
@@ -755,6 +756,7 @@ const EventEditor = ({ target, onClose }: EventEditorProps) => {
                     <Box key={i} sx={{ display: "flex", alignItems: "center", gap: 1, py: 0.25 }}>
                       {statusIcon(a.status?.response, t)}
                       <Typography variant="body2" noWrap title={a.emailAddress?.address || ""}>{a.emailAddress?.name || a.emailAddress?.address}</Typography>
+                      <AddToContactsButton name={a.emailAddress?.name} address={a.emailAddress?.address} />
                     </Box>
                   ))}
                 </Box>

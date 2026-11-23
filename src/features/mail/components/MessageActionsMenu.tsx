@@ -4,7 +4,7 @@
 import { Divider, ListItemIcon, ListItemText, Menu, MenuItem } from "@mui/material";
 import {
   ArchiveOutlined, Block, ContentCopy, DeleteForeverOutlined, DeleteOutline, DraftsOutlined, DriveFileMoveOutlined,
-  FileDownloadOutlined, Flag, FlagOutlined, Forward, LabelOutlined, MailOutline, PersonSearchOutlined, PriorityHigh, Print, PushPin,
+  FileDownloadOutlined, Flag, FlagOutlined, Forward, LabelOutlined, MailOutline, PersonAddAltOutlined, PersonSearchOutlined, PriorityHigh, Print, PushPin,
   PushPinOutlined, ReportGmailerrorredOutlined, Reply, ReplyAll, Code, Inbox, RuleFolderOutlined, RuleOutlined, SwapHoriz, CleaningServicesOutlined, OpenInNew,
   Star, StarBorder, AttachEmailOutlined, EventOutlined, TaskAltOutlined, ChromeReaderModeOutlined,
 } from "@mui/icons-material";
@@ -22,6 +22,7 @@ import { useTypeDispatch, useTypeSelector } from "../../../store";
 import { selectOwnAddress, toggleFavoritePerson } from "../mailSlice";
 import { popoutKind } from "../utils";
 import { newRuleRequested } from "../../settings/settingsSlice";
+import { NewContactDialog, useCanAddContact } from "../../contacts/components/AddToContacts";
 
 type MessageActionsMenuProps = {
   ids: string[];
@@ -54,6 +55,7 @@ const MessageActionsMenu = ({ ids, anchorEl, anchorPosition, open, onClose, body
   const [sweeping, setSweeping] = useState(false);
   const [creatingEvent, setCreatingEvent] = useState(false);
   const [reading, setReading] = useState(false);
+  const [newContact, setNewContact] = useState<{ name?: string | null; address: string } | null>(null);
 
   const single = ids.length === 1;
   const isPinned = single && pinned.includes(ids[0]);
@@ -62,6 +64,7 @@ const MessageActionsMenu = ({ ids, anchorEl, anchorPosition, open, onClose, body
   const foreignSender = sender && sender.toLowerCase() !== ownAddress?.toLowerCase() ? sender : undefined;
   const favoriteSender = useTypeSelector(state => Boolean(foreignSender) &&
     state.mail.favoritePeople.some(p => p.address.toLowerCase() === foreignSender!.toLowerCase()));
+  const canAddSender = useCanAddContact(foreignSender);
   const otherTab = actions.first?.inferenceClassification === "other" ? "focused" : "other";
   const canClassify = focusedInbox && actions.isInbox;
 
@@ -158,6 +161,12 @@ const MessageActionsMenu = ({ ids, anchorEl, anchorPosition, open, onClose, body
           <ListItemIcon>{favoriteSender ? <Star fontSize="small" /> : <StarBorder fontSize="small" />}</ListItemIcon>
           <ListItemText>{favoriteSender ? t("Remove sender from favorites") : t("Add sender to favorites")}</ListItemText>
         </MenuItem>,
+        canAddSender ? (
+          <MenuItem key="contact" onClick={run(() => setNewContact({ name: actions.first?.from?.emailAddress?.name, address: foreignSender }))}>
+            <ListItemIcon><PersonAddAltOutlined fontSize="small" /></ListItemIcon>
+            <ListItemText>{t("Add sender to contacts")}</ListItemText>
+          </MenuItem>
+        ) : null,
         <MenuItem key="rule" onClick={openSub("rule")}>
           <ListItemIcon><RuleFolderOutlined fontSize="small" /></ListItemIcon>
           <ListItemText>{t("Always move messages from sender…")}</ListItemText>
@@ -236,6 +245,7 @@ const MessageActionsMenu = ({ ids, anchorEl, anchorPosition, open, onClose, body
     />
     <SweepDialog open={sweeping} onClose={() => setSweeping(false)} message={subActions.first} />
     <CreateEventDialog open={creatingEvent} onClose={() => setCreatingEvent(false)} message={subActions.first} />
+    {newContact && <NewContactDialog name={newContact.name} address={newContact.address} onClose={() => setNewContact(null)} />}
     <ImmersiveReader open={reading} onClose={() => setReading(false)} messageId={subIds[0]} />
   </>;
 };

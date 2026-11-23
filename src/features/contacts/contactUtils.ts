@@ -202,6 +202,18 @@ export function parseView(slug?: string): ContactView {
   return { kind: "folder", folderId: slug };
 }
 
+// A new contact for a sender or attendee. "Last, First" is how directories often name people.
+export function contactFromAddress(name: string | null | undefined, address: string): Contact {
+  const text = (name || "").trim();
+  const contact: Contact = { emailAddresses: [{ address, name: text || address }] };
+  if (!text || text.includes("@")) return contact;
+  const comma = text.match(/^([^,]+),\s*([^,]+)$/);
+  const cut = text.lastIndexOf(" ");
+  if (comma) return { ...contact, givenName: comma[2].trim(), surname: comma[1].trim(), displayName: text };
+  if (cut === -1) return { ...contact, givenName: text, displayName: text };
+  return { ...contact, givenName: text.slice(0, cut).trim(), surname: text.slice(cut + 1), displayName: text };
+}
+
 // Distinct addresses of the contacts, first address of each
 export function recipientsOf(contacts: Contact[]): EmailAddress[] {
   const seen = new Set<string>();

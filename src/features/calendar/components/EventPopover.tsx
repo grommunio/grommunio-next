@@ -19,6 +19,7 @@ import EventActionsMenu from "./EventActionsMenu";
 import RsvpBar from "./RsvpBar";
 import type { EditScope } from "./EventEditor";
 import { describeRecurrence } from "./RecurrenceEditor";
+import AddToContactsButton from "../../contacts/components/AddToContacts";
 
 const SHOWN_ATTENDEES = 6;
 
@@ -162,6 +163,7 @@ const EventPopover = ({ event: snapshot, anchorPosition, onClose, onEdit }: Even
                   {responseIcon(a.status?.response, t)}
                   <Typography variant="body2" noWrap>{a.emailAddress?.name || a.emailAddress?.address}</Typography>
                   {a.type === "optional" && <Typography variant="caption" sx={{ flexShrink: 0 }}>({t("Optional")})</Typography>}
+                  <AddToContactsButton name={a.emailAddress?.name} address={a.emailAddress?.address} />
                 </Box>
               ))}
               {attendees.length > SHOWN_ATTENDEES && <Typography variant="caption">{t("+{{count}} more", { count: attendees.length - SHOWN_ATTENDEES })}</Typography>}

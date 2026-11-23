@@ -1,13 +1,14 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // SPDX-FileCopyrightText: 2024 grommunio GmbH
 
-import { Autocomplete, Box, Chip, CircularProgress, TextField, Tooltip, Typography } from "@mui/material";
-import { ErrorOutline } from "@mui/icons-material";
+import { Autocomplete, Avatar, Box, Chip, CircularProgress, TextField, Tooltip, Typography } from "@mui/material";
+import { ErrorOutline, GroupOutlined } from "@mui/icons-material";
 import { HTMLAttributes, ReactNode, SyntheticEvent, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import type { Contact, Person, Recipient } from "microsoft-graph";
+import type { Contact, EmailAddress, Person, Recipient } from "microsoft-graph";
 import { useTypeDispatch, useTypeSelector } from "../../../store";
 import { loadAllContacts, selectAllContacts } from "../../contacts/contactsSlice";
+import { recipientsOf } from "../../contacts/contactUtils";
 import { searchPeople } from "../../../api/contacts";
 import { formatRecipient, isValidEmail, splitAddresses, toRecipient } from "../utils";
 import { matchRank } from "../utils-compose";
@@ -22,7 +23,8 @@ type RecipientFieldProps = {
   onBlur?: () => void;
 };
 
-type Option = Recipient & { key: string; secondary?: string };
+// members: a category standing for the contacts that carry it
+type Option = Recipient & { key: string; secondary?: string; members?: EmailAddress[] };
 
 const toOption = (recipient: Recipient, secondary?: string): Option => ({
   ...recipient,
@@ -41,6 +43,15 @@ function contactOptions(contacts: Contact[]): Option[] {
   return result;
 }
 
+// Graph has no personal distribution lists, categories are the contact groups that roam
+function groupOptions(names: string[], contacts: Contact[], term: string): Option[] {
+  return names
+    .filter(name => name.toLowerCase().startsWith(term))
+    .map(name => ({ key: "category:" + name.toLowerCase(), emailAddress: { name }, members: recipientsOf(contacts.filter(c => c.categories?.includes(name))) }))
+    .filter(group => group.members.length > 0)
+    .slice(0, 3);
+}
+
 function personOptions(people: Person[]): Option[] {
   const result: Option[] = [];
   people.forEach(person => {
@@ -56,6 +67,7 @@ const RecipientField = ({ label, value, onChange, autoFocus, endAdornment, onBlu
   const { t } = useTranslation();
   const dispatch = useTypeDispatch();
   const contacts = useTypeSelector(selectAllContacts);
+  const categories = useTypeSelector(state => state.mail.categories);
 
   useEffect(() => { dispatch(loadAllContacts()); }, []);
   const [input, setInput] = useState("");
@@ -97,13 +109,14 @@ const RecipientField = ({ label, value, onChange, autoFocus, endAdornment, onBlu
     };
     if (term) {
       const ranked = (list: Option[]) => list.map(option => ({ option, rank: matchRank(option.key, option.emailAddress?.name || "", term) }));
-      const contacts = ranked(local).filter(r => r.rank !== -1).sort((a, b) => a.rank - b.rank).slice(0, 8);
+      const matches = ranked(local).filter(r => r.rank !== -1).sort((a, b) => a.rank - b.rank).slice(0, 8);
       // The people search is fuzzy, hits without a literal match go last
       const found = ranked(people).map(r => r.rank === -1 ? { ...r, rank: 4 } : r);
-      [...contacts, ...found].sort((a, b) => a.rank - b.rank).forEach(r => add(r.option));
+      [...matches, ...found].sort((a, b) => a.rank - b.rank).forEach(r => add(r.option));
+      groupOptions(categories.map(c => c.displayName || "").filter(Boolean), contacts, term).forEach(add);
     }
     return result;
-  }, [local, people, term, value]);
+  }, [local, people, term, value, categories, contacts]);
   // Enter takes a completely typed address as it is, not a suggestion that merely contains it
   const typedAddress = isValidEmail(term) && options[0]?.key !== term;
 
@@ -116,7 +129,17 @@ const RecipientField = ({ label, value, onChange, autoFocus, endAdornment, onBlu
 
   // Enter on pasted "a@x.org, b@y.org" yields one string: split it into several recipients
   const handleChange = (_e: SyntheticEvent, newValue: Array<string | Option>) => {
-    onChange(newValue.flatMap(v => typeof v === "string" ? splitAddresses(v).map(toRecipient) : [{ emailAddress: v.emailAddress }]));
+    const seen = new Set<string>();
+    const next: Recipient[] = [];
+    newValue.flatMap(v => typeof v === "string" ? splitAddresses(v).map(toRecipient) : (v.members || [v.emailAddress]).map(emailAddress => ({ emailAddress })))
+      .forEach(recipient => {
+        const key = (recipient.emailAddress?.address || "").toLowerCase();
+        // A group may bring people that are already listed
+        if (seen.has(key)) return;
+        seen.add(key);
+        next.push(recipient);
+      });
+    onChange(next);
     setInput("");
   };
 
@@ -136,11 +159,12 @@ const RecipientField = ({ label, value, onChange, autoFocus, endAdornment, onBlu
   const renderOption = (props: HTMLAttributes<HTMLLIElement>, option: Option) => (
     <li {...props} key={option.key}>
       <Box sx={{ display: "flex", alignItems: "center", gap: 1.5, py: 0.25 }}>
-        <PersonAvatar name={option.emailAddress?.name} email={option.emailAddress?.address} size={28} />
+        {option.members ? <Avatar sx={{ width: 28, height: 28 }}><GroupOutlined sx={{ fontSize: 18 }} /></Avatar> :
+          <PersonAvatar name={option.emailAddress?.name} email={option.emailAddress?.address} size={28} />}
         <Box sx={{ minWidth: 0 }}>
           <Typography variant="body2" noWrap>{option.emailAddress?.name || option.emailAddress?.address}</Typography>
           <Typography variant="caption" color="text.secondary" noWrap>
-            {option.emailAddress?.address}{option.secondary ? ` · ${option.secondary}` : ""}
+            {option.members ? t("{{count}} contacts", { count: option.members.length }) : option.emailAddress?.address}{option.secondary ? ` · ${option.secondary}` : ""}
           </Typography>
         </Box>
       </Box>
@@ -159,7 +183,7 @@ const RecipientField = ({ label, value, onChange, autoFocus, endAdornment, onBlu
       loading={searching}
       filterOptions={x => x}
       isOptionEqualToValue={(a, b) => a.key === b.key}
-      getOptionLabel={option => typeof option === "string" ? option : (option.emailAddress?.address || "")}
+      getOptionLabel={option => typeof option === "string" ? option : (option.emailAddress?.address || option.emailAddress?.name || "")}
       onChange={handleChange}
       onInputChange={handleInput}
       onBlur={handleBlur}

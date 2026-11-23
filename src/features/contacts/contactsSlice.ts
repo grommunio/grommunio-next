@@ -463,6 +463,10 @@ export default contactsSlice.reducer;
 
 export const selectAllContacts = createSelector([(state: RootState) => state.contacts.contacts], contacts => Object.values(contacts).sort(byName));
 
+// Lower case, to tell whether somebody is already a contact
+export const selectContactAddresses = createSelector([(state: RootState) => state.contacts.contacts], contacts =>
+  new Set(Object.values(contacts).flatMap(c => (c.emailAddresses || []).map(e => (e.address || "").toLowerCase()).filter(Boolean))));
+
 export const makeSelectContactList = (key: string) => createSelector(
   [(state: RootState) => state.contacts.lists[key], (state: RootState) => state.contacts.contacts],
   (list, contacts): Contact[] => list ? list.ids.map(id => contacts[id]).filter(Boolean) : [],
