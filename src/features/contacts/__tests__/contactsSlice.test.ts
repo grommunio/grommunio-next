@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import reducer, {
-  categorizeContacts, createContact, createContactFolder, deleteContactFolder, deleteContacts, loadContactFolders, loadContactPhoto, loadContacts, mergeDuplicates, moveContacts,
+  categorizeContacts, createContact, createContactFolder, deleteContactFolder, deleteContacts, loadAllContacts, loadContactFolders, loadContactPhoto, loadContacts, mergeDuplicates, moveContacts,
   setContactsFavorite, updateContact,
 } from "../contactsSlice";
 import { isFavorite } from "../contactUtils";
@@ -19,6 +19,7 @@ vi.mock("../../../api/contacts", async () => ({
   patchContact: vi.fn(async (contact: object) => contact),
   putContactPhoto: vi.fn(async () => { throw new Error("too large"); }),
   deleteContactsBulk: vi.fn(),
+  deleteContactFolder: vi.fn(),
   getContactPhoto: vi.fn(),
   getContactPhotoBlob: vi.fn(async () => null),
 }));
@@ -135,6 +136,31 @@ describe("contacts reducer", () => {
     expect(state.folders.map(f => f.id)).toEqual(["f3"]);
     expect(state.lists["all"].ids).toEqual(["b"]);
     expect(state.lists["all"].total).toBe(1);
+    expect(Object.keys(state.contacts)).toEqual(["b"]);
+  });
+
+  it("frees the photos of a deleted folder's contacts", async () => {
+    const revoke = vi.fn();
+    URL.revokeObjectURL = revoke;
+    vi.mocked(api.deleteContactFolder).mockResolvedValueOnce(undefined);
+    const { dispatch, getState } = harness({
+      ...initial, folders: [{ id: "f1" }, { id: "f2", parentFolderId: "f1" }],
+      contacts: { a: { id: "a", parentFolderId: "f2" }, b: { id: "b", parentFolderId: "x" } }, photos: { a: "blob:a", b: "blob:b" }, selection: ["a"],
+    });
+    await deleteContactFolder("f1")(dispatch, getState, undefined);
+    expect(revoke.mock.calls).toEqual([["blob:a"]]);
+    expect(getState().contacts.contacts).toEqual({ b: { id: "b", parentFolderId: "x" } });
+    expect(getState().contacts.photos).toEqual({ b: "blob:b" });
+    expect(getState().contacts.selection).toEqual([]);
+  });
+
+  it("loads the address book once, however many ask for it", async () => {
+    vi.mocked(api.getContactsOfFolders).mockClear();
+    const { dispatch, getState } = harness({ ...initial, foldersLoaded: true });
+    await Promise.all([loadAllContacts()(dispatch, getState, undefined), loadAllContacts()(dispatch, getState, undefined)]);
+    expect(api.getContactsOfFolders).toHaveBeenCalledTimes(1);
+    expect(getState().contacts.allLoaded).toBe(true);
+    expect(getState().contacts.allLoading).toBe(false);
   });
 
   it("marks the address book as loaded with All contacts", () => {

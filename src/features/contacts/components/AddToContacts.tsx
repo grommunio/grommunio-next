@@ -6,19 +6,26 @@ import { PersonAddAltOutlined } from "@mui/icons-material";
 import { useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useTypeDispatch, useTypeSelector } from "../../../store";
-import { loadContactFolders, selectContactAddresses } from "../contactsSlice";
+import { loadAllContacts, loadContactFolders, selectContactAddresses } from "../contactsSlice";
 import { loadCategories, selectOwnAddress } from "../../mail/mailSlice";
 import { contactFromAddress } from "../contactUtils";
 import ContactEditor from "./ContactEditor";
 
 type Person = { name?: string | null; address?: string | null };
 
-// Own address and people already saved are not offered, as far as the contacts are loaded
+// Own address and people already saved are not offered, nor anybody before the address book has arrived
 export function useCanAddContact(address?: string | null): boolean {
+  const dispatch = useTypeDispatch();
   const own = useTypeSelector(selectOwnAddress);
   const known = useTypeSelector(selectContactAddresses);
+  const loaded = useTypeSelector(state => state.contacts.allLoaded);
   const lower = (address || "").toLowerCase();
-  return Boolean(lower) && lower !== own?.toLowerCase() && !known.has(lower);
+
+  useEffect(() => {
+    if (lower) dispatch(loadAllContacts());
+  }, [lower]);
+
+  return loaded && Boolean(lower) && lower !== own?.toLowerCase() && !known.has(lower);
 }
 
 // The contact editor for somebody known only by name and address

@@ -116,7 +116,7 @@ const ContactList = ({
   const selectedIndex = contacts.findIndex(c => c.id === selectedId);
   // The open contact is always mounted
   const shown = Math.max(limit, selectedIndex + 1);
-  const rows = shown < contacts.length ? contacts.slice(0, shown) : contacts;
+  const rows = useMemo(() => shown < contacts.length ? contacts.slice(0, shown) : contacts, [contacts, shown]);
 
   const handlers = useRef<Handlers>(null!);
   handlers.current = {

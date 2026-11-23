@@ -37,6 +37,7 @@ export type ContactsState = {
   selection: string[];
   // all contacts loaded, for recipient suggestions
   allLoaded: boolean;
+  allLoading: boolean;
 };
 
 export const contactListKey = (folderId?: string) => folderId || ALL_CONTACTS;
@@ -91,7 +92,7 @@ export const loadAllContacts = createAsyncThunk<Contact[], void, ThunkApi>(
       return rejectWithValue(errorMessage(err));
     }
   },
-  { condition: (_arg, { getState }) => !getState().contacts.allLoaded },
+  { condition: (_arg, { getState }) => !getState().contacts.allLoaded && !getState().contacts.allLoading },
 );
 
 export const loadContact = createAsyncThunk<Contact, string, ThunkApi>(
@@ -159,6 +160,9 @@ export const updateContact = createAsyncThunk<Contact, { contact: Contact; photo
     }
   },
 );
+
+const contactsOfFolders = (contacts: Record<string, Contact>, folderIds: Set<string>) =>
+  Object.keys(contacts).filter(id => folderIds.has(contacts[id].parentFolderId || ""));
 
 // Fulfils with the ids that are gone, so a partial failure still updates the list
 export const deleteContacts = createAsyncThunk<string[], string[], ThunkApi>(
@@ -324,9 +328,11 @@ export const renameContactFolder = createAsyncThunk<ContactFolder, { id: string;
 
 export const deleteContactFolder = createAsyncThunk<string, string, ThunkApi>(
   "contacts/deleteFolder",
-  async (id, { dispatch, rejectWithValue }) => {
+  async (id, { dispatch, getState, rejectWithValue }) => {
     try {
       await api.deleteContactFolder(id);
+      const { folders, contacts, photos } = getState().contacts;
+      contactsOfFolders(contacts, folderWithDescendants(folders, id)).forEach(c => { if (photos[c]) URL.revokeObjectURL(photos[c]!); });
       return id;
     } catch (err) {
       dispatch(pushAlertStack({ message: errorMessage(err), severity: "error" }));
@@ -343,6 +349,7 @@ const initialState: ContactsState = {
   photos: {},
   selection: [],
   allLoaded: false,
+  allLoading: false,
 };
 
 const byName = (a: Contact, b: Contact) => (a.displayName || "").localeCompare(b.displayName || "", undefined, { sensitivity: "base" });
@@ -409,9 +416,12 @@ const contactsSlice = createSlice({
         const list = state.lists[contactListKey(action.meta.arg.folderId)];
         if (list) { list.loading = false; list.loaded = true; list.error = action.payload || action.error.message; }
       })
+      .addCase(loadAllContacts.pending, state => { state.allLoading = true; })
+      .addCase(loadAllContacts.rejected, state => { state.allLoading = false; })
       .addCase(loadAllContacts.fulfilled, (state, action) => {
         merge(state, action.payload);
         state.allLoaded = true;
+        state.allLoading = false;
       })
       .addCase(loadContact.fulfilled, (state, action) => { merge(state, [action.payload]); })
       .addCase(createContact.fulfilled, (state, action) => {
@@ -448,12 +458,8 @@ const contactsSlice = createSlice({
         const removed = folderWithDescendants(state.folders, action.payload);
         state.folders = state.folders.filter(f => !removed.has(f.id!));
         Object.keys(state.lists).filter(k => removed.has(k)).forEach(k => delete state.lists[k]);
-        // Drop the deleted folders' contacts from the aggregated lists
-        Object.values(state.lists).forEach(list => {
-          const before = list.ids.length;
-          list.ids = list.ids.filter(id => !removed.has(state.contacts[id]?.parentFolderId || ""));
-          if (list.total !== undefined) list.total -= before - list.ids.length;
-        });
+        // The server deletes the contacts along with their folder
+        removeContacts(state, contactsOfFolders(state.contacts, removed));
       });
   },
 });

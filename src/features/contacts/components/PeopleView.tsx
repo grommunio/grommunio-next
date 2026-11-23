@@ -64,6 +64,7 @@ const PeopleView = () => {
   const [moveMenu, setMoveMenu] = useState<{ position: Position; ids: string[]; copy: boolean } | null>(null);
   const [folderMenu, setFolderMenu] = useState<{ anchor: Position; folder: ContactFolder } | null>(null);
   const [editingFolder, setEditingFolder] = useState<{ id?: string; parentId?: string; value: string } | null>(null);
+  const pendingFolder = useRef<{ id?: string; parentId?: string; value: string } | null>(null);
   const [dropTarget, setDropTarget] = useState<string | null>(null);
   // Mobile: the folder pane opens as a drawer
   const [folderDrawer, setFolderDrawer] = useState(false);
@@ -180,6 +181,7 @@ const PeopleView = () => {
   const targetIds = selection.length ? selection : contactId ? [contactId] : [];
   const recipients = (ids: string[]) => recipientsOf(ids.map(id => contactsById[id]).filter(Boolean));
   const targetRecipients = recipients(targetIds);
+  const editTarget = targetIds.length === 1 ? contactsById[targetIds[0]] : undefined;
 
   const handleEmail = (addresses: Array<{ address?: string | null; name?: string | null }>) => {
     if (addresses.length === 0) return;
@@ -297,10 +299,16 @@ const PeopleView = () => {
     if (!editingFolder) return;
     const value = editingFolder.value.trim();
     if (value) {
-      if (editingFolder.id) dispatch(renameContactFolder({ id: editingFolder.id, displayName: value }));
-      else dispatch(createContactFolder({ displayName: value, parentFolderId: editingFolder.parentId }));
+      if (!editingFolder.id) dispatch(createContactFolder({ displayName: value, parentFolderId: editingFolder.parentId }));
+      else if (value !== folders.find(f => f.id === editingFolder.id)?.displayName) dispatch(renameContactFolder({ id: editingFolder.id, displayName: value }));
     }
     setEditingFolder(null);
+  };
+
+  // A closing menu hands the focus back to its opener, which would blur the inline input right away
+  const editFolderAfterMenu = () => {
+    if (pendingFolder.current) setEditingFolder(pendingFolder.current);
+    pendingFolder.current = null;
   };
 
   const onFolderKey = (e: KeyboardEvent<HTMLInputElement>) => {
@@ -437,14 +445,14 @@ const PeopleView = () => {
         ) : (
           <Button variant="contained" startIcon={<Add />} endIcon={<KeyboardArrowDown />} onClick={e => setNewMenu(e.currentTarget)} sx={{ mx: 1 }}>{t("New contact")}</Button>
         )}
-        <Menu anchorEl={newMenu} open={Boolean(newMenu)} onClose={() => setNewMenu(null)}>
+        <Menu anchorEl={newMenu} open={Boolean(newMenu)} onClose={() => setNewMenu(null)} TransitionProps={{ onExited: editFolderAfterMenu }}>
           <MenuItem onClick={() => { setNewMenu(null); setEditor({}); }}><ListItemIcon><ContactPageOutlined fontSize="small" /></ListItemIcon><ListItemText>{t("Contact")}</ListItemText></MenuItem>
-          <MenuItem onClick={() => { setNewMenu(null); setEditingFolder({ value: "" }); if (isMobile) setFolderDrawer(true); else updatePrefs({ folderPaneVisible: true }); }}><ListItemIcon><CreateNewFolderOutlined fontSize="small" /></ListItemIcon><ListItemText>{t("Contact folder")}</ListItemText></MenuItem>
+          <MenuItem onClick={() => { setNewMenu(null); pendingFolder.current = { value: "" }; if (isMobile) setFolderDrawer(true); else updatePrefs({ folderPaneVisible: true }); }}><ListItemIcon><CreateNewFolderOutlined fontSize="small" /></ListItemIcon><ListItemText>{t("Contact folder")}</ListItemText></MenuItem>
         </Menu>
         {/* On a phone the open card has its own actions, only the checked contacts need one here */}
         {!isMobile && <>
           <Divider orientation="vertical" flexItem sx={{ my: 1 }} />
-          <Tooltip title={t("Edit")}><span><IconButton size="small" disabled={!selected || targetIds.length !== 1} onClick={() => selected && setEditor({ contact: selected })} aria-label={t("Edit")}><Edit /></IconButton></span></Tooltip>
+          <Tooltip title={t("Edit")}><span><IconButton size="small" disabled={!editTarget} onClick={() => editTarget && setEditor({ contact: editTarget })} aria-label={t("Edit")}><Edit /></IconButton></span></Tooltip>
         </>}
         {(!isMobile || selection.length > 0) && <Tooltip title={t("Delete")}><span><IconButton size="small" disabled={targetIds.length === 0} onClick={() => setConfirmDelete(targetIds)} aria-label={t("Delete")}><DeleteOutline /></IconButton></span></Tooltip>}
         {(!isMobile || selection.length > 0) && <>
@@ -588,9 +596,9 @@ const PeopleView = () => {
           </MenuItem>
         ))}
       </Menu>
-      <Menu open={Boolean(folderMenu)} onClose={() => setFolderMenu(null)} anchorReference="anchorPosition" anchorPosition={folderMenu?.anchor} MenuListProps={{ dense: true }}>
-        <MenuItem onClick={() => { setEditingFolder({ parentId: folderMenu!.folder.id!, value: "" }); setFolderMenu(null); }}><ListItemIcon><CreateNewFolderOutlined fontSize="small" /></ListItemIcon><ListItemText>{t("New subfolder")}</ListItemText></MenuItem>
-        <MenuItem onClick={() => { setEditingFolder({ id: folderMenu!.folder.id!, value: folderMenu!.folder.displayName || "" }); setFolderMenu(null); }}><ListItemIcon><DriveFileRenameOutline fontSize="small" /></ListItemIcon><ListItemText>{t("Rename")}</ListItemText></MenuItem>
+      <Menu open={Boolean(folderMenu)} onClose={() => setFolderMenu(null)} anchorReference="anchorPosition" anchorPosition={folderMenu?.anchor} MenuListProps={{ dense: true }} TransitionProps={{ onExited: editFolderAfterMenu }}>
+        <MenuItem onClick={() => { pendingFolder.current = { parentId: folderMenu!.folder.id!, value: "" }; setFolderMenu(null); }}><ListItemIcon><CreateNewFolderOutlined fontSize="small" /></ListItemIcon><ListItemText>{t("New subfolder")}</ListItemText></MenuItem>
+        <MenuItem onClick={() => { pendingFolder.current = { id: folderMenu!.folder.id!, value: folderMenu!.folder.displayName || "" }; setFolderMenu(null); }}><ListItemIcon><DriveFileRenameOutline fontSize="small" /></ListItemIcon><ListItemText>{t("Rename")}</ListItemText></MenuItem>
         <MenuItem onClick={() => { setConfirmDeleteFolder(folderMenu!.folder); setFolderMenu(null); }}><ListItemIcon><DeleteOutline fontSize="small" /></ListItemIcon><ListItemText>{t("Delete folder")}</ListItemText></MenuItem>
       </Menu>
       {editor && <ContactEditor contact={editor.contact} folderId={folderId} onClose={() => setEditor(null)} onSaved={c => !editor.contact && c.id && navigate(path(c.id))} />}
