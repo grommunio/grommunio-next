@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import * as api from "../../../api/tasks";
 import { taskNotesText } from "../taskNotes";
 import { ApiError } from "../../../api/graph";
-import reducer, { addChecklistItem, createTask, deleteTask, loadCompletedTasks, loadMyDay, loadTaskLists, loadTasks, moveTask, orderTasks, reorderIds, setCompletedOpen, setListsVisible, setMyDay, setTaskOrder, setTaskSort, sortCompleted, taskAttachmentsChanged, todayKey, updateChecklistItem, updateTask } from "../tasksSlice";
+import reducer, { addChecklistItem, createTask, deleteTask, dropBeforeId, loadCompletedTasks, loadMyDay, loadTaskLists, loadTasks, moveTask, orderTasks, reorderIds, setCompletedOpen, setListsVisible, setMyDay, setTaskOrder, setTaskSort, sortCompleted, taskAttachmentsChanged, todayKey, updateChecklistItem, updateTask } from "../tasksSlice";
 
 vi.mock("../../../api/tasks", () => ({ setMyDayDate: vi.fn(), patchTask: vi.fn(), patchChecklistItem: vi.fn(), getUserTasks: vi.fn(async () => []), getCompletedTasks: vi.fn() }));
 const mocked = vi.mocked(api);
@@ -226,6 +226,13 @@ describe("manual order", () => {
     expect(reorderIds(["a", "b", "c"], "a", "c")).toEqual(["b", "a", "c"]);
     expect(reorderIds(["a", "b", "c"], "a")).toEqual(["b", "c", "a"]);
     expect(reorderIds(["a", "b", "c"], "b", "b")).toEqual(["a", "b", "c"]);
+  });
+
+  it("drops a task above or below the row under the pointer", () => {
+    expect(dropBeforeId(["b", "c"], "c", false)).toBe("c");
+    expect(dropBeforeId(["b", "c"], "b", true)).toBe("c");
+    expect(dropBeforeId(["b", "c"], "c", true)).toBeUndefined();
+    expect(reorderIds(["a", "b", "c"], "a", dropBeforeId(["b", "c"], "c", true))).toEqual(["b", "c", "a"]);
   });
 
   it("remembers the order per list", () => {

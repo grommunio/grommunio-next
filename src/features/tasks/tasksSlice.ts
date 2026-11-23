@@ -204,6 +204,11 @@ export function reorderIds(ids: string[], movedId: string, beforeId?: string): s
   return rest;
 }
 
+// Where a task dropped on a row goes: before that row, or before the one after it (none: to the end)
+export function dropBeforeId(ids: string[], targetId: string, after: boolean): string | undefined {
+  return after ? ids[ids.indexOf(targetId) + 1] : targetId;
+}
+
 export const addChecklistItem = createAsyncThunk<{ listId: string; taskId: string; item: ChecklistItem }, { listId: string; taskId: string; displayName: string }, ThunkApi>("tasks/addStep", async ({ listId, taskId, displayName }, { dispatch, rejectWithValue }) => {
   try { return { listId, taskId, item: await api.postChecklistItem(listId, taskId, displayName) }; } catch (err) { dispatch(pushAlertStack({ message: errorMessage(err), severity: "error" })); return rejectWithValue(errorMessage(err)); }
 });

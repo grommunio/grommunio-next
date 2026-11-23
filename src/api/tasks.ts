@@ -98,6 +98,31 @@ export async function getTaskAttachment(listId: string, taskId: string, attachme
   return get<TaskFileAttachment>(`${attachmentsBase(listId, taskId)}/${attachmentId}`);
 }
 
+async function uploadTaskAttachment(base: string, data: Blob, name: string, contentType: string): Promise<void> {
+  const session = await post<{ uploadUrl: string }>(`${base}/createUploadSession`, {
+    attachmentInfo: { attachmentType: "file", name, size: data.size, contentType },
+  });
+  try {
+    for (let offset = 0; offset < data.size; offset += UPLOAD_CHUNK) {
+      const end = Math.min(offset + UPLOAD_CHUNK, data.size);
+      // The session lives on the Graph host and needs the token, unlike the Outlook ones
+      await put(session.uploadUrl, data.slice(offset, end), {
+        headers: { "Content-Type": "application/octet-stream", "Content-Range": `bytes ${offset}-${end - 1}/${data.size}` },
+      });
+    }
+  } catch (err) {
+    await del(session.uploadUrl).catch(() => undefined);
+    throw err;
+  }
+}
+
+function base64ToBlob(base64: string, type: string): Blob {
+  const binary = atob(base64);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+  return new Blob([bytes], { type });
+}
+
 export async function addTaskAttachment(listId: string, taskId: string, file: File): Promise<TaskFileAttachment> {
   if (file.size > MAX_TASK_ATTACHMENT) throw new Error("The file is too large");
   const base = attachmentsBase(listId, taskId);
@@ -110,21 +135,7 @@ export async function addTaskAttachment(listId: string, taskId: string, file: Fi
       contentBytes: (await fileToBase64(file)).split("base64,")[1],
     });
   }
-  const session = await post<{ uploadUrl: string }>(`${base}/createUploadSession`, {
-    attachmentInfo: { attachmentType: "file", name: file.name, size: file.size, contentType },
-  });
-  try {
-    for (let offset = 0; offset < file.size; offset += UPLOAD_CHUNK) {
-      const end = Math.min(offset + UPLOAD_CHUNK, file.size);
-      // The session lives on the Graph host and needs the token, unlike the Outlook ones
-      await put(session.uploadUrl, file.slice(offset, end), {
-        headers: { "Content-Type": "application/octet-stream", "Content-Range": `bytes ${offset}-${end - 1}/${file.size}` },
-      });
-    }
-  } catch (err) {
-    await del(session.uploadUrl).catch(() => undefined);
-    throw err;
-  }
+  await uploadTaskAttachment(base, file, file.name, contentType);
   // The last chunk answers without the attachment
   const all = await getTaskAttachments(listId, taskId);
   return [...all].reverse().find(a => a.name === file.name && a.size === file.size) || { name: file.name, size: file.size, contentType };
@@ -198,7 +209,10 @@ export async function moveTask(task: TodoTask, fromListId: string, toListId: str
     if (task.hasAttachments) {
       for (const { id } of await getTaskAttachments(fromListId, task.id!)) {
         const { name, contentType, contentBytes } = await getTaskAttachment(fromListId, task.id!, id!);
-        await post(`${target}/attachments`, { "@odata.type": FILE_ATTACHMENT, name, contentType, contentBytes });
+        const type = contentType || "application/octet-stream";
+        const data = base64ToBlob(contentBytes || "", type);
+        if (data.size > SMALL_TASK_ATTACHMENT) await uploadTaskAttachment(`${target}/attachments`, data, name || "", type);
+        else await post(`${target}/attachments`, { "@odata.type": FILE_ATTACHMENT, name, contentType, contentBytes });
         hasAttachments = true;
       }
     }

@@ -10,11 +10,11 @@ import { useNavigate, useParams } from "react-router-dom";
 import type { TodoTask, TodoTaskList } from "microsoft-graph";
 import { useTypeDispatch, useTypeSelector } from "../../../store";
 import { useGlobalSearch } from "../../../components/layout/SearchContext";
-import useKeyboardShortcuts from "../../../hooks/useKeyboardShortcuts";
+import useKeyboardShortcuts, { matchesShortcut, Shortcut } from "../../../hooks/useKeyboardShortcuts";
 import EmptyState from "../../../components/common/EmptyState";
 import ConfirmDialog from "../../../components/common/ConfirmDialog";
 import TaskDetail from "./TaskDetail";
-import { createTask, createTaskList, deleteTask, deleteTaskList, loadCompletedTasks, loadMyDay, loadTaskLists, loadTasks, moveTask, orderTasks, renameTaskList, reorderIds, setCompletedOpen, setListsVisible, setMyDay, setShowCompleted, setTaskOrder, setTaskSort, sortCompleted, TaskSort, todayKey, updateTask } from "../tasksSlice";
+import { createTask, createTaskList, deleteTask, dropBeforeId, deleteTaskList, loadCompletedTasks, loadMyDay, loadTaskLists, loadTasks, moveTask, orderTasks, renameTaskList, reorderIds, setCompletedOpen, setListsVisible, setMyDay, setShowCompleted, setTaskOrder, setTaskSort, sortCompleted, TaskSort, todayKey, updateTask } from "../tasksSlice";
 import { loadCategories } from "../../mail/mailSlice";
 import { dayjs } from "../../calendar/dates";
 import { dueDateValue, formatDueDate, groupPlanned, moveRecurrence, PlannedBucket, taskDueDate, taskPlannedDate } from "../taskDates";
@@ -122,6 +122,8 @@ const TasksView = () => {
   const [confirmDeleteTasks, setConfirmDeleteTasks] = useState<string[] | null>(null);
   const dragging = useRef<string[]>([]);
   const [dropTarget, setDropTarget] = useState<string | null>(null);
+  // Manual order: the dragged task goes below the row under the pointer instead of above it
+  const [dropAfter, setDropAfter] = useState(false);
 
   const listId = params.listId ? decodeURIComponent(params.listId) : undefined;
   const taskId = params.taskId ? decodeURIComponent(params.taskId) : undefined;
@@ -331,12 +333,23 @@ const TasksView = () => {
     return focused ? [focused] : taskId ? [taskId] : [];
   };
 
-  useKeyboardShortcuts([
+  const shortcuts: Shortcut[] = [
     { key: "n", handler: () => document.getElementById("new-task-input")?.focus() },
     { key: "Escape", handler: () => { if (selection.length) setSelection([]); else if (taskId && listId) navigate(`/tasks/${encodeURIComponent(listId)}`); } },
     { key: "Delete", handler: () => { const ids = targetIds(); if (ids.length) setConfirmDeleteTasks(ids); } },
     { key: "d", ctrl: true, handler: () => setCompleted(tasksOf(targetIds())) },
-  ]);
+  ];
+  useKeyboardShortcuts(shortcuts);
+
+  // The global shortcuts leave keys inside a grid to the grid, so the task rows run them here
+  const onTasksKey = (e: KeyboardEvent<HTMLElement>) => {
+    moveRowFocus(e);
+    if (e.defaultPrevented || !(e.target as HTMLElement).closest("[role='grid']")) return;
+    const shortcut = shortcuts.find(s => matchesShortcut(e, s));
+    if (!shortcut) return;
+    e.preventDefault();
+    shortcut.handler(e.nativeEvent);
+  };
 
   const listIcon = (l: TodoTaskList) => l.wellknownListName === "defaultList" ? <HomeOutlined fontSize="small" /> : l.wellknownListName === "flaggedEmails" ? <FlagOutlined fontSize="small" /> : <FormatListBulleted fontSize="small" />;
   const listName = (l: TodoTaskList) => l.wellknownListName === "defaultList" ? t("Tasks") : l.wellknownListName === "flaggedEmails" ? t("Flagged email") : l.displayName || "";
@@ -378,17 +391,21 @@ const TasksView = () => {
   const endDrag = () => { dragging.current = []; setDropTarget(null); };
   const isTaskDrag = (e: DragEvent) => dragging.current.length > 0 && e.dataTransfer.types.includes(TASK_DRAG_TYPE);
   const canReorder = sort === "manual" && !search && !planned;
+  const inLowerHalf = (e: DragEvent) => { const rect = e.currentTarget.getBoundingClientRect(); return e.clientY > rect.top + rect.height / 2; };
   const overTask = (task: TodoTask) => (e: DragEvent) => {
     if (!canReorder || !isTaskDrag(e) || dragging.current.length !== 1 || task.status === "completed" || dragging.current[0] === task.id) return;
     e.preventDefault();
     e.dataTransfer.dropEffect = "move";
     setDropTarget(task.id!);
+    setDropAfter(inLowerHalf(e));
   };
   const dropOnTask = (task: TodoTask) => (e: DragEvent) => {
     e.preventDefault();
     const [moved] = dragging.current;
+    const ids = filtered.open.map(x => x.id!);
+    const before = dropBeforeId(ids.filter(id => id !== moved), task.id!, inLowerHalf(e));
     endDrag();
-    if (moved && listId && filtered.open.some(x => x.id === moved)) dispatch(setTaskOrder({ listId, ids: reorderIds(filtered.open.map(x => x.id!), moved, task.id!) }));
+    if (moved && listId && ids.includes(moved)) dispatch(setTaskOrder({ listId, ids: reorderIds(ids, moved, before) }));
   };
   const canDropOnList = (l: TodoTaskList) => l.wellknownListName !== "flaggedEmails" && moveTargets(tasksOf(dragging.current).filter(task => !isFlagged(realListId(task)))).includes(l);
   const overList = (l: TodoTaskList) => (e: DragEvent) => {
@@ -430,7 +447,7 @@ const TasksView = () => {
           if (e.key === "Enter") { e.preventDefault(); openTask(task); }
           if (e.key === " ") { e.preventDefault(); setCompleted([task]); }
         }}
-        sx={{ "&:focus-visible": { outline: 2, outlineColor: "primary.main", outlineOffset: -2 }, display: "flex", alignItems: "center", gap: 0.5, px: 1, py: 0.5, mb: 0.5, borderRadius: 1.5, cursor: "pointer", bgcolor: active ? (theme.palette.mode === "dark" ? "rgba(255,255,255,0.08)" : "primary.main" + "14") : "background.paper", border: 1, borderColor: active ? "primary.main" : "divider", boxShadow: dropTarget === task.id ? `0 -2px 0 ${theme.palette.primary.main}` : "none", "&:hover": { bgcolor: active ? undefined : "action.hover" } }}
+        sx={{ "&:focus-visible": { outline: 2, outlineColor: "primary.main", outlineOffset: -2 }, display: "flex", alignItems: "center", gap: 0.5, px: 1, py: 0.5, mb: 0.5, borderRadius: 1.5, cursor: "pointer", bgcolor: active ? (theme.palette.mode === "dark" ? "rgba(255,255,255,0.08)" : "primary.main" + "14") : "background.paper", border: 1, borderColor: active ? "primary.main" : "divider", boxShadow: dropTarget === task.id ? `0 ${dropAfter ? 2 : -2}px 0 ${theme.palette.primary.main}` : "none", "&:hover": { bgcolor: active ? undefined : "action.hover" } }}
       >
         <Box role="gridcell" sx={{ display: "flex" }}>
           <Checkbox icon={<RadioButtonUnchecked />} checkedIcon={<CheckCircle />} checked={completed} onClick={toggleComplete(task)} inputProps={{ "aria-label": t("Mark \"{{title}}\" as completed", { title: task.title }) }} />
@@ -577,7 +594,7 @@ const TasksView = () => {
                 )}
               </Box>
             )}
-            <Box sx={{ flex: 1, overflowY: "auto", px: 2, pb: 2 }} onKeyDown={moveRowFocus}>
+            <Box sx={{ flex: 1, overflowY: "auto", px: 2, pb: 2 }} onKeyDown={onTasksKey}>
               {listLoading && Array.from({ length: 6 }).map((_, i) => <Skeleton key={i} variant="rounded" height={52} sx={{ mb: 0.5 }} />)}
               {list && !listsError && errors[listId!] && !loading[listId!] && (
                 <EmptyState icon={<ErrorOutline />} title={t("Could not load tasks")} description={t(errors[listId!])} action={<Button variant="outlined" onClick={() => dispatch(loadTasks({ listId: listId!, force: true }))}>{t("Retry")}</Button>} />
