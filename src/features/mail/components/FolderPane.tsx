@@ -72,7 +72,7 @@ type FolderPaneProps = {
   onSelectCategory: (name: string) => void;
 };
 
-type MenuState = { anchor: { top: number; left: number }; folder: ExtendedMailFolder } | null;
+type MenuState = { anchor: { top: number; left: number }; folder: ExtendedMailFolder; itemKey?: string } | null;
 
 const FOLDER_DRAG = "application/x-folder-id";
 const FAVORITE_DRAG = "application/x-favorite-id";
@@ -93,7 +93,7 @@ const FolderPane = ({ selectedId, onSelect, onSelectPerson, onSelectCategory }: 
   const foldersError = useTypeSelector(state => state.mail.foldersError);
   const busyFolders = useTypeSelector(state => state.mail.busyFolders);
   const [menu, setMenu] = useState<MenuState>(null);
-  const [editing, setEditing] = useState<{ type: "rename" | "create"; folderId?: string; parentId?: string; value: string } | null>(null);
+  const [editing, setEditing] = useState<{ type: "rename" | "create"; folderId?: string; parentId?: string; itemKey?: string; value: string } | null>(null);
   const [confirm, setConfirm] = useState<{ type: "delete" | "empty"; folder: ExtendedMailFolder } | null>(null);
   const [moving, setMoving] = useState<MenuState>(null);
   const [dragOver, setDragOver] = useState<string | null>(null);
@@ -103,10 +103,10 @@ const FolderPane = ({ selectedId, onSelect, onSelectPerson, onSelectCategory }: 
   // roving tabindex
   const [focusKey, setFocusKey] = useState<string | null>(null);
 
-  const handleContextMenu = (folder: ExtendedMailFolder) => (e: MouseEvent) => {
+  const handleContextMenu = (folder: ExtendedMailFolder, itemKey: string) => (e: MouseEvent) => {
     e.preventDefault();
     e.stopPropagation();
-    setMenu({ anchor: { top: e.clientY, left: e.clientX }, folder });
+    setMenu({ anchor: { top: e.clientY, left: e.clientX }, folder, itemKey });
   };
 
   const closeMenu = () => setMenu(null);
@@ -165,7 +165,7 @@ const FolderPane = ({ selectedId, onSelect, onSelectPerson, onSelectCategory }: 
     case "F10": {
       if (e.key === "F10" && !e.shiftKey) return;
       const rect = e.currentTarget.getBoundingClientRect();
-      setMenu({ anchor: { top: rect.top + 16, left: rect.left + 48 }, folder });
+      setMenu({ anchor: { top: rect.top + 16, left: rect.left + 48 }, folder, itemKey });
       break;
     }
     default:
@@ -315,8 +315,9 @@ const FolderPane = ({ selectedId, onSelect, onSelectPerson, onSelectCategory }: 
     const selected = folder.id === selectedId;
     const count = folder.wellKnownName === "drafts" || folder.wellKnownName === "junkemail" || folder.wellKnownName === "outbox" ?
       folder.totalItemCount : folder.unreadItemCount;
-    const isEditing = editing?.type === "rename" && editing.folderId === folder.id;
     const itemKey = prefix + folder.id;
+    // A favorite is rendered twice, only the row that was picked gets the input
+    const isEditing = editing?.type === "rename" && editing.itemKey === itemKey;
     const tabStop = itemKey === tabKey;
     const busy = busyFolders.includes(folder.id!);
 
@@ -336,7 +337,7 @@ const FolderPane = ({ selectedId, onSelect, onSelectPerson, onSelectCategory }: 
         <Box
           className="folder-row"
           onClick={() => onSelect(folder)}
-          onContextMenu={handleContextMenu(folder)}
+          onContextMenu={handleContextMenu(folder, itemKey)}
           draggable={!isEditing && (prefix === "fav:" || folder.wellKnownName === "custom")}
           onDragStart={handleDragStart(folder, prefix)}
           onDragEnd={() => { draggedFolder.current = null; stopDragOver(); }}
@@ -392,7 +393,7 @@ const FolderPane = ({ selectedId, onSelect, onSelectPerson, onSelectCategory }: 
             </Typography>
           )}
         </Box>
-        {editing?.type === "create" && editing.parentId === folder.id && (
+        {editing?.type === "create" && editing.itemKey === itemKey && (
           <Box sx={{ display: "flex", alignItems: "center", height: 32, pl: 0.5 + (depth + 1) * 2, pr: 1, mx: 1 }}>
             <Box sx={{ width: 20, mr: 0.25 }} />
             <FolderOutlined fontSize="small" sx={{ mr: 1, color: "text.secondary" }} />
@@ -525,7 +526,7 @@ const FolderPane = ({ selectedId, onSelect, onSelectPerson, onSelectCategory }: 
       >
         <MenuItem onClick={() => {
           if (!menuFolder) return closeMenu();
-          closeMenuThen(() => setEditing({ type: "create", parentId: menuFolder.id, value: "" }));
+          closeMenuThen(() => setEditing({ type: "create", parentId: menuFolder.id, itemKey: menu?.itemKey, value: "" }));
           if (!expandedFolders.includes(menuFolder.id!)) toggle(menuFolder);
         }}>
           <ListItemIcon><CreateNewFolderOutlined fontSize="small" /></ListItemIcon>
@@ -533,7 +534,7 @@ const FolderPane = ({ selectedId, onSelect, onSelectPerson, onSelectCategory }: 
         </MenuItem>
         <MenuItem disabled={isWellKnown} onClick={() => {
           if (!menuFolder) return closeMenu();
-          closeMenuThen(() => setEditing({ type: "rename", folderId: menuFolder.id!, value: menuFolder.displayName || "" }));
+          closeMenuThen(() => setEditing({ type: "rename", folderId: menuFolder.id!, itemKey: menu?.itemKey, value: menuFolder.displayName || "" }));
         }}>
           <ListItemIcon><DriveFileRenameOutline fontSize="small" /></ListItemIcon>
           <ListItemText>{t("Rename")}</ListItemText>

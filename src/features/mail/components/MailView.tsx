@@ -14,9 +14,9 @@ import { useGlobalSearch, useSearchContext } from "../../../components/layout/Se
 import useKeyboardShortcuts from "../../../hooks/useKeyboardShortcuts";
 import useOnline from "../../../hooks/useOnline";
 import EmptyState from "../../../components/common/EmptyState";
-import ConfirmDialog from "../../../components/common/ConfirmDialog";
 import FolderPane, { folderLabel } from "./FolderPane";
 import SearchOptions from "./SearchOptions";
+import DeleteConfirmDialog from "./DeleteConfirmDialog";
 import DraftTabs from "./DraftTabs";
 import MailPopout from "./MailPopout";
 import MessageList from "./MessageList";
@@ -38,7 +38,7 @@ import { clampWidth, FOLDER_PANE_BREAKPOINT, FOLDER_PANE_WIDTH, LIST_HEIGHT, LIS
 import { makeSelectConversationGroups, makeSelectListMessages, selectFlatFolders } from "../selectors";
 import { buildSearchQuery, defaultSearchScope, EMPTY_SEARCH_FILTERS, SearchFilters, SearchScope } from "../search";
 import {
-  categoryFilter, clearSearchLists, clearSelection, composeMinimized, deleteConfirmClosed, deleteMessages, findFolder, findWellKnownFolder, listKey, loadCategories,
+  categoryFilter, clearSearchLists, clearSelection, composeMinimized, findFolder, findWellKnownFolder, listKey, loadCategories,
   loadChildFolders, loadFolders, loadMessageDetails, loadMessages, loadMoreMessages, moveMessages, requestDelete, revalidateList,
   setListFilter, setListSort, setSelection, startCompose, syncFolder, toggleSelection, togglePinned, updateMessages, updatePrefs,
 } from "../mailSlice";
@@ -51,13 +51,6 @@ const SYNC_INTERVAL = 30000;
 const HIDDEN_SYNC_INTERVAL = 120000;
 const REVALIDATE_INTERVAL = 180000;
 
-
-
-// Plural forms used by the delete confirmation:
-// t("{{count}} messages will be deleted permanently_one")
-// t("{{count}} messages will be deleted permanently_other")
-// t("{{count}} messages will be moved to Deleted Items_one")
-// t("{{count}} messages will be moved to Deleted Items_other")
 const MailView = () => {
   const { t } = useTranslation();
   const theme = useTheme();
@@ -225,6 +218,11 @@ const MailView = () => {
     setExpanded(new Set());
     setChildSelected(false);
     anchor.current = null;
+    // Check marks of rows this list does not show would still steer the toolbar and shortcuts
+    const { lists, selection: checked } = store.getState().mail;
+    const shown = new Set([...(lists[key]?.ids || []), ...(lists[key]?.pinnedIds || [])]);
+    const kept = checked.filter(id => shown.has(id));
+    if (kept.length !== checked.length) dispatch(setSelection(kept));
   }, [key]);
 
   // Only on selection change so "mark as unread" sticks
@@ -557,6 +555,8 @@ const MailView = () => {
     const filter = categoryFilter(name);
     dispatch(setListFilter({ key: listKey(folder.id), filter }));
     dispatch(loadMessages({ folderId: folder.id, filter, force: true }));
+    // Show the filtered list where the message hides it
+    if (messageId && (isMobile || prefs.readingPane === "off")) navigate(`/mail/${folderSlug(folder)}`);
   };
 
   const folderPane = <FolderPane selectedId={folder?.id} onSelect={handleSelectFolder} onSelectPerson={handleSelectPerson} onSelectCategory={handleSelectCategory} />;
@@ -614,7 +614,6 @@ const MailView = () => {
     </Box>
   );
 
-  const deleteCount = deleteConfirm?.ids.length || 0;
   // Only when the action targets the message this body belongs to
   const bodyFor = (ids: string[]) => ids.length === 1 && body?.id === ids[0] ? body.html : undefined;
 
@@ -754,17 +753,7 @@ const MailView = () => {
         onFindFromSender={handleFindFromSender}
         compact
       />
-      <ConfirmDialog
-        open={Boolean(deleteConfirm)}
-        title={deleteConfirm?.hard ? t("Delete permanently?") : t("Delete messages?")}
-        description={deleteConfirm?.hard ?
-          t("{{count}} messages will be deleted permanently", { count: deleteCount }) + " " + t("This cannot be undone.") :
-          t("{{count}} messages will be moved to Deleted Items", { count: deleteCount })}
-        confirmLabel={t("Delete")}
-        destructive
-        onConfirm={() => deleteConfirm && dispatch(deleteMessages({ ids: deleteConfirm.ids, permanent: deleteConfirm.permanent }))}
-        onClose={() => dispatch(deleteConfirmClosed())}
-      />
+      <DeleteConfirmDialog />
     </Box>
   );
 };

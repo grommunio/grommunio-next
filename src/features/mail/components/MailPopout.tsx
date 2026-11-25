@@ -9,6 +9,7 @@ import { useParams } from "react-router-dom";
 import { useTypeDispatch, useTypeSelector } from "../../../store";
 import EmptyState from "../../../components/common/EmptyState";
 import Compose from "./Compose";
+import DeleteConfirmDialog from "./DeleteConfirmDialog";
 import MessageView from "./MessageView";
 import MessageActionsMenu from "./MessageActionsMenu";
 import useMailActions from "../useMailActions";
@@ -78,6 +79,7 @@ const MailPopout = ({ kind }: { kind: PopoutKind }) => {
         <Box sx={{ flex: 1, display: "flex", alignItems: "center", justifyContent: "center" }}><CircularProgress /></Box>
       )}
       <MessageActionsMenu ids={ids} anchorEl={more} open={Boolean(more)} onClose={() => setMore(null)} bodyHtml={bodyHtml} compact />
+      <DeleteConfirmDialog />
     </Box>
   );
 };
