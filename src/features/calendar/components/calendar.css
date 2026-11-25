@@ -63,6 +63,12 @@
   max-width: 64px !important;
   box-sizing: border-box;
 }
+/* The split view makes the gutter sticky and white */
+.gn-calendar .rbc-time-view-resources .rbc-time-gutter,
+.gn-calendar .rbc-time-view-resources .rbc-time-header-gutter {
+  background-color: var(--gn-background);
+  border-right-color: var(--gn-divider);
+}
 /* One hour; grows with finer time steps so a single slot stays readable */
 .gn-calendar .rbc-timeslot-group { min-height: var(--gn-hour-height, 40px); }
 .gn-calendar .rbc-current-time-indicator { background-color: var(--gn-primary); height: 2px; }
@@ -143,5 +149,7 @@
 @media print {
   .gn-calendar { padding: 0 !important; background: #fff !important; color: #000; }
   .gn-calendar .rbc-time-content { overflow: visible !important; }
+  .gn-calendar .rbc-time-view-resources .rbc-time-gutter,
+  .gn-calendar .rbc-time-view-resources .rbc-time-header-gutter { background-color: #fff; }
   .gn-calendar .rbc-event { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
 }

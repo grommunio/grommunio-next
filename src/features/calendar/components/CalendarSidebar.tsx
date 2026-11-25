@@ -76,6 +76,21 @@ const CalendarSidebar = ({ date, onDateChange, shown }: CalendarSidebarProps) =>
   const [confirmDelete, setConfirmDelete] = useState<Calendar | null>(null);
   const [sharing, setSharing] = useState<Calendar | null>(null);
 
+  // A menu takes the focus back while it closes, so name fields only open once it is gone
+  const afterMenu = useRef<(() => void) | null>(null);
+  const closeMenuThen = (close: () => void, action: () => void) => {
+    afterMenu.current = action;
+    close();
+  };
+  const menuTransition = {
+    onExited: () => {
+      const action = afterMenu.current;
+      afterMenu.current = null;
+      action?.();
+    },
+  };
+
+  const selected = useMemo(() => dayjs(date), [date.getTime()]);
   const shownStart = useMemo(() => dayjs(shown.start), [shown.start.getTime()]);
   const shownEnd = useMemo(() => dayjs(shown.end), [shown.end.getTime()]);
 
@@ -107,7 +122,7 @@ const CalendarSidebar = ({ date, onDateChange, shown }: CalendarSidebarProps) =>
   const showNewRow = () => newRow.current?.scrollIntoView?.({ block: "nearest" });
 
   const addCalendar = (section: CalendarSection) => {
-    setClosed({ ...closed, [sectionKey(section)]: false });
+    setClosed(c => ({ ...c, [sectionKey(section)]: false }));
     setEditing({ section: sectionKey(section), groupId: section.id, value: "" });
   };
 
@@ -168,7 +183,7 @@ const CalendarSidebar = ({ date, onDateChange, shown }: CalendarSidebarProps) =>
     <Box sx={{ display: "flex", flexDirection: "column", height: "100%", overflowY: "auto" }}>
       <LocalizationProvider dateAdapter={AdapterDayjs} adapterLocale={dayjs.locale()}>
         <DateCalendar
-          value={dayjs(date)}
+          value={selected}
           onChange={value => value && onDateChange(value.toDate())}
           showDaysOutsideCurrentMonth
           displayWeekNumber={prefs.showWeekNumbers}
@@ -253,8 +268,8 @@ const CalendarSidebar = ({ date, onDateChange, shown }: CalendarSidebarProps) =>
       <Divider />
       <Button startIcon={<Add />} onClick={e => setAddMenu(e.currentTarget)} aria-haspopup="menu" sx={{ m: 1, justifyContent: "flex-start", color: "text.secondary" }}>{t("Add calendar")}</Button>
 
-      <Menu anchorEl={addMenu} open={Boolean(addMenu)} onClose={() => setAddMenu(null)}>
-        <MenuItem onClick={() => { addCalendar(sections.find(section => section.isDefault) || sections[0]); setAddMenu(null); }}>
+      <Menu anchorEl={addMenu} open={Boolean(addMenu)} onClose={() => setAddMenu(null)} TransitionProps={menuTransition}>
+        <MenuItem onClick={() => closeMenuThen(() => setAddMenu(null), () => addCalendar(sections.find(section => section.isDefault) || sections[0]))}>
           <ListItemIcon><Add fontSize="small" /></ListItemIcon><ListItemText>{t("Create blank calendar")}</ListItemText>
         </MenuItem>
         <MenuItem onClick={() => { setImporting(true); setAddMenu(null); }}>
@@ -262,11 +277,11 @@ const CalendarSidebar = ({ date, onDateChange, shown }: CalendarSidebarProps) =>
         </MenuItem>
       </Menu>
 
-      <Menu anchorEl={groupMenu?.anchor} open={Boolean(groupMenu)} onClose={() => setGroupMenu(null)}>
-        <MenuItem onClick={() => { setEditingGroup({ value: "" }); setGroupMenu(null); }}>
+      <Menu anchorEl={groupMenu?.anchor} open={Boolean(groupMenu)} onClose={() => setGroupMenu(null)} TransitionProps={menuTransition}>
+        <MenuItem onClick={() => closeMenuThen(() => setGroupMenu(null), () => setEditingGroup({ value: "" }))}>
           <ListItemIcon><CreateNewFolderOutlined fontSize="small" /></ListItemIcon><ListItemText>{t("New calendar group")}</ListItemText>
         </MenuItem>
-        <MenuItem onClick={() => { setEditingGroup({ id: groupMenu!.section.id, value: groupMenu!.section.name || "" }); setGroupMenu(null); }} disabled={groupMenu?.section.isDefault}>
+        <MenuItem onClick={() => { const { id, name } = groupMenu!.section; closeMenuThen(() => setGroupMenu(null), () => setEditingGroup({ id, value: name || "" })); }} disabled={groupMenu?.section.isDefault}>
           <ListItemIcon><DriveFileRenameOutline fontSize="small" /></ListItemIcon><ListItemText>{t("Rename group")}</ListItemText>
         </MenuItem>
         <MenuItem onClick={() => { setConfirmDeleteGroup(groupMenu!.section); setGroupMenu(null); }} disabled={groupMenu?.section.isDefault || Boolean(groupMenu?.section.calendars.length)}>
@@ -283,8 +298,8 @@ const CalendarSidebar = ({ date, onDateChange, shown }: CalendarSidebarProps) =>
           <ListItemIcon><DeleteOutline fontSize="small" /></ListItemIcon><ListItemText>{t("Remove from my calendars")}</ListItemText>
         </MenuItem>
       </Menu>
-      <Menu anchorEl={menu?.anchor} open={Boolean(menu) && !isSharedCalendarId(menu?.calendar.id)} onClose={() => setMenu(null)}>
-        <MenuItem onClick={() => { setEditing({ id: menu!.calendar.id!, value: menu!.calendar.name || "" }); setMenu(null); }} disabled={menu?.calendar.isDefaultCalendar || menu?.calendar.canEdit === false}>
+      <Menu anchorEl={menu?.anchor} open={Boolean(menu) && !isSharedCalendarId(menu?.calendar.id)} onClose={() => setMenu(null)} TransitionProps={menuTransition}>
+        <MenuItem onClick={() => { const { id, name } = menu!.calendar; closeMenuThen(() => setMenu(null), () => setEditing({ id: id!, value: name || "" })); }} disabled={menu?.calendar.isDefaultCalendar || menu?.calendar.canEdit === false}>
           <ListItemIcon><DriveFileRenameOutline fontSize="small" /></ListItemIcon><ListItemText>{t("Rename")}</ListItemText>
         </MenuItem>
         <MenuItem onClick={e => { setColorMenu({ anchor: e.currentTarget, calendar: menu!.calendar }); setMenu(null); }}>

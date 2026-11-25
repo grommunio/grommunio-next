@@ -13,7 +13,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { useTranslation } from "react-i18next";
 import { useLocation, useNavigate, useParams } from "react-router-dom";
 import { useTypeDispatch, useTypeSelector } from "../../../store";
-import { useGlobalSearch, useSearchContext } from "../../../components/layout/SearchContext";
+import { useGlobalSearch, useSearchContext, withQuery } from "../../../components/layout/SearchContext";
 import useKeyboardShortcuts from "../../../hooks/useKeyboardShortcuts";
 import CalendarSidebar from "./CalendarSidebar";
 import EventPopover from "./EventPopover";
@@ -46,6 +46,8 @@ const VIEWS: Array<{ value: CalendarViewName; label: string; rbc: View }> = [
 
 // Hour height per time step, so the smallest slot never gets thinner than a line of text
 const HOUR_HEIGHT: Record<number, number> = { 15: 96, 30: 56, 60: 40 };
+// How long a click on an event waits for a second one
+const DOUBLE_CLICK_MS = 250;
 // Below this an event only has room for its subject
 const SHORT_EVENT_MINUTES = 45;
 
@@ -103,6 +105,7 @@ const CalendarView = () => {
   const [daysMenu, setDaysMenu] = useState<HTMLElement | null>(null);
   const gridRef = useRef<HTMLDivElement>(null);
   const gridScroll = useRef<number | null>(null);
+  const pendingPopover = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [search, setSearch] = useState("");
   const [printing, setPrinting] = useState(false);
@@ -212,10 +215,11 @@ const CalendarView = () => {
     go(view, dayjs(date).add(delta * days, "day").toDate());
   };
 
+  // Without ?q=, or the search would be applied again from the new location
   const leaveSearch = (target: Date) => {
     setSearch("");
     setQuery("");
-    go(view, target);
+    navigate({ pathname: `/calendar/${view}/${dayjs(target).format("YYYY-MM-DD")}`, search: withQuery(location.search, "") });
   };
 
   const handleSelectSlot = (slot: SlotInfo) => {
@@ -239,10 +243,12 @@ const CalendarView = () => {
     setEditor({ mode: "create", start: slot.start, end, calendarId });
   };
 
-  const openPopover = (event: CalendarEvent, anchor: HTMLElement) => {
+  const popoverAt = (event: CalendarEvent, anchor: HTMLElement) => {
     const rect = anchor.getBoundingClientRect();
-    setPopover({ event, position: { top: rect.bottom + 4, left: Math.max(Math.min(rect.left, window.innerWidth - 380), 0) }, inGrid: events.some(x => x.id === event.id) });
+    return { event, position: { top: rect.bottom + 4, left: Math.max(Math.min(rect.left, window.innerWidth - 380), 0) }, inGrid: events.some(x => x.id === event.id) };
   };
+
+  const openPopover = (event: CalendarEvent, anchor: HTMLElement) => setPopover(popoverAt(event, anchor));
 
   // The store has later changes than the copy from the click
   const popoverEvent = popover ? events.find(x => x.id === popover.event.id && x.calendarId === popover.event.calendarId) : undefined;
@@ -262,7 +268,30 @@ const CalendarView = () => {
     if (content && gridScroll.current !== null) content.scrollTop = gridScroll.current;
   }, [view, dayCount, split, localeReady, search]);
 
-  const handleSelectEvent = (event: CalendarEvent, e: React.SyntheticEvent) => openPopover(event, e.currentTarget as HTMLElement);
+  const cancelPendingPopover = () => {
+    if (pendingPopover.current) clearTimeout(pendingPopover.current);
+    pendingPopover.current = null;
+  };
+
+  useEffect(() => cancelPendingPopover, []);
+
+  // The popover covers the grid, so it waits until the click cannot become a double click
+  const handleSelectEvent = (event: CalendarEvent, e: React.SyntheticEvent) => {
+    cancelPendingPopover();
+    const next = popoverAt(event, e.currentTarget as HTMLElement);
+    if (event.readOnly || event.isCancelled) return setPopover(next);
+    pendingPopover.current = setTimeout(() => {
+      pendingPopover.current = null;
+      setPopover(next);
+    }, DOUBLE_CLICK_MS);
+  };
+
+  const handleDoubleClickEvent = (event: CalendarEvent) => {
+    if (event.readOnly || event.isCancelled) return;
+    cancelPendingPopover();
+    setPopover(null);
+    setEditor({ mode: "edit", event, scope: "occurrence" });
+  };
 
   const handleContextMenu = (e: React.MouseEvent) => {
     const host = (e.target as HTMLElement).closest(".rbc-event, .rbc-agenda-event-cell");
@@ -270,6 +299,7 @@ const CalendarView = () => {
     const event = id ? events.find(x => x.id === id) : undefined;
     if (!event) return;
     e.preventDefault();
+    cancelPendingPopover();
     setPopover(null);
     setContextMenu({ event, position: { top: e.clientY, left: e.clientX } });
   };
@@ -338,6 +368,7 @@ const CalendarView = () => {
     "--gn-text-secondary": theme.palette.text.secondary,
     "--gn-primary": theme.palette.primary.main,
     "--gn-paper": theme.palette.background.paper,
+    "--gn-background": theme.palette.background.default,
     "--gn-hour-height": `${HOUR_HEIGHT[prefs.timeStep] || 40}px`,
     "--gn-today": dark ? "rgba(79,120,199,0.14)" : "rgba(29,75,153,0.07)",
     "--gn-offrange": dark ? "rgba(255,255,255,0.03)" : "rgba(0,0,0,0.025)",
@@ -495,7 +526,7 @@ const CalendarView = () => {
             resourceAccessor="calendarId"
             onSelectSlot={handleSelectSlot}
             onSelectEvent={handleSelectEvent}
-            onDoubleClickEvent={event => !event.readOnly && !event.isCancelled && setEditor({ mode: "edit", event, scope: "occurrence" })}
+            onDoubleClickEvent={handleDoubleClickEvent}
             onEventDrop={moveOrResize}
             onEventResize={moveOrResize}
             draggableAccessor={e => e.isOrganizer !== false && !e.readOnly && !e.isCancelled}
