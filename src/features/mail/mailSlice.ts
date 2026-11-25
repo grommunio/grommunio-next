@@ -631,7 +631,7 @@ export const updateMessages = createAsyncThunk<void, { ids: string[]; props: Par
       dispatch(mailSlice.actions.messagesReceived(responses.filter(r => !isFailed(r)).map(r => r.body).filter(Boolean) as Message[]));
       if (failedIds.length) {
         const failed = previous.filter(m => failedIds.includes(m.id!));
-        dispatch(mailSlice.actions.messagesReceived(failed));
+        dispatch(mailSlice.actions.messagesReverted(failed));
         if (props.isRead !== undefined && props.isRead !== null) {
           unreadDeltas(failed, props.isRead).forEach(d => dispatch(mailSlice.actions.adjustUnreadCount({ ...d, delta: -d.delta })));
         }
@@ -640,7 +640,7 @@ export const updateMessages = createAsyncThunk<void, { ids: string[]; props: Par
       }
     } catch (err) {
       if (!(err instanceof MailError)) {
-        dispatch(mailSlice.actions.messagesReceived(previous));
+        dispatch(mailSlice.actions.messagesReverted(previous));
         deltas.forEach(d => dispatch(mailSlice.actions.adjustUnreadCount({ ...d, delta: -d.delta })));
       }
       dispatch(alertError(err));
@@ -734,6 +734,7 @@ export const copyMessages = createAsyncThunk<void, { ids: string[]; destinationI
     try {
       const responses = await messagesApi.copyMessages(ids, destinationId);
       const failed = responses.filter(isFailed);
+      if (failed.length < ids.length) refreshDestination(dispatch, getState(), destinationId, false);
       // t("{{failed}} of {{count}} messages could not be copied")
       if (failed.length) throw new MailError("{{failed}} of {{count}} messages could not be copied", { failed: failed.length, count: ids.length });
       const folderName = findFolder(getState().mail.folders, destinationId)?.displayName || destinationId;
@@ -1423,6 +1424,23 @@ function forgetMessages(state: MailState, ids: string[]) {
   });
 }
 
+// Rows that stop or start matching a filtered list stay on screen, but the server's
+// result set changes, so the offset of the next page moves with them
+function withFilterShift(state: MailState, ids: string[], change: () => void) {
+  const set = new Set(ids);
+  const lists = Object.values(state.lists).filter(list => list.filter !== "all" && !list.search && !isSearchFilter(list.filter));
+  const matching = (list: MessageList) =>
+    list.ids.filter(id => set.has(id) && state.messages[id] && matchesFilter(list.filter, state.messages[id])).length;
+  const before = lists.map(matching);
+  change();
+  lists.forEach((list, i) => {
+    const delta = matching(list) - before[i];
+    if (!delta) return;
+    list.nextLink = shiftNextLink(list.nextLink, delta);
+    if (list.total !== undefined) list.total = Math.max(0, list.total + delta);
+  });
+}
+
 function clearRows(state: MailState, list: MessageList) {
   state.selection = state.selection.filter(id => !list.ids.includes(id) && !list.pinnedIds?.includes(id));
   list.ids = [];
@@ -1430,6 +1448,8 @@ function clearRows(state: MailState, list: MessageList) {
   list.nextLink = undefined;
   list.total = undefined;
   list.loadMoreError = undefined;
+  // An aborted reload must not leave the emptied list looking complete
+  list.loaded = false;
 }
 
 const sameSort = (a: MailSort, b: MailSort) => a.field === b.field && a.direction === b.direction;
@@ -1506,9 +1526,13 @@ const mailSlice = createSlice({
       mergeMessages(state, action.payload);
     },
     messagesPatched(state, action: PayloadAction<{ ids: string[]; props: Partial<Message> }>) {
-      action.payload.ids.forEach(id => {
+      withFilterShift(state, action.payload.ids, () => action.payload.ids.forEach(id => {
         if (state.messages[id]) state.messages[id] = { ...state.messages[id], ...action.payload.props };
-      });
+      }));
+    },
+    // Puts back what a failed update changed
+    messagesReverted(state, action: PayloadAction<Message[]>) {
+      withFilterShift(state, action.payload.map(m => m.id!), () => mergeMessages(state, action.payload));
     },
     messagesRemoved(state, action: PayloadAction<string[]>) {
       forgetMessages(state, action.payload);
@@ -1851,10 +1875,18 @@ const mailSlice = createSlice({
         state.busyFolders = state.busyFolders.filter(id => id !== action.payload);
         const list = state.lists[listKey(action.payload)];
         if (list) {
-          forgetMessages(state, [...list.ids]);
+          forgetMessages(state, [...list.ids, ...(list.pinnedIds || [])]);
           list.ids = [];
+          list.pinnedIds = undefined;
           list.total = 0;
           list.nextLink = undefined;
+        }
+        // Subfolders are deleted along with the messages
+        const emptied = new Set(subtreeIds(findFolder(state.folders, action.payload)));
+        const pins = state.pinned.filter(id => emptied.has(state.pinFolders[id]));
+        if (pins.length) {
+          dropPins(state, pins);
+          storePins(state);
         }
         state.folders = mapFolders(state.folders, f => f.id === action.payload ?
           { ...f, unreadItemCount: 0, totalItemCount: 0, childFolderCount: 0, childFolders: [] } : f);

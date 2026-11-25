@@ -71,12 +71,19 @@ export async function getConversationMessages(conversationId: string, limit = 25
 }
 
 // Everything a sender has in a folder, ids and dates only
-export async function getSenderMessages(folderId: string, address: string, limit = 1000): Promise<Message[]> {
-  return getAll<Message>(`/me/mailFolders/${folderId}/messages`, {
+// Paged to the end, a sweep must not leave part of them behind. The limit only guards against endless paging.
+export async function getSenderMessages(folderId: string, address: string, limit = 20000): Promise<Message[]> {
+  let page = await getPage<Message>(`/me/mailFolders/${folderId}/messages`, {
     select: ["id", "receivedDateTime", "parentFolderId"],
     filter: `from/emailAddress/address eq ${odataString(address)}`,
-    top: 100,
-  }, limit);
+    top: 500,
+  });
+  const messages = [...page.value];
+  while (page.nextLink && messages.length < limit) {
+    page = await getNextPage<Message>(page.nextLink);
+    messages.push(...page.value);
+  }
+  return messages;
 }
 
 export async function getMessagesNextPage(nextLink: string): Promise<Page<Message>> {

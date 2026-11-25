@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: 2020-2024 grommunio GmbH
 
 import { MailFolder } from "microsoft-graph";
-import { ApiError, batch, BatchRequest, del, get, getAll, patch, post, ReadOptions } from "./graph";
+import { ApiError, batch, BatchRequest, del, get, getAll, getNextPage, getPage, patch, post, ReadOptions } from "./graph";
 import { ExtendedMailFolder, WELL_KNOWN_FOLDERS, WellKnownFolderName } from "../types/messages";
 
 // Outlook hides these while they are empty
@@ -162,12 +162,14 @@ export async function moveMailFolder(folderId: string, destinationId: string): P
 }
 
 async function collectMessageIds(folderId: string, filter?: string, limit = 2000): Promise<string[]> {
-  const messages = await getAll<{ id: string }>(`/me/mailFolders/${folderId}/messages`, {
-    select: "id",
-    filter,
-    top: 500,
-  }, limit);
-  return messages.map(m => m.id);
+  // Paged by hand: stopping at the limit is intended here, the caller comes back for the rest
+  let page = await getPage<{ id: string }>(`/me/mailFolders/${folderId}/messages`, { select: "id", filter, top: 500 });
+  const ids = page.value.map(m => m.id);
+  while (page.nextLink && ids.length < limit) {
+    page = await getNextPage<{ id: string }>(page.nextLink);
+    ids.push(...page.value.map(m => m.id));
+  }
+  return ids.slice(0, limit);
 }
 
 const RETRYABLE = new Set([429, 503, 504]);

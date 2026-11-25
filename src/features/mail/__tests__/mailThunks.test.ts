@@ -3,7 +3,7 @@ import { combineReducers, configureStore } from "@reduxjs/toolkit";
 import type { Message } from "microsoft-graph";
 import mailReducer, {
   clearNewArrivals, clearRecentArrivals,
-  addDraftAttachments, adjustUnreadCount, classifyMessages, composeClosed, createComposeState, deleteFolder, deleteMessages, emptyFolder, loadAllFolders,
+  addDraftAttachments, adjustUnreadCount, classifyMessages, composeClosed, copyMessages, createComposeState, deleteFolder, deleteMessages, emptyFolder, loadAllFolders,
   loadFolders, loadMessageDetails, loadMessages, markFolderRead, messagesReceived, messagesRemoved, moveMessages, requestDelete, revalidateList,
   saveDraft, saveOpenCompose, sendCompose, setListFilter, setSelection, syncFolder, toggleFavoriteFolder, toggleFolderExpanded, togglePinned, updateMessages, updatePrefs,
 } from "../mailSlice";
@@ -18,6 +18,7 @@ import type { RootState } from "../../../store";
 
 vi.mock("../../../api/messages", () => ({
   moveMessages: vi.fn(),
+  copyMessages: vi.fn(),
   deleteMessages: vi.fn(),
   patchMessage: vi.fn(),
   patchMessages: vi.fn(),
@@ -180,6 +181,49 @@ describe("updateMessages", () => {
     expect(store.getState().mail.folders.find(f => f.id === "inbox")!.unreadItemCount).toBe(4);
     expect(store.getState().mail.messages.a.isRead).toBe(true);
   });
+
+  it("moves the next page of a filtered list with rows that stop matching", async () => {
+    const store = makeStore();
+    const arg = { folderId: "inbox", filter: "unread" as const };
+    const unread = ["a", "b", "c"].map(id => msg(id, "inbox", { isRead: false }));
+    store.dispatch(loadMessages.pending("r", arg));
+    store.dispatch(loadMessages.fulfilled({ key: "folder:inbox", messages: unread, total: 10, nextLink: "u?$filter=x&$skip=3" }, "r", arg));
+    const list = () => store.getState().mail.lists["folder:inbox"];
+
+    api.patchMessage.mockResolvedValue({ id: "a", isRead: true });
+    await run(store, updateMessages({ ids: ["a"], props: { isRead: true } }));
+    // The row stays, the server has one match less in front of the next page
+    expect(list()).toMatchObject({ ids: ["a", "b", "c"], total: 9, nextLink: "u?$filter=x&$skip=2" });
+
+    // A flag does not change what the unread filter matches
+    api.patchMessage.mockResolvedValue({ id: "b", flag: { flagStatus: "flagged" } });
+    await run(store, updateMessages({ ids: ["b"], props: { flag: { flagStatus: "flagged" } } }));
+    expect(list().nextLink).toBe("u?$filter=x&$skip=2");
+
+    api.patchMessage.mockResolvedValue({ id: "a", isRead: false });
+    await run(store, updateMessages({ ids: ["a"], props: { isRead: false } }));
+    expect(list()).toMatchObject({ total: 10, nextLink: "u?$filter=x&$skip=3" });
+
+    api.patchMessages.mockRejectedValue(new Error("nope"));
+    await run(store, updateMessages({ ids: ["b", "c"], props: { isRead: true } }));
+    expect(list()).toMatchObject({ total: 10, nextLink: "u?$filter=x&$skip=3" });
+
+    api.patchMessages.mockResolvedValue([{ id: "0", status: 200, body: { id: "b", isRead: true } }, { id: "1", status: 500 }]);
+    await run(store, updateMessages({ ids: ["b", "c"], props: { isRead: true } }));
+    expect(list()).toMatchObject({ total: 9, nextLink: "u?$filter=x&$skip=2" });
+  });
+});
+
+describe("copyMessages", () => {
+  it("has a loaded destination list load again", async () => {
+    const store = makeStore();
+    loadList(store, "inbox", [msg("a", "inbox")]);
+    loadList(store, "other", [msg("x", "other")]);
+    api.copyMessages.mockResolvedValue([{ id: "0", status: 201, body: { id: "a-copy" } }]);
+    await run(store, copyMessages({ ids: ["a"], destinationId: "other" }));
+    expect(store.getState().mail.lists["folder:other"].loaded).toBe(false);
+    expect(store.getState().mail.lists["folder:inbox"].loaded).toBe(true);
+  });
 });
 
 describe("loadMessages", () => {
@@ -195,6 +239,15 @@ describe("loadMessages", () => {
     list = store.getState().mail.lists["folder:inbox"];
     expect(list.ids).toEqual(["new"]);
     expect(list.filter).toBe("unread");
+  });
+
+  it("loads a changed view again after its request was aborted", () => {
+    const store = makeStore();
+    loadList(store, "inbox", [msg("a", "inbox")]);
+    const arg = { folderId: "inbox", inference: "other" as const };
+    store.dispatch(loadMessages.pending("tab", arg));
+    store.dispatch(loadMessages.rejected({ name: "AbortError", message: "Aborted" } as Error, "tab", arg));
+    expect(store.getState().mail.lists["folder:inbox"]).toMatchObject({ ids: [], loading: false, loaded: false });
   });
 });
 
@@ -274,6 +327,23 @@ describe("emptyFolder", () => {
     await run(store, emptyFolder("other"));
     expect(store.getState().mail.selection).toEqual([]);
     expect(store.getState().mail.messages.a).toBeUndefined();
+  });
+
+  it("drops pinned rows from pages that were not loaded", async () => {
+    const store = makeStore();
+    store.dispatch(messagesReceived([msg("old", "other"), msg("keep", "inbox")]));
+    ["old", "keep"].forEach(id => store.dispatch(togglePinned(id)));
+    const arg = { folderId: "other" };
+    store.dispatch(loadMessages.pending("r", arg));
+    store.dispatch(loadMessages.fulfilled({ key: "folder:other", messages: [msg("a", "other")], total: 30, pins: { old: msg("old", "other") } }, "r", arg));
+    expect(store.getState().mail.lists["folder:other"].pinnedIds).toEqual(["old"]);
+    folderApi.emptyFolder.mockResolvedValue(30);
+    await run(store, emptyFolder("other"));
+    const mail = store.getState().mail;
+    expect(mail.lists["folder:other"]).toMatchObject({ ids: [], total: 0 });
+    expect(mail.lists["folder:other"].pinnedIds).toBeUndefined();
+    expect(mail.messages.old).toBeUndefined();
+    expect(mail.pinned).toEqual(["keep"]);
   });
 });
 
