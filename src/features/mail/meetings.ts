@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // SPDX-FileCopyrightText: 2024 grommunio GmbH
 
-import type { Event } from "microsoft-graph";
+import type { Event, Message } from "microsoft-graph";
 import { graphEventRange } from "../calendar/dates";
 
 // Everything else in the calendar that takes up time while the meeting runs
@@ -26,4 +26,12 @@ export function proposedTime(from: string, to: string): { start: GraphTime; end:
   const end = new Date(to);
   if (!from || !to || isNaN(start.getTime()) || isNaN(end.getTime()) || end <= start) return null;
   return { start: utcTime(start), end: utcTime(end) };
+}
+
+// The user's own invitations are meeting requests too, but there is nothing to answer.
+// Until the calendar entry is known the sender decides.
+export function isOwnMeeting(message: Message, event: Event | null, ownAddress?: string): boolean {
+  if (event) return Boolean(event.isOrganizer) || event.responseStatus?.response === "organizer";
+  const sender = (message.from || message.sender)?.emailAddress?.address;
+  return Boolean(sender && ownAddress && sender.toLowerCase() === ownAddress.toLowerCase());
 }

@@ -10,14 +10,14 @@ import {
 import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { Event, EventMessage } from "microsoft-graph";
-import { useTypeDispatch } from "../../../store";
+import { useTypeDispatch, useTypeSelector } from "../../../store";
 import { deleteEvent, getCalendarView, getEventFromEventMessage, respondToEvent, RespondOptions } from "../../../api/calendar";
 import { EventReponseType } from "../../../types/calendar";
 import { formatEventRange, graphDateToDate, graphEventRange } from "../../calendar/dates";
-import { meetingConflicts, proposedTime } from "../meetings";
+import { isOwnMeeting, meetingConflicts, proposedTime } from "../meetings";
 import { toDateTimeLocal } from "../utils-compose";
 import { pushAlertStack } from "../../../features/alerts/alertsSlice";
-import { deleteMessages } from "../mailSlice";
+import { deleteMessages, selectOwnAddress } from "../mailSlice";
 
 type MeetingCardProps = {
   message: EventMessage;
@@ -156,7 +156,9 @@ const MeetingCard = ({ message }: MeetingCardProps) => {
   }, [message.id, isRequest]);
 
   const response = RESPONSES[event?.responseStatus?.response || ""];
-  const canPropose = isRequest && Boolean(event) && event?.allowNewTimeProposals !== false && !message.isAllDay && !isNaN(start.getTime());
+  const ownAddress = useTypeSelector(selectOwnAddress);
+  const canRespond = isRequest && !isOwnMeeting(message, event, ownAddress);
+  const canPropose = canRespond && Boolean(event) && event?.allowNewTimeProposals !== false && !message.isAllDay && !isNaN(start.getTime());
 
   const respond = async (type: EventReponseType, sendResponse: boolean, proposedNewTime?: RespondOptions["proposedNewTime"]) => {
     setMenu(null);
@@ -248,9 +250,9 @@ const MeetingCard = ({ message }: MeetingCardProps) => {
         </Box>
         {busy && <CircularProgress size={20} />}
       </Box>
-      {(isRequest || cancelled) && <Divider />}
-      {(isRequest || cancelled) && <Box sx={{ p: 1.5, bgcolor: "background.default", display: "flex", flexWrap: "wrap", gap: 1, alignItems: "center" }}>
-        {isRequest && <>
+      {(canRespond || cancelled) && <Divider />}
+      {(canRespond || cancelled) && <Box sx={{ p: 1.5, bgcolor: "background.default", display: "flex", flexWrap: "wrap", gap: 1, alignItems: "center" }}>
+        {canRespond && <>
           {responseButton(EventReponseType.accept, t("Accept"), <Check />, "success")}
           {responseButton(EventReponseType.tentatively, t("Tentative"), <HelpOutline />, "warning")}
           {responseButton(EventReponseType.decline, t("Decline"), <Close />, "error")}

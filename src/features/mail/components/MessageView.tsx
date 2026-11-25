@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: 2024 grommunio GmbH
 
 import { Alert, Box, Button, Chip, CircularProgress, Collapse, IconButton, Link, Skeleton, Tooltip, Typography } from "@mui/material";
-import { ArrowBack, Check, ExpandLess, ExpandMore, Flag, Forward, MarkEmailReadOutlined, MoreHoriz, PriorityHigh, Reply, ReplyAll } from "@mui/icons-material";
+import { ArrowBack, Check, ExpandLess, ExpandMore, Flag, Forward, MarkEmailReadOutlined, MoreHoriz, PriorityHigh, Reply, ReplyAll, UnfoldLess } from "@mui/icons-material";
 import { MouseEvent, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { Attachment, EventMessage, FileAttachment, Message, Recipient } from "microsoft-graph";
@@ -136,6 +136,7 @@ export const MessageHeader = ({ message, onReply, onReplyAll, onForward, onMore,
       <Box sx={{ display: "flex", flexDirection: "column", alignItems: "flex-end", gap: 0.5, flexShrink: 0 }}>
         <Typography variant="caption" color="text.secondary" sx={{ whiteSpace: "nowrap" }}>{date}</Typography>
         <Box sx={{ display: "flex" }}>
+          {onHeaderClick && <Tooltip title={t("Collapse")}><IconButton size="small" onClick={stop(onHeaderClick)} aria-label={t("Collapse")} aria-expanded><UnfoldLess fontSize="small" /></IconButton></Tooltip>}
           <Tooltip title={t("Reply")}><IconButton size="small" onClick={stop(onReply)} aria-label={t("Reply")}><Reply fontSize="small" /></IconButton></Tooltip>
           <Tooltip title={t("Reply all")}><IconButton size="small" onClick={stop(onReplyAll)} aria-label={t("Reply all")}><ReplyAll fontSize="small" /></IconButton></Tooltip>
           <Tooltip title={t("Forward")}><IconButton size="small" onClick={stop(onForward)} aria-label={t("Forward")}><Forward fontSize="small" /></IconButton></Tooltip>

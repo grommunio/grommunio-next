@@ -469,7 +469,11 @@ const Compose = ({ fullscreen, onToggleFullscreen, canPopOut }: ComposeProps) =>
     // The editor keeps showing the local image, the saved body references the attachment
     inlineImages.current.set(blobInfo.blobUri(), cid);
     inlineImages.current.set(`data:${blob.type || "image/png"};base64,${blobInfo.base64()}`, cid);
-    return blobInfo.blobUri();
+    // TinyMCE revokes its own blob URL once the upload is done, so the picture gets one that lives as long as the form
+    const url = URL.createObjectURL(blob);
+    objectUrls.current.push(url);
+    inlineImages.current.set(url, cid);
+    return url;
   };
 
   const handleDiscard = () => {
@@ -931,7 +935,8 @@ const Compose = ({ fullscreen, onToggleFullscreen, canPopOut }: ComposeProps) =>
         description={sendPrompt?.kind === "attachment" ? t("The message mentions an attachment, but nothing is attached.") : t("This message has no subject.")}
         confirmLabel={t("Send anyway")}
         onConfirm={() => sendPrompt && handleSend(sendPrompt.sendAt, { subject: true, attachment: sendPrompt.kind === "attachment" })}
-        onClose={() => setSendPrompt(null)}
+        // Confirming may have raised the next question, that one stays open
+        onClose={() => setSendPrompt(current => current === sendPrompt ? null : current)}
       />
       <ConfirmDialog
         open={confirmPlainText}
