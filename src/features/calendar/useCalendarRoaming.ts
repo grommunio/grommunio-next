@@ -22,7 +22,8 @@ export default function useCalendarRoaming() {
     fetch: async () => {
       const result = await dispatch(fetchRoaming());
       if (!fetchRoaming.fulfilled.match(result)) return undefined;
-      const { remote, ahead } = result.payload;
+      const { remote, ahead, unsupported } = result.payload;
+      if (unsupported) return { unsupported: true };
       return { apply: remote ? () => dispatch(roamingApplied(remote)) : undefined, ahead };
     },
     push: async () => pushRoaming.fulfilled.match(await dispatch(pushRoaming())),

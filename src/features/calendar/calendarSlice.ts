@@ -5,7 +5,7 @@ import { createAsyncThunk, createSelector, createSlice, PayloadAction } from "@r
 import type { Attachment, Calendar, Event, FileAttachment, PatternedRecurrence } from "microsoft-graph";
 import type { RootState } from "../../store";
 import * as api from "../../api/calendar";
-import { ApiError } from "../../api/graph";
+import { ApiError, isUnsupported } from "../../api/graph";
 import { pushAlertStack } from "../../features/alerts/alertsSlice";
 import { CalendarEvent, CalendarGroupInfo, CalendarPrefs, CalendarState, CalendarViewName } from "./types";
 import { isSharedCalendarId, loadSharedCalendars, saveSharedCalendars, sharedCalendarId, SharedCalendarRef, loadCalendarPrefs, loadRoamingStamp, loadView, loadVisibleCalendars, saveCalendarPrefs, saveRoamingStamp, saveView, saveVisibleCalendars, DEFAULT_CALENDAR_PREFS } from "./prefs";
@@ -76,7 +76,7 @@ export function groupCalendars(groups: CalendarGroupInfo[], calendars: Calendar[
 }
 
 // Settings in the mailbox that are newer than the ones here, null when this side is current or ahead
-export const fetchRoaming = createAsyncThunk<{ remote: CalendarRoaming | null; ahead: boolean }, void, ThunkApi>(
+export const fetchRoaming = createAsyncThunk<{ remote: CalendarRoaming | null; ahead: boolean; unsupported?: boolean }, void, ThunkApi>(
   "calendar/fetchRoaming",
   async (_arg, { rejectWithValue }) => {
     try {
@@ -86,6 +86,7 @@ export const fetchRoaming = createAsyncThunk<{ remote: CalendarRoaming | null; a
       return { remote: null, ahead: !remote || stamp > remote.updated };
     } catch (err) {
       // Backends without extended properties keep the settings in the browser
+      if (isUnsupported(err)) return { remote: null, ahead: false, unsupported: true };
       return rejectWithValue(errorMessage(err));
     }
   },

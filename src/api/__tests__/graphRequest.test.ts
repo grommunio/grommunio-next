@@ -138,6 +138,22 @@ describe("get", () => {
     expect(calls.filter(c => c.init.method === "GET")).toHaveLength(2);
   });
 
+  it("does not join a request that was sent while a change was on its way", async () => {
+    const stale = deferred();
+    const change = deferred();
+    let reads = 0;
+    handler = (_url, init) => init.method !== "GET" ? change.promise : ++reads === 1 ? stale.promise : { id: "1", isRead: true };
+    const written = patch("/me/messages/1", { isRead: true });
+    const during = get("/me/messages/1");
+    change.resolve({});
+    await written;
+    const after = get<{ isRead: boolean }>("/me/messages/1");
+    await expect(after).resolves.toEqual({ id: "1", isRead: true });
+    stale.resolve({ id: "1", isRead: false });
+    await expect(during).resolves.toEqual({ id: "1", isRead: false });
+    expect(reads).toBe(2);
+  });
+
   it("waits for Retry-After once and holds back other requests meanwhile", async () => {
     vi.useFakeTimers();
     handler = url => url.includes("/me/a") && calls.length === 1 ? throttled("3") : { ok: true };

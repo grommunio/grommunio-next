@@ -9,6 +9,7 @@ import sessionReducer from "../../session/sessionSlice";
 import * as messagesApi from "../../../api/messages";
 import * as foldersApi from "../../../api/folders";
 import * as rulesApi from "../../../api/rules";
+import { ApiError } from "../../../api/graph";
 import { saveRoamingStamp } from "../prefs";
 import { popoutKind, popoutUrl, sweepTargets } from "../utils";
 import type { ExtendedMailFolder } from "../../../types/messages";
@@ -193,6 +194,16 @@ describe("roaming", () => {
     expect((await run(store, fetchRoaming())).payload).toEqual({ remote: null, ahead: true });
     folderApi.getRoamingSettings.mockResolvedValue(JSON.stringify({ updated: 300, prefs: {} }));
     expect((await run(store, fetchRoaming())).payload).toEqual({ remote: null, ahead: false });
+  });
+
+  it("tells a backend that cannot keep the settings from a failed request", async () => {
+    const store = makeStore();
+    folderApi.getRoamingSettings.mockRejectedValue(new ApiError("Not supported", 501));
+    expect((await run(store, fetchRoaming())).payload).toEqual({ remote: null, ahead: false, unsupported: true });
+    folderApi.getRoamingSettings.mockRejectedValue(new ApiError("Service unavailable", 503));
+    expect(fetchRoaming.rejected.match(await run(store, fetchRoaming()))).toBe(true);
+    folderApi.getRoamingSettings.mockRejectedValue(new ApiError("No connection", 0, "NetworkError"));
+    expect(fetchRoaming.rejected.match(await run(store, fetchRoaming()))).toBe(true);
   });
 
   it("writes the snapshot with a time stamp", async () => {

@@ -7,7 +7,7 @@ import type { RootState } from "../../store";
 import { ExtendedMailFolder, MessageSensitivity, WELL_KNOWN_FOLDERS, WellKnownFolderName } from "../../types/messages";
 import * as foldersApi from "../../api/folders";
 import * as messagesApi from "../../api/messages";
-import { ApiError, ReadOptions } from "../../api/graph";
+import { ApiError, isUnsupported, ReadOptions } from "../../api/graph";
 import { createMessageRule } from "../../api/rules";
 import { pushAlertStack } from "../../features/alerts/alertsSlice";
 import {
@@ -891,7 +891,7 @@ export const sweepSender = createAsyncThunk<number, SweepArg, ThunkApi>(
 );
 
 // Settings in the mailbox that are newer than the ones here, null when this side is current or ahead
-export const fetchRoaming = createAsyncThunk<{ remote: RoamingSettings | null; ahead: boolean }, void, ThunkApi>(
+export const fetchRoaming = createAsyncThunk<{ remote: RoamingSettings | null; ahead: boolean; unsupported?: boolean }, void, ThunkApi>(
   "mail/fetchRoaming",
   async (_arg, { rejectWithValue }) => {
     try {
@@ -901,6 +901,7 @@ export const fetchRoaming = createAsyncThunk<{ remote: RoamingSettings | null; a
       return { remote: null, ahead: !remote || stamp > remote.updated };
     } catch (err) {
       // Backends without extended properties keep the settings in the browser
+      if (isUnsupported(err)) return { remote: null, ahead: false, unsupported: true };
       return rejectWithValue(errorMessage(err));
     }
   },

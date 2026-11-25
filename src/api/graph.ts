@@ -47,6 +47,10 @@ export const ABORTED = "Aborted";
 export const isAborted = (err: unknown): boolean => err instanceof ApiError && err.code === ABORTED;
 export const isNetworkError = (err: unknown): boolean => err instanceof ApiError && err.code === NETWORK_ERROR;
 
+// The backend cannot do what was asked, trying again will not help
+const UNSUPPORTED = new Set([400, 404, 405, 501]);
+export const isUnsupported = (err: unknown): boolean => err instanceof ApiError && UNSUPPORTED.has(err.status);
+
 const offline = () => typeof navigator !== "undefined" && navigator.onLine === false;
 
 // Graph throttles a mailbox at 4 concurrent requests per app
@@ -132,14 +136,19 @@ async function send<T>(task: () => Promise<T>, priority: Priority, idempotent = 
     if (signal?.aborted) throw new ApiError("Request cancelled", 0, ABORTED);
     return task();
   };
-  for (let attempt = 0; ; attempt++) {
-    try {
-      return await schedule(run, priority);
-    } catch (err) {
-      const wait = retryWait(err, attempt, idempotent);
-      if (wait === undefined) throw normalizeError(err);
-      pause(wait);
+  try {
+    for (let attempt = 0; ; attempt++) {
+      try {
+        return await schedule(run, priority);
+      } catch (err) {
+        const wait = retryWait(err, attempt, idempotent);
+        if (wait === undefined) throw normalizeError(err);
+        pause(wait);
+      }
     }
+  } finally {
+    // Nor one that was sent while the change was on its way
+    if (priority === "write") inFlight.clear();
   }
 }
 
