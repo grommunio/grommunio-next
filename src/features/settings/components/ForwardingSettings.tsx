@@ -23,13 +23,15 @@ export const ForwardingSettings = () => {
 
   useEffect(() => { dispatch(loadRules()); }, []);
 
+  const stored = useMemo(() => forwardingOf(rule), [rule]);
+
+  // A reload that brings the same rule again must not undo what was typed meanwhile
   useEffect(() => {
-    const current = forwardingOf(rule);
-    setEnabled(current.enabled);
-    setAddress(current.address);
-    setKeepCopy(current.keepCopy);
+    setEnabled(stored.enabled);
+    setAddress(stored.address);
+    setKeepCopy(stored.keepCopy);
     setEdited(false);
-  }, [rule]);
+  }, [rule?.id, stored.enabled, stored.address, stored.keepCopy]);
 
   const validAddress = isEmailAddress(address);
   // Switched off without an address there is nothing worth keeping

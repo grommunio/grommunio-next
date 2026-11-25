@@ -139,7 +139,8 @@ export function toDraft(rule?: MessageRule): RuleDraft {
     redirectTo: a.redirectTo || [],
     assignCategories: a.assignCategories || [],
     markImportance: a.markImportance || "",
-    stopProcessingRules: a.stopProcessingRules !== false,
+    // On by default for a new rule only, Graph leaves the action out when it is off
+    stopProcessingRules: rule?.id ? Boolean(a.stopProcessingRules) : a.stopProcessingRules !== false,
   };
 }
 

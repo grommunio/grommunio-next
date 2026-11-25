@@ -15,6 +15,16 @@ const outlookRule: MessageRule = {
 };
 
 describe("rule editor payload", () => {
+  it("stops processing more rules by default for a new rule only", () => {
+    expect(toDraft().stopProcessingRules).toBe(true);
+    const forwarding: MessageRule = { id: "f", displayName: "Forwarding", sequence: 1, isEnabled: true, conditions: {}, actions: { redirectTo: [{ emailAddress: { address: "b@x.com", name: "B" } }] } };
+    const draft = toDraft(forwarding);
+    expect(draft.stopProcessingRules).toBe(false);
+    expect(toRule({ ...draft, displayName: "Renamed" }, 1, forwarding).actions?.stopProcessingRules).toBe(false);
+    expect(toDraft({ ...forwarding, actions: { ...forwarding.actions, stopProcessingRules: null as any } }).stopProcessingRules).toBe(false);
+    expect(toDraft(outlookRule).stopProcessingRules).toBe(true);
+  });
+
   it("keeps conditions, exceptions and actions the editor doesn't manage", () => {
     const draft = toDraft(outlookRule);
     draft.conditions.subjectContains = ["offer"];
