@@ -164,7 +164,7 @@ export const SignatureSettings = () => {
         <TextField size="small" label={t("Signature name")} value={name} onChange={e => { setName(e.target.value); setDirty(true); }} inputProps={{ maxLength: 60 }} sx={{ minWidth: 200, flex: 1 }} />
       </Box>
       <Box sx={{ "& .tox-tinymce": { borderRadius: 1 }, mb: 1.5 }}>
-        <Editor
+        <Editor licenseKey="gpl"
           key={selected}
           tinymceScriptSrc={TINYMCE_SCRIPT_SRC}
           onInit={(_e, editor) => { editorRef.current = editor; }}
@@ -299,7 +299,7 @@ export const AutoRepliesSettings = () => {
         )}
         <Typography variant="subtitle2">{personal ? t("Reply message") : t("Reply inside my organization")}</Typography>
         <Box sx={{ "& .tox-tinymce": { borderRadius: 1 } }}>
-          <Editor key={"i" + (current?.internalReplyMessage || "").length} tinymceScriptSrc={TINYMCE_SCRIPT_SRC} onInit={(_e, ed) => { internalRef.current = ed; }} onDirty={() => setEdited(true)} initialValue={current?.internalReplyMessage || ""} init={editorInit} disabled={disabled} />
+          <Editor licenseKey="gpl" key={"i" + (current?.internalReplyMessage || "").length} tinymceScriptSrc={TINYMCE_SCRIPT_SRC} onInit={(_e, ed) => { internalRef.current = ed; }} onDirty={() => setEdited(true)} initialValue={current?.internalReplyMessage || ""} init={editorInit} disabled={disabled} />
         </Box>
         {personal && <FormControlLabel disabled={disabled} control={<Checkbox checked={external === "contactsOnly"} onChange={e => edit(setExternal)(e.target.checked ? "contactsOnly" : "all")} />} label={t("Send replies only to my contacts")} />}
         {!personal && <FormControl disabled={disabled}>
@@ -314,7 +314,7 @@ export const AutoRepliesSettings = () => {
           <FormControlLabel disabled={disabled} control={<Checkbox checked={sameExternal} onChange={e => edit(setSameExternal)(e.target.checked)} />} label={t("Use the same message for people outside my organization")} />
           {!sameExternal && (
             <Box sx={{ "& .tox-tinymce": { borderRadius: 1 } }}>
-              <Editor key={"e" + (current?.externalReplyMessage || "").length} tinymceScriptSrc={TINYMCE_SCRIPT_SRC} onEditorChange={value => setExternalEdited(value)} onDirty={() => setEdited(true)} initialValue={externalInitial} init={editorInit} disabled={disabled} />
+              <Editor licenseKey="gpl" key={"e" + (current?.externalReplyMessage || "").length} tinymceScriptSrc={TINYMCE_SCRIPT_SRC} onEditorChange={value => setExternalEdited(value)} onDirty={() => setEdited(true)} initialValue={externalInitial} init={editorInit} disabled={disabled} />
             </Box>
           )}
         </>}

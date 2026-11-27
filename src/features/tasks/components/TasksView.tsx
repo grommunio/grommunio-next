@@ -638,7 +638,8 @@ const TasksView = () => {
           </Box>
         )}
       </Box>
-      <Menu open={Boolean(listMenu)} onClose={() => setListMenu(null)} anchorReference="anchorPosition" anchorPosition={listMenu?.anchor} MenuListProps={{ dense: true }}>
+      {/* Focus goes to the rename field, not back to the row */}
+      <Menu open={Boolean(listMenu)} onClose={() => setListMenu(null)} disableRestoreFocus anchorReference="anchorPosition" anchorPosition={listMenu?.anchor} MenuListProps={{ dense: true }}>
         <MenuItem onClick={() => { setEditingList({ id: listMenu!.list.id!, value: listMenu!.list.displayName || "", header: listMenu!.header || (!isMobile && !listsVisible) }); setListMenu(null); }}><ListItemIcon><DriveFileRenameOutline fontSize="small" /></ListItemIcon><ListItemText>{t("Rename")}</ListItemText></MenuItem>
         <MenuItem onClick={() => { setConfirmDeleteList(listMenu!.list); setListMenu(null); }}><ListItemIcon><DeleteOutline fontSize="small" /></ListItemIcon><ListItemText>{t("Delete list")}</ListItemText></MenuItem>
       </Menu>

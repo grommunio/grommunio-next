@@ -878,7 +878,7 @@ const Compose = ({ fullscreen, onToggleFullscreen, canPopOut }: ComposeProps) =>
           </Box>
           <Box sx={{ flex: 1, display: "flex", flexDirection: "column", minHeight: 320, p: 2, pt: 1, "& .tox .tox-edit-area__iframe": { borderRadius: 1 }, "& .tox-tinymce": { border: "none !important", flex: 1 }, "& .tox .tox-edit-area::before": { border: "none !important" } }}>
             {!editorReady && <Box sx={{ display: "flex", justifyContent: "center", py: 4 }}><CircularProgress size={24} /></Box>}
-            {editorBody && editorBody.key === key && <Editor
+            {editorBody && editorBody.key === key && <Editor licenseKey="gpl"
               key={`${key}-${plainText}`}
               tinymceScriptSrc={TINYMCE_SCRIPT_SRC}
               onInit={(_evt, editor) => handleEditorInit(editor)}

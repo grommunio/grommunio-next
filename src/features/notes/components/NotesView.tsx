@@ -315,7 +315,7 @@ const NotesView = () => {
               <>
                 {isMobile && <Box sx={{ p: 1 }}><IconButton onClick={() => navigate("/notes")} aria-label={t("Back")}><ArrowBack /></IconButton></Box>}
                 <Box sx={{ flex: 1, minHeight: 0, display: "flex", flexDirection: "column", p: 2, "& .tox-tinymce": { border: "none !important", background: "transparent", flex: 1 }, "& .tox .tox-edit-area__iframe": { background: "transparent !important" }, "& .tox:not(.tox-tinymce-inline) .tox-editor-header": { background: "transparent", boxShadow: "none", borderBottom: `1px solid ${theme.palette.divider}` }, "& .tox .tox-toolbar__primary": { background: "transparent" } }}>
-                  <Editor
+                  <Editor licenseKey="gpl"
                     key={editorSession.current?.key}
                     tinymceScriptSrc={TINYMCE_SCRIPT_SRC}
                     initialValue={editorSession.current?.initial}

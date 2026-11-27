@@ -141,9 +141,9 @@ const AppRail = () => {
               onDragLeave={() => setDropTarget(null)}
               onDrop={handleDrop(item)}
               sx={{
-                mx: { xs: 0, sm: 1 },
+                mx: { xs: 0, sm: 0.5 },
                 py: { xs: 0.5, sm: 1 },
-                px: 0.5,
+                px: 0.25,
                 flex: { xs: "1 1 0", sm: "0 0 auto" },
                 minWidth: 0,
                 maxWidth: { xs: 96, sm: "none" },
@@ -158,7 +158,7 @@ const AppRail = () => {
                 "&::before": active ? {
                   content: '""',
                   position: "absolute",
-                  left: { xs: "25%", sm: -8 },
+                  left: { xs: "25%", sm: -4 },
                   right: { xs: "25%", sm: "auto" },
                   top: { xs: 0, sm: 10 },
                   bottom: { xs: "auto", sm: 10 },

@@ -740,7 +740,7 @@ const EventEditor = ({ target, onClose }: EventEditorProps) => {
                 <Subject sx={{ color: "text.secondary", mt: 1 }} />
                 <Box sx={{ flex: 1, minWidth: 0, display: "flex", flexDirection: "column", "& .tox-tinymce": { flex: 1, borderRadius: 1 } }}>
                   {/* Somebody else's invitation never gets into the editor, it would fetch its remote content */}
-                  {!isOrganizer ? <EventBody body={source?.body} /> : <Editor
+                  {!isOrganizer ? <EventBody body={source?.body} /> : <Editor licenseKey="gpl"
                     tinymceScriptSrc={TINYMCE_SCRIPT_SRC}
                     onInit={(_e, editor) => { editorRef.current = editor; }}
                     onKeyDown={handleShortcut}
