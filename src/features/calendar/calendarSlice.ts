@@ -361,17 +361,34 @@ const attachmentWarning = (failed: AttachmentFailure[]) => pushAlertStack({
 // t("The file is too large")
 
 // The invitation goes out as soon as an event has attendees, so with files they are added last
-const deferredAttendees = (event: Event, files?: File[]) => files?.length && event.attendees?.length ? event.attendees : undefined;
+const deferredAttendees = (event: Event, files?: File[], copies?: FileAttachment[]) =>
+  (files?.length || copies?.length) && event.attendees?.length ? event.attendees : undefined;
 
-// Don't reject on attachment failures, the event exists and a retry must PATCH it
-export const createEvent = createAsyncThunk<SavedEvent, { event: Event; calendarId?: string; files?: File[] }, ThunkApi>(
+// The saved attachments of an event with their content, to put them on a copy of it
+async function attachmentCopies(id: string, skip: string[] = []): Promise<FileAttachment[]> {
+  const copies: FileAttachment[] = [];
+  const saved = (await api.eventAttachments({ id })).filter(a => !skip.includes(a.id!));
+  for (const attachment of saved) copies.push(await api.getEventAttachmentContent(id, attachment.id!));
+  return copies;
+}
+
+// copies: attachments taken over from another event, the new event is of no use without them.
+// Don't reject on failures of new files, the event exists and a retry must PATCH it
+export const createEvent = createAsyncThunk<SavedEvent, { event: Event; calendarId?: string; files?: File[]; copies?: FileAttachment[] }, ThunkApi>(
   "calendar/createEvent",
-  async ({ event, calendarId, files }, { dispatch, rejectWithValue }) => {
-    const attendees = deferredAttendees(event, files);
+  async ({ event, calendarId, files, copies = [] }, { dispatch, rejectWithValue }) => {
+    const attendees = deferredAttendees(event, files, copies);
     let created: Event;
     try {
       created = await api.postEvent(attendees ? { ...event, attendees: [] } : event, calendarId, browserTimeZone());
     } catch (err) {
+      dispatch(pushAlertStack({ message: errorMessage(err), severity: "error" }));
+      return rejectWithValue(errorMessage(err));
+    }
+    try {
+      for (const copy of copies) await api.copyFileAttachment(created.id!, copy);
+    } catch (err) {
+      await api.deleteEvent(created.id!).catch(() => undefined);
       dispatch(pushAlertStack({ message: errorMessage(err), severity: "error" }));
       return rejectWithValue(errorMessage(err));
     }
@@ -437,10 +454,9 @@ export const moveToCalendar = createAsyncThunk<{ id: string; calendarId: string;
       dispatch(pushAlertStack({ message: errorMessage(err), severity: "error" }));
       return rejectWithValue(errorMessage(err));
     };
-    const attachments: FileAttachment[] = [];
+    let attachments: FileAttachment[];
     try {
-      const saved = (await api.eventAttachments({ id })).filter(a => !skipAttachments.includes(a.id!));
-      for (const attachment of saved) attachments.push(await api.getEventAttachmentContent(id, attachment.id!));
+      attachments = await attachmentCopies(id, skipAttachments);
     } catch (err) {
       return fail(err);
     }
@@ -495,21 +511,29 @@ async function seriesCut(occurrenceId: string, masterId: string): Promise<{ mast
 
 type SeriesCutArg = { occurrenceId: string; masterId: string };
 
-// The series ends before the occurrence and the event starts a new one from there
-export const splitSeries = createAsyncThunk<SavedEvent, SeriesCutArg & { event: Event; calendarId?: string; files?: File[] }, ThunkApi>(
+// The series ends before the occurrence and the event starts a new one from there.
+// The new series takes the attachments of the old one along, except skipAttachments.
+export const splitSeries = createAsyncThunk<SavedEvent, SeriesCutArg & { event: Event; calendarId?: string; files?: File[]; skipAttachments?: string[] }, ThunkApi>(
   "calendar/splitSeries",
-  async ({ occurrenceId, masterId, event, calendarId, files }, { dispatch, rejectWithValue }) => {
+  async ({ occurrenceId, masterId, event, calendarId, files, skipAttachments = [] }, { dispatch, rejectWithValue }) => {
     let cut: Awaited<ReturnType<typeof seriesCut>>;
+    let copies: FileAttachment[] = [];
     try {
       cut = await seriesCut(occurrenceId, masterId);
-      if (cut.rest) await api.patchEvent({ id: masterId, recurrence: cut.rest }, browserTimeZone());
+      if (cut.rest) {
+        copies = await attachmentCopies(masterId, skipAttachments);
+        if (copies.some(a => !a.contentBytes)) throw new Error("Attached items and links cannot be copied to the new series");
+        await api.patchEvent({ id: masterId, recurrence: cut.rest }, browserTimeZone());
+      } else {
+        for (const attachmentId of skipAttachments) await api.deleteEventAttachment(masterId, attachmentId);
+      }
     } catch (err) {
       dispatch(pushAlertStack({ message: errorMessage(err), severity: "error" }));
       return rejectWithValue(errorMessage(err));
     }
     // From its first event on, the change is one to the whole series
     const result = cut.rest ?
-      await dispatch(createEvent({ event, calendarId, files })) :
+      await dispatch(createEvent({ event, calendarId, files, copies })) :
       await dispatch(updateEvent({ event: { ...event, id: masterId }, files }));
     if (createEvent.fulfilled.match(result) || updateEvent.fulfilled.match(result)) {
       dispatch(refreshEvents());
@@ -519,6 +543,7 @@ export const splitSeries = createAsyncThunk<SavedEvent, SeriesCutArg & { event: 
     return rejectWithValue(result.payload || "");
   },
 );
+// t("Attached items and links cannot be copied to the new series")
 
 export const deleteFollowing = createAsyncThunk<string, SeriesCutArg, ThunkApi>(
   "calendar/deleteFollowing",
@@ -677,12 +702,14 @@ const calendarSlice = createSlice({
         state.error = undefined;
       })
       .addCase(loadCalendars.fulfilled, (state, action) => {
+        // The store decides, the storage may be blocked and never remember a choice
+        const firstRun = !state.calendarsLoaded && loadVisibleCalendars() === null;
         state.calendars = [...action.payload, ...sharedCalendarEntries(state.shared)];
         state.calendarsLoaded = true;
         state.calendarsLoading = false;
         const ids = state.calendars.map(c => c.id!);
         // First run shows the default calendar, later runs drop deleted ones
-        if (loadVisibleCalendars() === null) {
+        if (firstRun) {
           const def = action.payload.find(c => c.isDefaultCalendar) || action.payload[0];
           state.visibleCalendarIds = def?.id ? [def.id] : [];
         } else {

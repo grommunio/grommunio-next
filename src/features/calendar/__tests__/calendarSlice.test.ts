@@ -66,6 +66,15 @@ describe("calendar reducer", () => {
     expect(state.calendarErrors).toEqual({});
   });
 
+  it("keeps the shown calendars when the list is loaded again without a storage to remember them", () => {
+    const list = [{ id: "a", isDefaultCalendar: true }, { id: "b" }, { id: "c" }];
+    let state = reducer(initial, loadCalendars.fulfilled(list, "r"));
+    expect(state.visibleCalendarIds).toEqual(["a"]);
+    state = reducer(state, toggleCalendarVisible("b"));
+    state = reducer(state, loadCalendars.fulfilled(list.slice(0, 2), "r2"));
+    expect(state.visibleCalendarIds).toEqual(["a", "b"]);
+  });
+
   it("keeps the events of a calendar whose reload failed", () => {
     let state = reducer(initial, loadCalendars.fulfilled([{ id: "a", isDefaultCalendar: true }, { id: "b" }], "r"));
     state = { ...state, visibleCalendarIds: ["a", "b"] };

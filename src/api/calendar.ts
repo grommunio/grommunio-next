@@ -98,13 +98,6 @@ export async function getRecurringEventInstances(event: Event, calendarId?: stri
   return response.value;
 }
 
-// The ids of the occurrences of a series that overlap the given time
-export async function getEventInstanceIds(masterId: string, start: string, end: string): Promise<string[]> {
-  const path = `/me/events/${masterId}/instances?startDateTime=${encodeURIComponent(start)}&endDateTime=${encodeURIComponent(end)}`;
-  const instances = await getAll<Event>(path, { select: ["id"], top: 250 });
-  return instances.map(e => e.id!);
-}
-
 export async function postEvent(newEvent: Event, calendarId: string | undefined, timeZone?: string): Promise<Event> {
   return post<Event>(eventsBase(calendarId), newEvent, { headers: timeZoneHeaders(timeZone) });
 }

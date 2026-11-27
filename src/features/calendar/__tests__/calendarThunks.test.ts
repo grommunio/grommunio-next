@@ -13,6 +13,7 @@ vi.mock("../../../api/calendar", () => ({
   copyFileAttachment: vi.fn(),
   eventAttachments: vi.fn(),
   getEventAttachmentContent: vi.fn(),
+  deleteEventAttachment: vi.fn(),
   deleteEvent: vi.fn(),
   cancelEvent: vi.fn(),
   respondToEvent: vi.fn(),
@@ -224,6 +225,7 @@ describe("calendar thunks", () => {
       { id: "m1", recurrence, ...master } :
       { id: "o5", start: { dateTime: `${occurrenceDay}T10:00:00`, timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone } });
     const shortened = { id: "m1", recurrence: { pattern: recurrence.pattern, range: { type: "endDate", startDate: "2026-11-02", endDate: "2026-11-05" } } };
+    beforeEach(() => api.eventAttachments.mockResolvedValue([]));
 
     it("ends the old series and starts a new one with the changes", async () => {
       const store = makeStore();
@@ -254,6 +256,62 @@ describe("calendar thunks", () => {
       await store.dispatch(splitSeries({ ...cut, event: { subject: "Changed" } }) as any);
       expect(api.postEvent).not.toHaveBeenCalled();
       expect(api.patchEvent.mock.calls.map(c => c[0])).toEqual([{ id: "m1", subject: "Changed" }]);
+    });
+
+    it("takes the files of the old series along, except the removed ones", async () => {
+      const store = makeStore();
+      series("2026-11-06");
+      const order: string[] = [];
+      api.eventAttachments.mockResolvedValue([{ id: "a1", name: "agenda.pdf" }, { id: "a2", name: "gone.txt" }]);
+      api.getEventAttachmentContent.mockImplementation(async (_id, attachmentId) => ({ id: attachmentId, name: "agenda.pdf", contentBytes: "eA==" }));
+      api.patchEvent.mockImplementation(async event => { order.push(event.attendees ? "attendees" : "patch"); return event; });
+      api.postEvent.mockImplementation(async () => { order.push("post"); return { id: "n1" }; });
+      api.copyFileAttachment.mockImplementation(async () => { order.push("copy"); return {}; });
+      const attendees = [{ emailAddress: { address: "bob@example.com" } }];
+      const result = await store.dispatch(splitSeries({ ...cut, event: { subject: "Changed", attendees }, skipAttachments: ["a2"] }) as any);
+      expect(splitSeries.fulfilled.match(result)).toBe(true);
+      expect(api.eventAttachments).toHaveBeenCalledWith({ id: "m1" });
+      expect(api.getEventAttachmentContent.mock.calls).toEqual([["m1", "a1"]]);
+      expect(api.copyFileAttachment).toHaveBeenCalledWith("n1", expect.objectContaining({ id: "a1" }));
+      expect(api.postEvent.mock.calls[0][0]).toEqual({ subject: "Changed", attendees: [] });
+      expect(order).toEqual(["patch", "post", "copy", "attendees"]);
+    });
+
+    it("keeps the old series whole when a file cannot be copied", async () => {
+      const store = makeStore();
+      series("2026-11-06");
+      api.eventAttachments.mockResolvedValue([{ id: "a1", name: "agenda.pdf" }]);
+      api.getEventAttachmentContent.mockResolvedValue({ id: "a1", name: "agenda.pdf", contentBytes: "eA==" });
+      api.patchEvent.mockImplementation(async event => event);
+      api.postEvent.mockResolvedValue({ id: "n1" });
+      api.copyFileAttachment.mockRejectedValue(new Error("too large"));
+      api.deleteEvent.mockResolvedValue();
+      const result = await store.dispatch(splitSeries({ ...cut, event: { subject: "Changed" } }) as any);
+      expect(splitSeries.rejected.match(result)).toBe(true);
+      expect(api.deleteEvent.mock.calls).toEqual([["n1"]]);
+      expect(api.patchEvent.mock.calls.map(c => c[0])).toEqual([shortened, { id: "m1", recurrence }]);
+      expect(store.getState().alerts.stack.at(-1)).toMatchObject({ message: "too large", severity: "error" });
+    });
+
+    it("does not split a series with an attachment that is not a file", async () => {
+      const store = makeStore();
+      series("2026-11-06");
+      api.eventAttachments.mockResolvedValue([{ id: "a1", name: "Mail" }]);
+      api.getEventAttachmentContent.mockResolvedValue({ id: "a1", name: "Mail" });
+      const result = await store.dispatch(splitSeries({ ...cut, event: { subject: "Changed" } }) as any);
+      expect(splitSeries.rejected.match(result)).toBe(true);
+      expect(api.patchEvent).not.toHaveBeenCalled();
+      expect(api.postEvent).not.toHaveBeenCalled();
+    });
+
+    it("removes files from the series itself when the split takes all of it", async () => {
+      const store = makeStore();
+      series("2026-11-02");
+      api.patchEvent.mockImplementation(async event => event);
+      api.deleteEventAttachment.mockResolvedValue();
+      await store.dispatch(splitSeries({ ...cut, event: { subject: "Changed" }, skipAttachments: ["a2"] }) as any);
+      expect(api.deleteEventAttachment.mock.calls).toEqual([["m1", "a2"]]);
+      expect(api.copyFileAttachment).not.toHaveBeenCalled();
     });
 
     it("deletes the rest of a series by ending it early", async () => {

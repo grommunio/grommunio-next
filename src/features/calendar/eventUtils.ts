@@ -264,6 +264,36 @@ export function truncateRecurrence(recurrence: PatternedRecurrence, occurrenceDa
   return { pattern: recurrence.pattern, range };
 }
 
+// How many occurrences the pattern has before the given day of an occurrence, deleted ones included
+export function occurrencesBefore(recurrence: PatternedRecurrence, occurrenceDate: string): number {
+  const pattern = recurrence.pattern;
+  const startDate = recurrence.range?.startDate;
+  if (!pattern || !startDate || occurrenceDate <= startDate) return 0;
+  // UTC, a DST change must not shorten a day
+  const start = dayjs.utc(startDate);
+  const day = dayjs.utc(occurrenceDate);
+  const interval = Math.max(pattern.interval || 1, 1);
+  switch (pattern.type) {
+  case "daily": return Math.floor(day.diff(start, "day") / interval);
+  case "weekly": {
+    const firstDay = (WEEKDAYS.indexOf(pattern.firstDayOfWeek || "sunday") + 1) % 7;
+    const firstWeek = start.subtract((start.day() - firstDay + 7) % 7, "day");
+    const days = pattern.daysOfWeek?.length ? pattern.daysOfWeek : [weekdayOf(start)];
+    let count = 0;
+    for (let week = firstWeek; week.isBefore(day); week = week.add(interval, "week")) {
+      for (const name of days) {
+        const date = week.add((WEEKDAYS.indexOf(name) + 1 - firstDay + 7) % 7, "day");
+        if (!date.isBefore(start) && date.isBefore(day)) count++;
+      }
+    }
+    return count;
+  }
+  case "absoluteMonthly":
+  case "relativeMonthly": return Math.floor(((day.year() - start.year()) * 12 + day.month() - start.month()) / interval);
+  default: return Math.floor((day.year() - start.year()) / interval);
+  }
+}
+
 // The rest of a series from the given occurrence on; before counts the occurrences that stay behind
 export function followingRecurrence(recurrence: PatternedRecurrence, start: Dayjs, before = 0): PatternedRecurrence {
   const range = { ...recurrence.range };

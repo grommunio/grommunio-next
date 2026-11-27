@@ -21,8 +21,8 @@ import type { Attachment, Attendee, Event, FileAttachment, PatternedRecurrence, 
 import { useTypeDispatch, useTypeSelector } from "../../../store";
 import { createEvent, deleteEvent, DeleteMode, loadEventDetails, moveToCalendar, refreshEvents, splitSeries, updateEvent } from "../calendarSlice";
 import {
-  ALL_DAY_REMINDER, alignRecurrence, attendeeList, attendeePatch, deleteModeFor, eventChanges, followingRecurrence, isMovableEvent, isWritableCalendar, onlineMeetingProviderOf,
-  reminderLabel, reminderValues, restoreTimes, safeHttpUrl, shiftEnd, showAsOptions, toExclusiveAllDayEnd, toInclusiveAllDayEnd,
+  ALL_DAY_REMINDER, alignRecurrence, attendeeList, attendeePatch, deleteModeFor, eventChanges, followingRecurrence, isMovableEvent, isWritableCalendar, occurrenceDate, occurrencesBefore,
+  onlineMeetingProviderOf, reminderLabel, reminderValues, restoreTimes, safeHttpUrl, shiftEnd, showAsOptions, toExclusiveAllDayEnd, toInclusiveAllDayEnd,
 } from "../eventUtils";
 import { browserTimeZone, dateToGraphDate, dayjs, Dayjs, fromZoneWallTime, graphEventRange, ianaTimeZone, roundToStep, timeZoneOptions, toZoneWallTime, utcOffsetLabel } from "../dates";
 import RecipientField from "../../mail/components/RecipientField";
@@ -33,7 +33,7 @@ import RsvpBar from "./RsvpBar";
 import ForwardEventDialog from "./ForwardEventDialog";
 import { TINYMCE_SCRIPT_SRC } from "../../../constants";
 import { purify, tinymceLanguage } from "../../mail/utils-compose";
-import { deleteEventAttachment, eventAttachments, getEventAttachmentContent, getEventInstanceIds } from "../../../api/calendar";
+import { deleteEventAttachment, eventAttachments, getEvent, getEventAttachmentContent } from "../../../api/calendar";
 import { pushAlertStack } from "../../../features/alerts/alertsSlice";
 import { fileToBase64 } from "../../../utils";
 import { presetColor } from "../../mail/categories";
@@ -152,11 +152,13 @@ const EventEditor = ({ target, onClose }: EventEditorProps) => {
     (target.event.type !== "occurrence" && target.event.type !== "exception");
 
   const savedId = editId || createdId;
+  // The rest of a series starts out with the files of the series
+  const attachmentsId = savedId || (following ? loadId : undefined);
   const allDayReminder = prefs.defaultReminder < 0 ? -1 : ALL_DAY_REMINDER;
 
   useEffect(() => {
-    if (savedId) eventAttachments({ id: savedId }).then(setAttachments).catch(() => undefined);
-  }, [savedId]);
+    if (attachmentsId) eventAttachments({ id: attachmentsId }).then(setAttachments).catch(() => undefined);
+  }, [attachmentsId]);
 
   // Init once: from the target when creating, from fresh details when editing
   useEffect(() => {
@@ -192,13 +194,21 @@ const EventEditor = ({ target, onClose }: EventEditorProps) => {
         return;
       }
       let before = 0;
-      const range = result.payload.recurrence?.range;
-      if (following && range?.type === "numbered" && range.startDate) {
+      const master = result.payload;
+      if (following && master.recurrence?.range?.type === "numbered") {
+        let occurrence: Event = target.event;
+        // Only the full event knows the day a moved occurrence belongs to
+        if (occurrence.type === "exception") {
+          try {
+            occurrence = await getEvent(occurrence.id!, browserTimeZone());
+          } catch {
+            if (!cancelled && !initRef.current) setLoadFailed(true);
+            return;
+          }
+          if (cancelled || initRef.current) return;
+        }
         // The occurrences that stay with the old series no longer count for the new one
-        const from = dayjs(range.startDate).subtract(1, "day").toISOString();
-        const to = dayjs(target.event.start_).subtract(1, "minute").toISOString();
-        before = await getEventInstanceIds(loadId, from, to).then(ids => ids.length).catch(() => 0);
-        if (cancelled || initRef.current) return;
+        before = occurrencesBefore(master.recurrence, occurrenceDate(occurrence, master));
       }
       initRef.current = true;
       applyEvent(result.payload, before);
@@ -372,7 +382,7 @@ const EventEditor = ({ target, onClose }: EventEditorProps) => {
     }
     const created = { event: { ...current, body }, calendarId: calendarId || undefined, files };
     const result = savedId ? await dispatch(updateEvent({ event: { ...changes, id: savedId }, files })) :
-      target.mode === "edit" && following ? await dispatch(splitSeries({ ...created, occurrenceId: target.event.id!, masterId: target.event.seriesMasterId! })) :
+      target.mode === "edit" && following ? await dispatch(splitSeries({ ...created, occurrenceId: target.event.id!, masterId: target.event.seriesMasterId!, skipAttachments: removed })) :
         await dispatch(createEvent(created));
     setBusy(false);
     if (!createEvent.fulfilled.match(result) && !updateEvent.fulfilled.match(result) && !splitSeries.fulfilled.match(result)) return;
@@ -386,7 +396,11 @@ const EventEditor = ({ target, onClose }: EventEditorProps) => {
     }
     // Keep the dialog open with just the failed files, the event is saved
     if (!savedId && saved.id) setCreatedId(saved.id);
-    else if (savedId) eventAttachments({ id: savedId }).then(setAttachments).catch(() => undefined);
+    if (savedId || following) {
+      // A split series has its own copies of the files, without the removed ones
+      setRemoved([]);
+      eventAttachments({ id: savedId || saved.id! }).then(setAttachments).catch(() => undefined);
+    }
     // Attendees that were held back go out with the retry
     const sentAttendees = attendeesPending ? (savedId ? baseline.current?.attendees : []) : current.attendees;
     baseline.current = { ...current, attendees: sentAttendees };
@@ -439,7 +453,7 @@ const EventEditor = ({ target, onClose }: EventEditorProps) => {
     // Files that are not uploaded yet are read from disk
     const pending = pendingAttachments.findIndex(a => a.id === attachment.id);
     if (pending !== -1) return { ...attachment, contentBytes: (await fileToBase64(files[pending])).split("base64,")[1] };
-    return (attachment as FileAttachment).contentBytes ? attachment as FileAttachment : getEventAttachmentContent(savedId!, attachment.id!);
+    return (attachment as FileAttachment).contentBytes ? attachment as FileAttachment : getEventAttachmentContent(attachmentsId!, attachment.id!);
   };
 
   // What the wall clock times of the form are as moments

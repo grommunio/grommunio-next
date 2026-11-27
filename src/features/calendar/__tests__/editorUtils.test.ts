@@ -6,7 +6,7 @@ process.env.TZ = "Europe/Berlin";
 
 import { dayjs } from "../dates";
 import {
-  alignRecurrence, attendeeList, availabilityFromEvents, availabilitySelection, availabilityWindow, eventChanges, followingRecurrence, isMovableEvent, occurrenceDate,
+  alignRecurrence, attendeeList, availabilityFromEvents, availabilitySelection, availabilityWindow, eventChanges, followingRecurrence, isMovableEvent, occurrenceDate, occurrencesBefore,
   onlineMeetingProviderOf, reminderLabel, reminderValues, replyAllAddresses, restoreTimes, scheduleAddresses, shiftEnd, showAsOptions, truncateRecurrence, weekdaysFrom, weekIndexOf, weekStartDay,
   withoutNulls,
 } from "../eventUtils";
@@ -138,6 +138,24 @@ describe("splitting a series", () => {
     expect(rest.range).toMatchObject({ type: "numbered", startDate: "2026-11-16", numberOfOccurrences: 8 });
     expect(rest.pattern).toEqual(weekly.pattern);
     expect(weekly.range?.numberOfOccurrences).toBe(10);
+  });
+
+  it("counts the occurrences before a day by the pattern, so deleted ones count too", () => {
+    const of = (pattern: PatternedRecurrence["pattern"], startDate = "2026-11-02"): PatternedRecurrence => ({ pattern, range: { type: "numbered", startDate, numberOfOccurrences: 10 } });
+    expect(occurrencesBefore(weekly, "2026-11-30")).toBe(4);
+    expect(occurrencesBefore(weekly, "2026-11-02")).toBe(0);
+    expect(occurrencesBefore(of({ type: "daily", interval: 3 }), "2026-11-14")).toBe(4);
+    // Across the end of summer time
+    expect(occurrencesBefore(of({ type: "daily", interval: 1 }, "2026-10-20"), "2026-10-27")).toBe(7);
+    // Monday the 2nd: Mon, Wed | Mon, Wed | Mon
+    expect(occurrencesBefore(of({ type: "weekly", interval: 2, daysOfWeek: ["monday", "wednesday"], firstDayOfWeek: "sunday" }), "2026-12-02")).toBe(5);
+    // Starts on a Wednesday, the Monday of that week is not part of the series
+    expect(occurrencesBefore(of({ type: "weekly", interval: 1, daysOfWeek: ["monday", "wednesday"], firstDayOfWeek: "monday" }, "2026-11-04"), "2026-11-11")).toBe(2);
+    // Sunday belongs to the week that Monday starts
+    expect(occurrencesBefore(of({ type: "weekly", interval: 2, daysOfWeek: ["monday", "sunday"], firstDayOfWeek: "monday" }), "2026-11-16")).toBe(2);
+    expect(occurrencesBefore(of({ type: "absoluteMonthly", interval: 2, dayOfMonth: 31 }, "2026-08-31"), "2027-02-28")).toBe(3);
+    expect(occurrencesBefore(of({ type: "relativeMonthly", interval: 1, daysOfWeek: ["friday"], index: "last" }, "2026-11-27"), "2027-01-29")).toBe(2);
+    expect(occurrencesBefore(of({ type: "absoluteYearly", interval: 1, dayOfMonth: 2, month: 11 }), "2029-11-02")).toBe(3);
   });
 
   it("reads the day of an occurrence in the zone of the series", () => {
