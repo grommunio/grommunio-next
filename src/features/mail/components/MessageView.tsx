@@ -129,7 +129,6 @@ export const MessageHeader = ({ message, onReply, onReplyAll, onForward, onMore,
             <RecipientLine label={t("Bcc")} recipients={message.bccRecipients} />
             {Boolean(message.replyTo?.length) && <RecipientLine label={t("Reply to")} recipients={message.replyTo} />}
             <Typography variant="body2" color="text.secondary"><Box component="span" sx={{ display: "inline-block", minWidth: 36 }}>{t("Date")}</Box><Box component="span" sx={{ color: "text.primary" }}>{date}</Box></Typography>
-            {message.webLink && <Link href={message.webLink} target="_blank" rel="noopener" variant="body2">{t("Open in Outlook on the web")}</Link>}
           </Box>
         </Collapse>
       </Box>
