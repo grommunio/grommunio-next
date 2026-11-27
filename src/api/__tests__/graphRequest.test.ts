@@ -288,6 +288,15 @@ describe("batch", () => {
     expect(retried[0].dependsOn).toBeUndefined();
   });
 
+  it("sends no more parts per call than the mailbox runs at once", async () => {
+    handler = (_url, init) => ({
+      responses: JSON.parse(String(init.body)).requests.map((r: any) => ({ id: r.id, status: 200 })),
+    });
+    const result = await batch(Array.from({ length: 6 }, (_v, i) => ({ id: String(i), method: "GET" as const, url: `/me/${i}` })));
+    expect(result.map(r => r.id)).toEqual(["0", "1", "2", "3", "4", "5"]);
+    expect(calls.map(c => JSON.parse(String(c.init.body)).requests.length)).toEqual([4, 2]);
+  });
+
   it("reports a still throttled item after one retry", async () => {
     vi.useFakeTimers();
     handler = (_url, init) => ({

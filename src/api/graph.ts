@@ -60,7 +60,7 @@ const MAX_RETRIES = 2;
 const MAX_THROTTLE_WAIT = 30;
 
 type Priority = "write" | "read" | "background";
-type Job = { priority: Priority; start: () => void };
+type Job = { priority: Priority; weight: number; start: () => void };
 
 const queue: Job[] = [];
 let active = 0;
@@ -72,9 +72,10 @@ function pump() {
   if (pauseTimer) return;
   while (active < MAX_CONCURRENT) {
     const index = queue.findIndex(job => job.priority !== "background" || activeBackground < MAX_BACKGROUND);
-    if (index < 0) return;
+    // A job that needs several slots waits for them, later ones do not overtake it
+    if (index < 0 || active + queue[index].weight > MAX_CONCURRENT) return;
     const [job] = queue.splice(index, 1);
-    active++;
+    active += job.weight;
     if (job.priority === "background") activeBackground++;
     job.start();
   }
@@ -90,15 +91,16 @@ function pause(seconds: number) {
 }
 
 // First in, first out. Changes the user made go ahead of queued reads.
-export function schedule<T>(task: () => Promise<T>, priority: Priority = "read"): Promise<T> {
+export function schedule<T>(task: () => Promise<T>, priority: Priority = "read", weight = 1): Promise<T> {
   return new Promise<T>((resolve, reject) => {
     const done = () => {
-      active--;
+      active -= weight;
       if (priority === "background") activeBackground--;
       pump();
     };
     const job: Job = {
       priority,
+      weight,
       // A task may throw before it returns its promise
       start: () => new Promise<T>(started => started(task())).then(
         value => { done(); resolve(value); },
@@ -126,7 +128,7 @@ export function retryWait(err: unknown, attempt: number, idempotent: boolean): n
 
 // Every Graph call goes through here. A throttled response holds back the
 // whole queue for Retry-After, so the waiting requests do not run into it too.
-async function send<T>(task: () => Promise<T>, priority: Priority, idempotent = true, signal?: AbortSignal): Promise<T> {
+async function send<T>(task: () => Promise<T>, priority: Priority, idempotent = true, signal?: AbortSignal, weight = 1): Promise<T> {
   // A read after this change must not join one that was sent before it
   if (priority === "write") inFlight.clear();
   // Polling waits for the network instead of failing over and over
@@ -139,7 +141,7 @@ async function send<T>(task: () => Promise<T>, priority: Priority, idempotent = 
   try {
     for (let attempt = 0; ; attempt++) {
       try {
-        return await schedule(run, priority);
+        return await schedule(run, priority, weight);
       } catch (err) {
         const wait = retryWait(err, attempt, idempotent);
         if (wait === undefined) throw normalizeError(err);
@@ -345,21 +347,25 @@ export function retryDelay(responses: BatchResponse[]): number {
 
 async function postBatch<T>(chunk: BatchRequest[]): Promise<Map<string, BatchResponse<T>>> {
   const readOnly = chunk.every(r => r.method === "GET");
-  const task = () => send<{ responses?: BatchResponse<T>[] }>(() => client().api("/$batch").post({ requests: chunk }), readOnly ? "read" : "write", false);
+  const task = () => send<{ responses?: BatchResponse<T>[] }>(() => client().api("/$batch").post({ requests: chunk }), readOnly ? "read" : "write", false, undefined, chunk.length);
   const response = await (readOnly ? share(`BATCH ${JSON.stringify(chunk)}`, task) : task());
   const byId = new Map<string, BatchResponse<T>>();
   (response.responses || []).forEach(r => byId.set(r.id, r));
   return byId;
 }
 
-// 20 requests per $batch call. Throttled items (429/503/504) get one retry
+// The mailbox runs the parts of a $batch call side by side, so a call carries
+// as many as the limit allows and takes that many slots. Throttled items (429/503/504) get one retry
 // after Retry-After, which holds back all other requests as well.
 // Failures only show up in each item's status.
 export async function batch<T = any>(requests: BatchRequest[]): Promise<BatchResponse<T>[]> {
   const results: BatchResponse<T>[] = [];
-  for (let i = 0; i < requests.length; i += 20) {
-    const chunk = requests.slice(i, i + 20).map(r => ({
+  for (let i = 0; i < requests.length; i += MAX_CONCURRENT) {
+    const together = new Set(requests.slice(i, i + MAX_CONCURRENT).map(r => r.id));
+    const chunk = requests.slice(i, i + MAX_CONCURRENT).map(r => ({
       ...r,
+      // Earlier calls have completed
+      dependsOn: r.dependsOn?.some(d => together.has(d)) ? r.dependsOn.filter(d => together.has(d)) : undefined,
       headers: r.body ? { "Content-Type": "application/json", ...(r.headers || {}) } : r.headers,
     }));
     const byId = await postBatch<T>(chunk);
