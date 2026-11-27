@@ -91,6 +91,8 @@ const RecurrenceEditor = ({ open, start, value, onChange, onClose }: RecurrenceE
   const [endMode, setEndMode] = useState<"noEnd" | "endDate" | "numbered">("noEnd");
   const [endDate, setEndDate] = useState<Dayjs>(start.add(6, "month"));
   const [occurrences, setOccurrences] = useState("10");
+  // The end date is still being typed
+  const [endIncomplete, setEndIncomplete] = useState(false);
 
   const startWeekday = weekdayOf(start);
   const stored = value?.pattern?.type === "relativeMonthly" || value?.pattern?.type === "relativeYearly" ? value.pattern : undefined;
@@ -103,13 +105,16 @@ const RecurrenceEditor = ({ open, start, value, onChange, onClose }: RecurrenceE
     if (!open) return;
     const pattern = value?.pattern;
     const range = value?.range;
+    // Defaults for the kinds of end the series does not have, from its current start
+    setEndDate(start.add(6, "month"));
+    setOccurrences("10");
+    setEndIncomplete(false);
     if (!pattern) {
       setFrequency("weekly");
       setInterval("1");
       setDays([startWeekday]);
       setMonthlyMode("absolute");
       setEndMode("noEnd");
-      setEndDate(start.add(6, "month"));
       return;
     }
     setInterval(String(pattern.interval || 1));
@@ -122,6 +127,13 @@ const RecurrenceEditor = ({ open, start, value, onChange, onClose }: RecurrenceE
     else if (range?.type === "numbered") { setEndMode("numbered"); setOccurrences(String(range.numberOfOccurrences || 10)); }
     else setEndMode("noEnd");
   }, [open]);
+
+  // An invalid date is what the picker reports while the field is partly typed
+  const handleEndDate = (v: Dayjs | null) => {
+    const valid = Boolean(v?.isValid());
+    setEndIncomplete(!valid);
+    if (v && valid) setEndDate(v);
+  };
 
   const build = (): PatternedRecurrence => {
     // Decides which weeks "every 2 weeks" counts, so an existing series keeps its own
@@ -144,6 +156,8 @@ const RecurrenceEditor = ({ open, start, value, onChange, onClose }: RecurrenceE
         { type: "noEnd", startDate: start.format("YYYY-MM-DD") };
     return { pattern, range };
   };
+
+  const endInvalid = endMode === "endDate" && (endIncomplete || !endDate.isValid() || endDate.isBefore(start, "day"));
 
   return (
     <Dialog open={open} onClose={onClose} maxWidth="xs" fullWidth>
@@ -176,7 +190,7 @@ const RecurrenceEditor = ({ open, start, value, onChange, onClose }: RecurrenceE
           <Box sx={{ display: "flex", alignItems: "center", gap: 1 }}>
             <FormControlLabel value="endDate" control={<Radio size="small" />} label={t("On")} />
             <LocalizationProvider dateAdapter={AdapterDayjs} adapterLocale={dayjs.locale()}>
-              <DatePicker value={endDate} onChange={v => v && setEndDate(v)} minDate={start} disabled={endMode !== "endDate"} slotProps={{ textField: { size: "small", sx: { flex: 1 } } }} />
+              <DatePicker value={endDate} onChange={handleEndDate} minDate={start} disabled={endMode !== "endDate"} slotProps={{ textField: { size: "small", sx: { flex: 1 } } }} />
             </LocalizationProvider>
           </Box>
           <Box sx={{ display: "flex", alignItems: "center", gap: 1 }}>
@@ -192,7 +206,7 @@ const RecurrenceEditor = ({ open, start, value, onChange, onClose }: RecurrenceE
       <DialogActions>
         {value && <Button color="error" onClick={() => { onChange(null); onClose(); }} sx={{ mr: "auto" }}>{t("Remove recurrence")}</Button>}
         <Button onClick={onClose}>{t("Cancel")}</Button>
-        <Button variant="contained" onClick={() => { onChange(build()); onClose(); }}>{t("Save")}</Button>
+        <Button variant="contained" disabled={endInvalid} onClick={() => { onChange(build()); onClose(); }}>{t("Save")}</Button>
       </DialogActions>
     </Dialog>
   );
