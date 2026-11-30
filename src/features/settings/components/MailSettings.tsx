@@ -178,7 +178,7 @@ export const SignatureSettings = () => {
             plugins: "lists link image autolink",
             toolbar: "bold italic underline | forecolor | link image | alignleft aligncenter | removeformat",
             paste_data_images: true,
-            content_style: 'body { font-family: "Segoe UI", Roboto, Helvetica, Arial, sans-serif; font-size: 14px; }',
+            content_style: `body { font-family: "Segoe UI", Roboto, Helvetica, Arial, sans-serif; font-size: 14px;${theme.palette.mode === "dark" ? " background: #1b1e22;" : ""} }`,
           }}
         />
       </Box>
@@ -277,7 +277,7 @@ export const AutoRepliesSettings = () => {
     content_css: theme.palette.mode === "dark" ? "dark" : "default",
     plugins: "lists link autolink",
     toolbar: "bold italic underline | bullist numlist | link | removeformat",
-    content_style: 'body { font-family: "Segoe UI", Roboto, Helvetica, Arial, sans-serif; font-size: 14px; }',
+    content_style: `body { font-family: "Segoe UI", Roboto, Helvetica, Arial, sans-serif; font-size: 14px;${theme.palette.mode === "dark" ? " background: #1b1e22;" : ""} }`,
   };
   const disabled = !enabled;
 

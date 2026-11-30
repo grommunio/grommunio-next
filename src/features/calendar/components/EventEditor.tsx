@@ -755,7 +755,7 @@ const EventEditor = ({ target, onClose }: EventEditorProps) => {
                       min_height: 200,
                       autoresize_bottom_margin: 8,
                       placeholder: t("Add a description"),
-                      content_style: 'body { font-family: "Segoe UI", Roboto, Helvetica, Arial, sans-serif; font-size: 14px; }',
+                      content_style: `body { font-family: "Segoe UI", Roboto, Helvetica, Arial, sans-serif; font-size: 14px;${theme.palette.mode === "dark" ? " background: #1b1e22;" : ""} }`,
                     }}
                   />}
                 </Box>

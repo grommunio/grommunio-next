@@ -49,6 +49,25 @@ pre {
   display: none !important;
 }
 
+/* The dark skin is blue-grey, the app surfaces are not */
+html[data-color-mode="dark"] .tox:not(.tox-tinymce-inline) .tox-editor-header,
+html[data-color-mode="dark"] .tox .tox-toolbar-overlord,
+html[data-color-mode="dark"] .tox .tox-toolbar,
+html[data-color-mode="dark"] .tox .tox-toolbar__primary,
+html[data-color-mode="dark"] .tox .tox-toolbar__overflow,
+html[data-color-mode="dark"] .tox .tox-edit-area__iframe {
+  background-color: #1b1e22;
+}
+
+html[data-color-mode="dark"] .tox .tox-menu,
+html[data-color-mode="dark"] .tox .tox-dialog,
+html[data-color-mode="dark"] .tox .tox-dialog__header,
+html[data-color-mode="dark"] .tox .tox-dialog__footer,
+html[data-color-mode="dark"] .tox .tox-pop__dialog,
+html[data-color-mode="dark"] .tox .tox-insert-table-picker {
+  background-color: #24282d;
+}
+
 @font-face {
   font-display: swap;
   font-family: "Roboto";

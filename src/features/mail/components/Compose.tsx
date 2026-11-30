@@ -51,6 +51,8 @@ const AUTOSAVE_DELAY = 5000;
 const AUTOSAVE_RETRY_MAX = 60000;
 // Below this the toolbar moves its less used buttons into the menu
 const COMPACT_TOOLBAR_WIDTH = 640;
+// #dfe2e6 comes out as the dark paper color, pictures are turned back
+const DARK_EDITOR_STYLE = "html { background: #dfe2e6; filter: invert(1) hue-rotate(180deg); } body { background: transparent; } img, video, picture, svg { filter: invert(1) hue-rotate(180deg); }";
 
 type SendPrompt = { kind: "subject" | "attachment"; sendAt?: string };
 
@@ -892,7 +894,8 @@ const Compose = ({ fullscreen, onToggleFullscreen, canPopOut }: ComposeProps) =>
                 branding: false,
                 promotion: false,
                 skin: theme.palette.mode === "dark" ? "oxide-dark" : "oxide",
-                // Always a light page like the recipient sees it: quoted mails bring their own dark text colors
+                // The content stays a light page like the recipient gets it. Dark mode only
+                // inverts how it is shown, so quoted mails with their own colors stay readable.
                 content_css: "default",
                 plugins: plainText ? "autolink searchreplace" : "lists link image table autolink emoticons charmap searchreplace",
                 toolbar: plainText ? false : "undo redo | blocks fontfamily fontsize | bold italic underline strikethrough forecolor backcolor | alignleft aligncenter alignright | bullist numlist outdent indent | link image table emoticons | removeformat",
@@ -906,7 +909,8 @@ const Compose = ({ fullscreen, onToggleFullscreen, canPopOut }: ComposeProps) =>
                 images_upload_handler: uploadImage,
                 convert_urls: false,
                 browser_spellcheck: true,
-                content_style: 'html { color-scheme: light; } body { background: #fff; color: #000; font-family: "Segoe UI", Roboto, Helvetica, Arial, sans-serif; font-size: 14px; }',
+                content_style: 'html { color-scheme: light; } body { background: #fff; color: #000; font-family: "Segoe UI", Roboto, Helvetica, Arial, sans-serif; font-size: 14px; }'
+                  + (theme.palette.mode === "dark" ? " " + DARK_EDITOR_STYLE : ""),
                 // Existing inline images are attachments already, never upload them again
                 setup: (editor: any) => {
                   editor.on("PreInit", () => {
