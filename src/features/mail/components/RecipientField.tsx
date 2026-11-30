@@ -224,7 +224,8 @@ const RecipientField = ({ label, value, onChange, autoFocus, endAdornment, onBlu
               {endAdornment}
             </>,
           }}
-          inputProps={{ ...params.inputProps, "aria-label": label }}
+          // Addresses of other people, nothing a password manager should fill in
+          inputProps={{ ...params.inputProps, "aria-label": label, autoComplete: "off", "data-bwignore": "true", "data-1p-ignore": "true", "data-lpignore": "true", "data-form-type": "other" }}
         />
       )}
       sx={{ flex: 1, "& .MuiAutocomplete-inputRoot": { py: 0.5, alignItems: "center" } }}
