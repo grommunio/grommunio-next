@@ -49,6 +49,19 @@ describe("MsalAuthenticationProvider", () => {
     expect(msal.acquireTokenRedirect).toHaveBeenCalledWith(expect.objectContaining({ account, redirectStartPage: window.location.href }));
   });
 
+  it("stops asking for scopes the account was not given", async () => {
+    const msal = {
+      getActiveAccount: vi.fn(() => account),
+      getAllAccounts: vi.fn(() => [account]),
+      acquireTokenSilent: vi.fn(async (request: { scopes: string[] }) => ({ accessToken: "token", scopes: ["openid", "mail.read"], asked: request.scopes.length })),
+    };
+    const scopes = ["openid", "offline_access", "Mail.Read", "Calendars.Read.Shared"];
+    const provider = new MsalAuthenticationProvider(msal as any, { scopes } as any, { onInteractionRequired: () => true, onAccountGone: () => undefined });
+    await provider.getAccessToken();
+    await provider.getAccessToken();
+    expect(msal.acquireTokenSilent.mock.calls.map(c => c[0].scopes)).toEqual([scopes, ["openid", "offline_access", "Mail.Read"]]);
+  });
+
   it("only uses the pinned account", async () => {
     const { msal, events, provider } = setup();
     provider.pin("home-2");

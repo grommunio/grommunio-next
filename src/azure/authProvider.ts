@@ -24,11 +24,13 @@ export type AuthEvents = {
   onAccountGone: () => void;
 };
 
+const OIDC_SCOPES = ["openid", "profile", "offline_access", "email"];
 const POPUP_BLOCKED = ["popup_window_error", "empty_window_error"];
 
 // Own provider instead of the Graph SDK one, so the IdP can be swapped later
 export class MsalAuthenticationProvider implements AuthenticationProvider {
   private homeAccountId?: string;
+  private granted?: string[];
   private signedIn?: Promise<void>;
   private resume?: () => void;
 
@@ -37,7 +39,16 @@ export class MsalAuthenticationProvider implements AuthenticationProvider {
   // Tabs share the MSAL cache, so the active account can change under a
   // loaded mailbox. Tokens are only ever requested for the pinned account.
   pin(homeAccountId?: string) {
+    if (homeAccountId !== this.homeAccountId) this.granted = undefined;
     this.homeAccountId = homeAccountId;
+  }
+
+  // A scope the account never gets (shared calendars on a personal mailbox)
+  // matches no cached token, every call would go to the sign-in service.
+  private remember(scopes: string[]) {
+    const got = new Set(scopes.map(s => s.toLowerCase()));
+    const kept = this.config.scopes.filter(s => OIDC_SCOPES.includes(s.toLowerCase()) || got.has(s.toLowerCase()));
+    if (kept.length < this.config.scopes.length && kept.some(s => !OIDC_SCOPES.includes(s.toLowerCase()))) this.granted = kept;
   }
 
   get pinnedAccountId() {
@@ -70,7 +81,8 @@ export class MsalAuthenticationProvider implements AuthenticationProvider {
       // All requests wait for the one sign-in instead of starting their own
       if (this.signedIn) await this.signedIn;
       try {
-        const result = await this.msal.acquireTokenSilent({ scopes: this.config.scopes, account: this.account(), ...this.frameRedirect });
+        const result = await this.msal.acquireTokenSilent({ scopes: this.granted || this.config.scopes, account: this.account(), ...this.frameRedirect });
+        if (!this.granted) this.remember(result.scopes || []);
         return result.accessToken;
       } catch (err) {
         if (!(err instanceof InteractionRequiredAuthError)) throw err;
