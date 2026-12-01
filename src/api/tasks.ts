@@ -2,8 +2,9 @@
 // SPDX-FileCopyrightText: 2020-2024 grommunio GmbH
 
 import { ChecklistItem, LinkedResource, TaskFileAttachment, TodoTask, TodoTaskList } from "microsoft-graph";
-import { ApiError, del, get, getAll, getNextPage, getPage, Page, patch, post, put, QueryOptions } from "./graph";
+import { ApiError, checkLink, del, getAll, getNextPage, getPage, Page, patch, post, put, QueryOptions } from "./graph";
 import { fileToBase64 } from "../utils";
+import { getFileContent } from "./fileContent";
 
 const tasksBase = (listId: string) => `/me/todo/lists/${listId}/tasks`;
 
@@ -95,23 +96,24 @@ export async function getTaskAttachments(listId: string, taskId: string): Promis
 
 // With contentBytes
 export async function getTaskAttachment(listId: string, taskId: string, attachmentId: string): Promise<TaskFileAttachment> {
-  return get<TaskFileAttachment>(`${attachmentsBase(listId, taskId)}/${attachmentId}`);
+  return getFileContent<TaskFileAttachment>(`${attachmentsBase(listId, taskId)}/${attachmentId}`, ["id", "name", "size", "contentType"]);
 }
 
 async function uploadTaskAttachment(base: string, data: Blob, name: string, contentType: string): Promise<void> {
   const session = await post<{ uploadUrl: string }>(`${base}/createUploadSession`, {
     attachmentInfo: { attachmentType: "file", name, size: data.size, contentType },
   });
+  // The session lives on the Graph host and needs the token, unlike the Outlook ones
+  const uploadUrl = checkLink(session.uploadUrl);
   try {
     for (let offset = 0; offset < data.size; offset += UPLOAD_CHUNK) {
       const end = Math.min(offset + UPLOAD_CHUNK, data.size);
-      // The session lives on the Graph host and needs the token, unlike the Outlook ones
-      await put(session.uploadUrl, data.slice(offset, end), {
+      await put(uploadUrl, data.slice(offset, end), {
         headers: { "Content-Type": "application/octet-stream", "Content-Range": `bytes ${offset}-${end - 1}/${data.size}` },
       });
     }
   } catch (err) {
-    await del(session.uploadUrl).catch(() => undefined);
+    await del(uploadUrl).catch(() => undefined);
     throw err;
   }
 }
@@ -136,9 +138,9 @@ export async function addTaskAttachment(listId: string, taskId: string, file: Fi
     });
   }
   await uploadTaskAttachment(base, file, file.name, contentType);
-  // The last chunk answers without the attachment
-  const all = await getTaskAttachments(listId, taskId);
-  return [...all].reverse().find(a => a.name === file.name && a.size === file.size) || { name: file.name, size: file.size, contentType };
+  // The last chunk answers without the attachment. A server may count more than the file as its size
+  const all = [...await getTaskAttachments(listId, taskId)].reverse();
+  return all.find(a => a.name === file.name && a.size === file.size) || all.find(a => a.name === file.name) || { name: file.name, size: file.size, contentType };
 }
 
 export async function deleteTaskAttachment(listId: string, taskId: string, attachmentId: string): Promise<void> {

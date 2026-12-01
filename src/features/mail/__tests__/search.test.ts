@@ -1,4 +1,6 @@
 import { describe, expect, it } from "vitest";
+import { setCurrentSession } from "../../../auth/session";
+import type { SessionProvider } from "../../../auth/types";
 import { buildSearchQuery, countSearchFilters, defaultSearchScope, EMPTY_SEARCH_FILTERS } from "../search";
 
 describe("buildSearchQuery", () => {
@@ -29,5 +31,18 @@ describe("search filters", () => {
     expect(defaultSearchScope("inbox")).toBe("all");
     expect(defaultSearchScope("sentitems")).toBe("folder");
     expect(defaultSearchScope(undefined)).toBe("folder");
+    expect(defaultSearchScope("inbox", "microsoft")).toBe("all");
+  });
+
+  it("stays in the inbox on a grommunio server, which reads the mail text there only", () => {
+    expect(defaultSearchScope("inbox", "grommunio")).toBe("folder");
+    expect(defaultSearchScope("sentitems", "grommunio")).toBe("folder");
+    setCurrentSession({ kind: "grommunio" } as SessionProvider);
+    try {
+      expect(defaultSearchScope("inbox")).toBe("folder");
+    } finally {
+      setCurrentSession(undefined);
+    }
+    expect(defaultSearchScope("inbox")).toBe("all");
   });
 });

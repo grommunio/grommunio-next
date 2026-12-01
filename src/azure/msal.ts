@@ -1,15 +1,29 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // SPDX-FileCopyrightText: 2024 grommunio GmbH
 
-import { EventType, PublicClientApplication } from "@azure/msal-browser";
-import type { AuthenticationResult, EventMessage } from "@azure/msal-browser";
+import type { AuthenticationResult, EventMessage, PublicClientApplication } from "@azure/msal-browser";
 import type { AppConfig } from "../config";
 
+export type MsalLibrary = typeof import("@azure/msal-browser");
+
+let library: Promise<MsalLibrary> | undefined;
+let created: Promise<PublicClientApplication> | undefined;
 let instance: PublicClientApplication | undefined;
 
-// Call once before rendering
-export async function createMsalInstance(config: AppConfig): Promise<PublicClientApplication> {
-  const app = new PublicClientApplication({
+// Only a Microsoft sign-in needs the library, other backends never download it
+export function loadMsal(): Promise<MsalLibrary> {
+  if (!library) {
+    const loading = import("@azure/msal-browser");
+    // A failed download is tried again
+    loading.catch(() => { if (library === loading) library = undefined; });
+    library = loading;
+  }
+  return library;
+}
+
+async function create(config: AppConfig): Promise<PublicClientApplication> {
+  const msal = await loadMsal();
+  const app = new msal.PublicClientApplication({
     auth: {
       clientId: config.appId,
       authority: config.authority,
@@ -37,7 +51,7 @@ export async function createMsalInstance(config: AppConfig): Promise<PublicClien
   app.enableAccountStorageEvents();
 
   app.addEventCallback((event: EventMessage) => {
-    if (event.eventType === EventType.LOGIN_SUCCESS && event.payload) {
+    if (event.eventType === msal.EventType.LOGIN_SUCCESS && event.payload) {
       const result = event.payload as AuthenticationResult;
       app.setActiveAccount(result.account);
     }
@@ -45,6 +59,16 @@ export async function createMsalInstance(config: AppConfig): Promise<PublicClien
 
   instance = app;
   return app;
+}
+
+// One instance per page, a second one would handle every event twice
+export function createMsalInstance(config: AppConfig): Promise<PublicClientApplication> {
+  if (!created) {
+    const creating = create(config);
+    creating.catch(() => { if (created === creating) created = undefined; });
+    created = creating;
+  }
+  return created;
 }
 
 // The tenant every personal Microsoft account signs in to

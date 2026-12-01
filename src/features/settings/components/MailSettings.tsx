@@ -19,7 +19,7 @@ import { purify, tinymceLanguage } from "../../mail/utils-compose";
 import { browserTimeZone, dayjs, Dayjs, graphDateToDate } from "../../calendar/dates";
 import { MailboxSettingsStatus, Section, useMailboxSettingsReady } from "./GeneralSettings";
 import { externalReplyMessage, personalAudience } from "../autoReplies";
-import { isPersonalAccount } from "../../../azure/msal";
+import { currentSession } from "../../../auth/session";
 import type { ConversationOrder, ReadingPanePosition } from "../../mail/types";
 import { pushAlertStack } from "../../alerts/alertsSlice";
 import { useUnsavedChanges } from "./UnsavedChanges";
@@ -209,7 +209,7 @@ export const AutoRepliesSettings = () => {
   const current = useTypeSelector(state => state.settings.mailboxSettings.automaticRepliesSetting);
   const ready = useMailboxSettingsReady();
   // A personal mailbox has no organization: one message and one choice of who gets it
-  const personal = useMemo(isPersonalAccount, []);
+  const personal = useMemo(() => currentSession()?.personal ?? false, []);
   const [enabled, setEnabled] = useState(false);
   const [scheduled, setScheduled] = useState(false);
   const [start, setStart] = useState<Dayjs>(dayjs().add(1, "hour").startOf("hour"));

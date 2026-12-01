@@ -2,7 +2,8 @@
 // SPDX-FileCopyrightText: 2024 grommunio GmbH
 
 import { Client, GraphError, PageCollection } from "@microsoft/microsoft-graph-client";
-import { graphClient } from "./utils";
+import { currentSession } from "../auth/session";
+import { graphBaseOrigin, graphClient } from "./utils";
 
 // Typed helpers over the Graph SDK: paging, query options, error mapping.
 // Plain OData only, so it works against any Graph-compatible backend.
@@ -44,8 +45,11 @@ export const NO_CONNECTION = "No connection. Check your network and try again.";
 export const NETWORK_ERROR = "NetworkError";
 export const ABORTED = "Aborted";
 
+export const FOREIGN_LINK = "ForeignLink";
+
 export const isAborted = (err: unknown): boolean => err instanceof ApiError && err.code === ABORTED;
 export const isNetworkError = (err: unknown): boolean => err instanceof ApiError && err.code === NETWORK_ERROR;
+export const isForeignLink = (err: unknown): boolean => err instanceof ApiError && err.code === FOREIGN_LINK;
 
 // The backend cannot do what was asked, trying again will not help
 const UNSUPPORTED = new Set([400, 404, 405, 501]);
@@ -90,6 +94,16 @@ function pause(seconds: number) {
   pauseTimer = setTimeout(() => { pauseTimer = undefined; pump(); }, seconds * 1000);
 }
 
+const sleep = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms));
+
+// Exchange throttles the whole mailbox, so everything waits. gromox answers
+// 429 for the limit of one route (upload sessions, searches, large reads):
+// there only the refused request waits and the others go on.
+function holdBack(seconds: number): Promise<void> | void {
+  if (currentSession()?.kind !== "grommunio") return pause(seconds);
+  return sleep(seconds * 1000);
+}
+
 // First in, first out. Changes the user made go ahead of queued reads.
 export function schedule<T>(task: () => Promise<T>, priority: Priority = "read", weight = 1): Promise<T> {
   return new Promise<T>((resolve, reject) => {
@@ -126,8 +140,8 @@ export function retryWait(err: unknown, attempt: number, idempotent: boolean): n
   return Math.min(seconds, MAX_THROTTLE_WAIT);
 }
 
-// Every Graph call goes through here. A throttled response holds back the
-// whole queue for Retry-After, so the waiting requests do not run into it too.
+// Every Graph call goes through here. A throttled response of Exchange holds
+// back the whole queue for Retry-After, so the waiting requests do not run into it too.
 async function send<T>(task: () => Promise<T>, priority: Priority, idempotent = true, signal?: AbortSignal, weight = 1): Promise<T> {
   // A read after this change must not join one that was sent before it
   if (priority === "write") inFlight.clear();
@@ -145,7 +159,7 @@ async function send<T>(task: () => Promise<T>, priority: Priority, idempotent = 
       } catch (err) {
         const wait = retryWait(err, attempt, idempotent);
         if (wait === undefined) throw normalizeError(err);
-        pause(wait);
+        await holdBack(wait);
       }
     }
   } finally {
@@ -264,6 +278,79 @@ export function del(path: string): Promise<void> {
   return send<void>(() => client().api(path).delete(), "write");
 }
 
+const foreignLink = () => new ApiError("The server sent a link that leads to another server, it was not followed", 0, FOREIGN_LINK);
+
+const SCHEME = /^[a-z][a-z0-9+.-]*:/i;
+
+// Control characters are dropped and a backslash is read as a slash by URL parsers
+const isAmbiguous = (link: string) => link !== link.trim() || [...link].some(c => c < " " || c === "\x7f" || c === "\\");
+
+// Origin of an absolute link, undefined for a relative one. Whatever the SDK
+// and fetch could read as two different servers is refused.
+function originOf(link: string): string | undefined {
+  if (typeof link !== "string" || !link || isAmbiguous(link)) throw foreignLink();
+  if (!SCHEME.test(link)) {
+    // "//host" names a server, and the SDK takes "https://" anywhere in a path for one
+    if (link.startsWith("//") || link.includes("https://")) throw foreignLink();
+    return undefined;
+  }
+  let url: URL;
+  try {
+    url = new URL(link);
+  } catch {
+    throw foreignLink();
+  }
+  if (url.username || url.password) throw foreignLink();
+  return url.origin;
+}
+
+// Next page, delta and upload links come out of a response. They are followed
+// on the server the client talks to and nowhere else: the SDK would send the
+// token to every Microsoft Graph host as well.
+export function checkLink(link: string): string {
+  const origin = originOf(link);
+  if (origin !== undefined && origin !== graphBaseOrigin()) throw foreignLink();
+  return link;
+}
+
+// Outlook keeps the upload sessions of mail and events on its own hosts, they take no token
+const OUTLOOK_UPLOAD_ORIGINS = new Set(["https://outlook.office.com", "https://outlook.office365.com"]);
+
+// Absolute URL for an upload session that is fed with fetch instead of the SDK
+export function uploadTarget(uploadUrl: string): string {
+  const base = graphBaseOrigin();
+  const origin = originOf(uploadUrl);
+  if (!base) throw foreignLink();
+  // fetch would resolve it against the page
+  if (origin === undefined) return new URL(uploadUrl, base).href;
+  if (origin === base) return uploadUrl;
+  if (currentSession()?.kind === "microsoft" && OUTLOOK_UPLOAD_ORIGINS.has(origin)) return uploadUrl;
+  throw foreignLink();
+}
+
+const CHUNK_RETRIES = 3;
+
+// One piece of an upload session, sent with fetch: the URL is pre-authenticated
+// and takes no Authorization header. A busy server (429/503/504) keeps the
+// session and what it has, so the same piece is sent again after Retry-After.
+export async function putChunk(uploadUrl: string, data: Blob, offset: number, total: number): Promise<Response> {
+  for (let attempt = 0; ; attempt++) {
+    const response = await fetch(uploadUrl, {
+      method: "PUT",
+      headers: {
+        "Content-Type": "application/octet-stream",
+        "Content-Range": `bytes ${offset}-${offset + data.size - 1}/${total}`,
+      },
+      body: data,
+    });
+    if (response.ok) return response;
+    if (!RETRYABLE.has(response.status) || attempt >= CHUNK_RETRIES) throw new Error(`Upload failed with status ${response.status}`);
+    const header = Number(response.headers.get("Retry-After"));
+    const seconds = Number.isFinite(header) && header > 0 ? header : 2 ** attempt;
+    await sleep(Math.min(seconds, MAX_RETRY_WAIT) * 1000);
+  }
+}
+
 export type Page<T> = {
   value: T[];
   nextLink?: string;
@@ -278,7 +365,7 @@ export async function getPage<T>(path: string, options?: QueryOptions): Promise<
 
 // Pass the headers of the first request (Prefer) again
 export async function getNextPage<T>(nextLink: string, headers?: Record<string, string>, options?: ReadOptions): Promise<Page<T>> {
-  const response: PageCollection = await get(nextLink, headers || options ? { headers, ...options } : undefined);
+  const response: PageCollection = await get(checkLink(nextLink), headers || options ? { headers, ...options } : undefined);
   return toPage<T>(response);
 }
 
@@ -306,7 +393,7 @@ export async function getAll<T>(path: string, options?: QueryOptions, limit = 50
   result.push(...page.value);
   while (page.nextLink && result.length < limit) {
     // Later pages need the headers again (Prefer) but no query options
-    page = await getPage<T>(page.nextLink, { headers: options?.headers, background: options?.background, signal: options?.signal });
+    page = await getPage<T>(checkLink(page.nextLink), { headers: options?.headers, background: options?.background, signal: options?.signal });
     result.push(...page.value);
   }
   if (page.nextLink || result.length > limit) {
@@ -356,7 +443,7 @@ async function postBatch<T>(chunk: BatchRequest[]): Promise<Map<string, BatchRes
 
 // The mailbox runs the parts of a $batch call side by side, so a call carries
 // as many as the limit allows and takes that many slots. Throttled items (429/503/504) get one retry
-// after Retry-After, which holds back all other requests as well.
+// after Retry-After, which on Exchange holds back all other requests as well.
 // Failures only show up in each item's status.
 export async function batch<T = any>(requests: BatchRequest[]): Promise<BatchResponse<T>[]> {
   const results: BatchResponse<T>[] = [];
@@ -371,7 +458,7 @@ export async function batch<T = any>(requests: BatchRequest[]): Promise<BatchRes
     const byId = await postBatch<T>(chunk);
     const throttled = chunk.map(r => byId.get(r.id)).filter((r): r is BatchResponse<T> => !!r && RETRYABLE.has(r.status));
     if (throttled.length) {
-      pause(retryDelay(throttled));
+      await holdBack(retryDelay(throttled));
       const ids = new Set(throttled.map(r => r.id));
       // Dependencies outside the retry set have already completed
       const retry = chunk.filter(r => ids.has(r.id)).map(r => {

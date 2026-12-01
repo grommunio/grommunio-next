@@ -1,5 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import * as graph from "../../../api/graph";
+import { initGraphClient, resetGraphClient } from "../../../api/utils";
+import type { SessionProvider } from "../../../auth/types";
 import { addFileAttachment, createTaskFromMessage, getDraft, getMessage, getMessagesById, messageBatch, moveMessages } from "../../../api/messages";
 
 vi.mock("../../../api/graph", async importOriginal => ({
@@ -14,6 +16,7 @@ const batch = vi.mocked(graph.batch);
 const get = vi.mocked(graph.get);
 const post = vi.mocked(graph.post);
 const getAll = vi.mocked(graph.getAll);
+const session = { kind: "microsoft", graphBaseUrl: "https://graph.example.com/", graphVersion: "v1.0", getAccessToken: async () => "token" } as unknown as SessionProvider;
 const requests = (n: number) => Array.from({ length: n }, (_, i) => ({ id: String(i), method: "DELETE" as const, url: `/me/messages/m${i}` }));
 
 beforeEach(() => vi.resetAllMocks());
@@ -86,7 +89,8 @@ describe("getMessage", () => {
 
 describe("addFileAttachment", () => {
   it("reports the progress of an upload session", async () => {
-    post.mockResolvedValueOnce({ uploadUrl: "https://upload.example/session" });
+    initGraphClient(session);
+    post.mockResolvedValueOnce({ uploadUrl: "https://graph.example.com/upload/session" });
     const fetchMock = vi.fn()
       .mockResolvedValueOnce({ ok: true, status: 200, headers: new Headers() })
       .mockResolvedValueOnce({ ok: true, status: 201, headers: new Headers({ Location: "https://x/Attachments('att1')" }) });
@@ -95,7 +99,9 @@ describe("addFileAttachment", () => {
     const progress: number[] = [];
     const result = await addFileAttachment("d1", file, false, undefined, fraction => progress.push(fraction));
     vi.unstubAllGlobals();
+    resetGraphClient();
     expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(fetchMock.mock.calls[0][0]).toBe("https://graph.example.com/upload/session");
     expect(progress).toEqual([0.8, 1]);
     expect(result.id).toBe("att1");
   });
@@ -130,6 +136,23 @@ describe("createTaskFromMessage", () => {
     expect(post.mock.calls[1]).toEqual(["/me/todo/lists/tasks/tasks/t1/linkedResources", {
       webUrl: "https://outlook.example/m1", applicationName: "Mail", displayName: "Invoice", externalId: "m1",
     }]);
+  });
+
+  // A grommunio server answers webLink null, the caller names a window of the app
+  it("links a message that has no page of its own", async () => {
+    getAll.mockResolvedValue([{ id: "tasks", wellknownListName: "defaultList" }]);
+    post.mockResolvedValueOnce({ id: "t1" }).mockResolvedValueOnce({});
+    await createTaskFromMessage({ ...message, webLink: null }, "https://next.example/mail/inbox/m1?popout=message");
+    expect(post.mock.calls[1]).toEqual(["/me/todo/lists/tasks/tasks/t1/linkedResources", {
+      webUrl: "https://next.example/mail/inbox/m1?popout=message", applicationName: "Mail", displayName: "Invoice", externalId: "m1",
+    }]);
+  });
+
+  it("keeps the reference to the message when there is no address at all", async () => {
+    getAll.mockResolvedValue([{ id: "tasks", wellknownListName: "defaultList" }]);
+    post.mockResolvedValueOnce({ id: "t1" }).mockResolvedValueOnce({});
+    await createTaskFromMessage({ ...message, webLink: null });
+    expect(post.mock.calls[1][1]).toEqual({ applicationName: "Mail", displayName: "Invoice", externalId: "m1" });
   });
 
   it("keeps the task when the link cannot be added", async () => {

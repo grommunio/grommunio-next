@@ -15,6 +15,7 @@ import { deleteEvent, getCalendarView, getEventFromEventMessage, respondToEvent,
 import { EventReponseType } from "../../../types/calendar";
 import { formatEventRange, graphDateToDate, graphEventRange } from "../../calendar/dates";
 import { isOwnMeeting, meetingConflicts, proposedTime } from "../meetings";
+import { backendOffers } from "../../calendar/account";
 import { toDateTimeLocal } from "../utils-compose";
 import { pushAlertStack } from "../../../features/alerts/alertsSlice";
 import { deleteMessages, selectOwnAddress } from "../mailSlice";
@@ -158,7 +159,8 @@ const MeetingCard = ({ message }: MeetingCardProps) => {
   const response = RESPONSES[event?.responseStatus?.response || ""];
   const ownAddress = useTypeSelector(selectOwnAddress);
   const canRespond = isRequest && !isOwnMeeting(message, event, ownAddress);
-  const canPropose = canRespond && Boolean(event) && event?.allowNewTimeProposals !== false && !message.isAllDay && !isNaN(start.getTime());
+  const canPropose = canRespond && Boolean(event) && event?.allowNewTimeProposals !== false && !message.isAllDay && !isNaN(start.getTime())
+    && backendOffers("proposeNewTime");
 
   const respond = async (type: EventReponseType, sendResponse: boolean, proposedNewTime?: RespondOptions["proposedNewTime"]) => {
     setMenu(null);

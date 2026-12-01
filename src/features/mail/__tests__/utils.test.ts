@@ -1,6 +1,6 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import DOMPurify from "dompurify";
-import { dateGroup, emlFileName, flagDueDate, flagForPreset, formatListDate, formatRecipient, isValidEmail, normalizeCid, prepareMailHtml, previewText, recipientsSummary, splitAddresses, toRecipient } from "../utils";
+import { dateGroup, emlFileName, isOwnPopout, messageLink, flagDueDate, flagForPreset, formatListDate, formatRecipient, isValidEmail, normalizeCid, prepareMailHtml, previewText, recipientsSummary, splitAddresses, toRecipient } from "../utils";
 import { needsOutline } from "../categories";
 import { purify, replaceInlineImageSources, tinymceLanguage } from "../utils-compose";
 
@@ -150,6 +150,25 @@ describe("compose helpers", () => {
   });
 });
 
+describe("messageLink", () => {
+  it("is the page the server names for the message", () => {
+    expect(messageLink({ id: "m1", webLink: "https://outlook.example/m1" })).toBe("https://outlook.example/m1");
+  });
+
+  it("is a window of this app where the server has no page", () => {
+    const link = messageLink({ id: "a/b=", webLink: null }, "archive", "https://next.example");
+    expect(link).toBe("https://next.example/mail/archive/a%2Fb%3D?popout=message");
+    expect(isOwnPopout(link!, "https://next.example")).toBe(true);
+    expect(messageLink({ webLink: null })).toBeUndefined();
+  });
+
+  it("tells its own windows from other addresses", () => {
+    expect(isOwnPopout("https://outlook.example/mail/inbox/m1?popout=message", "https://next.example")).toBe(false);
+    expect(isOwnPopout("https://next.example/tasks", "https://next.example")).toBe(false);
+    expect(isOwnPopout("nonsense", "https://next.example")).toBe(false);
+  });
+});
+
 describe("emlFileName", () => {
   it("builds a file name the file system accepts", () => {
     expect(emlFileName("Re: Q3/Q4 \"plan\"?")).toBe("Re Q3 Q4 plan.eml");
@@ -160,13 +179,18 @@ describe("emlFileName", () => {
 });
 
 describe("follow-up flags", () => {
-  const local = (flag: ReturnType<typeof flagForPreset>, key: "startDateTime" | "dueDateTime") => new Date(flag[key]!.dateTime + "Z");
+  // A date with a zone is the wall clock of the browser, one in UTC an instant
+  const local = (flag: ReturnType<typeof flagForPreset>, key: "startDateTime" | "dueDateTime") =>
+    new Date(flag[key]!.dateTime + (flag[key]!.timeZone === "UTC" ? "Z" : ""));
+  const zone = (timeZone: string) => vi.spyOn(Intl.DateTimeFormat.prototype, "resolvedOptions")
+    .mockReturnValue({ timeZone } as Intl.ResolvedDateTimeFormatOptions);
+
+  afterEach(() => { vi.restoreAllMocks(); });
 
   it("sets start and due dates for the presets", () => {
     // now is a Wednesday
     const today = flagForPreset("today", now);
     expect(today.flagStatus).toBe("flagged");
-    expect(today.dueDateTime!.timeZone).toBe("UTC");
     expect(local(today, "startDateTime")).toEqual(new Date(2024, 8, 11));
     expect(local(today, "dueDateTime")).toEqual(new Date(2024, 8, 11));
     expect(local(flagForPreset("tomorrow", now), "dueDateTime")).toEqual(new Date(2024, 8, 12));
@@ -182,6 +206,24 @@ describe("follow-up flags", () => {
     const sunday = new Date("2024-09-15T12:00:00");
     expect(local(flagForPreset("thisWeek", sunday), "dueDateTime")).toEqual(new Date(2024, 8, 15));
     expect(local(flagForPreset("nextWeek", sunday), "startDateTime")).toEqual(new Date(2024, 8, 16));
+  });
+
+  it("sends the local day with the zone of the browser", () => {
+    zone("Europe/Berlin");
+    const tomorrow = flagForPreset("tomorrow", now);
+    expect(tomorrow.startDateTime).toEqual({ dateTime: "2024-09-12T00:00:00", timeZone: "Europe/Berlin" });
+    expect(tomorrow.dueDateTime).toEqual({ dateTime: "2024-09-12T00:00:00", timeZone: "Europe/Berlin" });
+    expect(flagDueDate({ flag: tomorrow })).toContain("12");
+  });
+
+  it("sends the instant in UTC when the browser names no zone", () => {
+    for (const name of ["", "UTC", "Etc/Unknown"]) {
+      zone(name);
+      const today = flagForPreset("today", now);
+      expect(today.dueDateTime!.timeZone).toBe("UTC");
+      expect(new Date(today.dueDateTime!.dateTime + "Z")).toEqual(new Date(2024, 8, 11));
+      vi.restoreAllMocks();
+    }
   });
 
   it("sends no dates for the other presets", () => {

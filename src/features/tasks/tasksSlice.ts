@@ -116,6 +116,11 @@ export const updateTask = createAsyncThunk<{ listId: string; task: TodoTask }, {
     for (const key of [...owned, ...SERVER_FIELDS, ...(owned.includes("status") ? ["completedDateTime" as const] : [])]) {
       if (updated[key] !== undefined) (result as Record<string, unknown>)[key] = updated[key];
     }
+    // The server took the series off the completed occurrence and carries it on
+    // in a new task. Kept here, the next change of the due date would send it back.
+    if (owned.includes("status") && updated.status === "completed" && !fieldOwner.has(owner("recurrence"))) {
+      result.recurrence = updated.recurrence ?? null;
+    }
     return { listId, task: result };
   } catch (err) {
     const owned = settle();

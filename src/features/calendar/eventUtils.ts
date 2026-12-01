@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: 2024 grommunio GmbH
 
 import type { Attendee, Calendar, CalendarPermission, CalendarRoleType, DayOfWeek, Event, OnlineMeetingProviderType, PatternedRecurrence, Recipient, WeekIndex, WorkingHours } from "microsoft-graph";
-import { browserTimeZone, dayjs, Dayjs, graphDateToDate, ianaTimeZone } from "./dates";
+import { browserTimeZone, dateToGraphDate, dayjs, Dayjs, graphDateToDate, graphEventRange, ianaTimeZone } from "./dates";
 import { isSharedCalendarId } from "./prefs";
 import { toDayjsPattern } from "../settings/formats";
 import { parseTimeOfDay } from "../settings/workingHours";
@@ -230,6 +230,15 @@ export function availabilitySelection(window: { from: Dayjs; slots: number }, st
 const SHOW_AS_CODES: Record<string, string> = { free: "0", workingElsewhere: "4", tentative: "1", busy: "2", oof: "3" };
 const CODE_RANK = ["0", "4", "1", "2", "3"];
 
+// Whether a refused free/busy lookup is one the account will never get.
+// Anything else is about that one request, such as an address the server does not take.
+export function refusesLookups(err: unknown, personal: boolean): boolean {
+  const status = (err as { status?: unknown } | null)?.status;
+  if (typeof status !== "number") return false;
+  // Throttling and outages pass
+  return status === 403 || (personal && status >= 400 && status < 500 && status !== 429);
+}
+
 // An availability view like getSchedule returns it, built from the events of a calendar
 export function availabilityFromEvents(events: Array<Pick<Event, "showAs" | "isCancelled"> & { start: Date; end: Date }>, window: { from: Dayjs; slots: number }): string {
   const view: string[] = Array(window.slots).fill("0");
@@ -375,6 +384,13 @@ export function duplicatePayload(event: Event): Event {
   (["subject", "body", "start", "end", "isAllDay", "location", "showAs", "sensitivity", "importance", "categories", "isReminderOn", "reminderMinutesBeforeStart"] as const).forEach(key => {
     if (event[key] !== undefined && event[key] !== null) (copy as Record<string, unknown>)[key] = event[key];
   });
+  if (event.isAllDay && event.start && event.end) {
+    // Read in another zone than it was created in, the day does not start at
+    // midnight. The server only takes whole days.
+    const { start, end } = graphEventRange(event);
+    copy.start = dateToGraphDate(start, true);
+    copy.end = dateToGraphDate(end, true);
+  }
   return copy;
 }
 

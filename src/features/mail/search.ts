@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // SPDX-FileCopyrightText: 2024 grommunio GmbH
 
+import { currentSession } from "../../auth/session";
+import type { BackendKind } from "../../auth/types";
+
 export type SearchScope = "all" | "folder";
 
 export type SearchFilters = {
@@ -48,5 +51,8 @@ export function countSearchFilters(filters: SearchFilters): number {
   ].filter(Boolean).length;
 }
 
-// Outlook searches the whole mailbox from the inbox and stays in any other folder
-export const defaultSearchScope = (wellKnownName?: string): SearchScope => wellKnownName === "inbox" ? "all" : "folder";
+// Outlook searches the whole mailbox from the inbox and stays in any other folder.
+// A grommunio server looks at the text of the mails in a folder search only, across
+// the mailbox it matches subject and correspondents, so the search stays in the folder there.
+export const defaultSearchScope = (wellKnownName?: string, backend: BackendKind | undefined = currentSession()?.kind): SearchScope =>
+  wellKnownName === "inbox" && backend !== "grommunio" ? "all" : "folder";

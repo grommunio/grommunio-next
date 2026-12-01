@@ -42,6 +42,7 @@ import DeclineDeleteDialog from "./DeclineDeleteDialog";
 import CancelMeetingDialog from "./CancelMeetingDialog";
 import EventBody from "./EventBody";
 import type { CalendarEvent } from "../types";
+import { backendOffers } from "../account";
 import AddToContactsButton from "../../contacts/components/AddToContacts";
 
 // following: the occurrence and everything after it become a series of their own
@@ -259,6 +260,10 @@ const EventEditor = ({ target, onClose }: EventEditorProps) => {
 
   const isOrganizer = !editing || source?.isOrganizer !== false;
   const hasAttendees = attendees.length + optional.length > 0;
+  // Not sent where it would be dropped: every attendee sees the list there
+  const canHideAttendees = backendOffers("hideAttendees");
+  // One occurrence shows the files of its series where it cannot have its own
+  const filesEditable = isOrganizer && (recurrenceEditable || backendOffers("occurrenceAttachments"));
   const deleteMode: DeleteMode = deleteModeFor(source || {}, savedAttendees);
   const cancelsMeeting = deleteMode === "cancel";
   // Graph has no move, so only events that survive being created anew may change their calendar
@@ -341,7 +346,7 @@ const EventEditor = ({ target, onClose }: EventEditorProps) => {
       sensitivity,
       categories: selectedCategories,
       responseRequested,
-      hideAttendees,
+      hideAttendees: canHideAttendees ? hideAttendees : undefined,
       isOnlineMeeting: online || undefined,
       onlineMeetingProvider: online && (!wasOnline || (following && !savedId)) ? provider : undefined,
     };
@@ -721,16 +726,16 @@ const EventEditor = ({ target, onClose }: EventEditorProps) => {
               {hasAttendees && isOrganizer && (
                 <Box sx={{ display: "flex", alignItems: "center", gap: 2, pl: 5 }}>
                   <FormControlLabel control={<Checkbox size="small" checked={responseRequested} onChange={e => setResponseRequested(e.target.checked)} />} label={t("Request responses")} />
-                  <FormControlLabel control={<Checkbox size="small" checked={hideAttendees} onChange={e => setHideAttendees(e.target.checked)} />} label={t("Hide attendee list")} />
+                  {canHideAttendees && <FormControlLabel control={<Checkbox size="small" checked={hideAttendees} onChange={e => setHideAttendees(e.target.checked)} />} label={t("Hide attendee list")} />}
                 </Box>
               )}
 
               <Box sx={{ display: "flex", alignItems: "center", gap: 2 }}>
                 <AttachFile sx={{ color: "text.secondary" }} />
-                <Button size="small" onClick={() => fileInputRef.current?.click()} disabled={!isOrganizer}>{t("Attach file")}</Button>
+                <Button size="small" onClick={() => fileInputRef.current?.click()} disabled={!filesEditable}>{t("Attach file")}</Button>
                 <input ref={fileInputRef} type="file" hidden multiple onChange={handleFiles} />
                 <Box sx={{ flex: 1 }}>
-                  <AttachmentList dense attachments={shownAttachments} fetchContent={fetchContent} onRemove={isOrganizer && !busy ? removeAttachment : undefined} />
+                  <AttachmentList dense attachments={shownAttachments} fetchContent={fetchContent} onRemove={filesEditable && !busy ? removeAttachment : undefined} />
                 </Box>
               </Box>
             </Box>

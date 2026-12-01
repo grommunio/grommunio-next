@@ -1,7 +1,9 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import reducer, { createNote, deleteNote, trashNote, isEmptyNote, loadNotes, noteColor, notePreview, noteSubject, noteText, setNoteCategories, setNoteColor, setNoteSort, sortNotes, updateNote } from "../notesSlice";
 import * as api from "../../../api/notes";
 import { ApiError } from "../../../api/graph";
+import { setCurrentSession } from "../../../auth/session";
+import type { SessionProvider } from "../../../auth/types";
 import { hasUndoHandler } from "../../alerts/alertsSlice";
 
 vi.mock("../../../api/notes", async () => {
@@ -219,6 +221,29 @@ describe("updateNote", () => {
     await run([{ id: "a", isDraft: false }], { id: "a", content: "<p>x</p>" });
     expect(mocked.patchNote).not.toHaveBeenCalled();
     expect(mocked.postNote).toHaveBeenCalled();
+  });
+
+  describe("on a grommunio server", () => {
+    beforeEach(() => setCurrentSession({ kind: "grommunio" } as SessionProvider));
+    afterEach(() => setCurrentSession(undefined));
+
+    it("patches a note that is no draft, the server takes that", async () => {
+      mocked.patchNote.mockResolvedValue({ id: "a", subject: "x", isDraft: false });
+      const { result, state } = await run([{ id: "a", isDraft: false }], { id: "a", content: "<p>x</p>" });
+      expect(mocked.patchNote).toHaveBeenCalledWith(expect.objectContaining({ id: "a", subject: "x" }));
+      expect(mocked.postNote).not.toHaveBeenCalled();
+      expect(mocked.deleteNote).not.toHaveBeenCalled();
+      expect(result.payload).toEqual({ note: { id: "a", subject: "x", isDraft: false } });
+      expect(state.notes.map((n: any) => n.id)).toEqual(["a"]);
+    });
+
+    it("still replaces the note when the PATCH is refused", async () => {
+      mocked.patchNote.mockRejectedValue(new ApiError("Update not allowed on a sent message", 400, "ErrorInvalidPropertyUpdateSentMessage"));
+      mocked.postNote.mockResolvedValue({ id: "b" });
+      mocked.deleteNote.mockResolvedValue();
+      const { result } = await run([{ id: "a", isDraft: false }], { id: "a", content: "<p>x</p>" });
+      expect(result.payload).toEqual({ note: { id: "b" }, replacedId: "a" });
+    });
   });
 
   it("drops the copy again when the original cannot be deleted", async () => {

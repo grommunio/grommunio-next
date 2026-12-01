@@ -6,8 +6,10 @@ import {
   Attachment, EmailAddress, EventMessage, FileAttachment, ItemAttachment, LinkedResource, Message, OutlookCategory, TodoTask, TodoTaskList,
 } from "microsoft-graph";
 import { fileToBase64 } from "../utils";
+import { getFileContent } from "./fileContent";
 import { MessageCategory, MessageListParams, SENSITIVITY_PROPERTY } from "../types/messages";
-import { ApiError, batch, BatchRequest, BatchResponse, client, del, get, getAll, getBlob, getNextPage, getPage, normalizeError, odataString, Page, patch, post, quoteSearch, ReadOptions, request, schedule } from "./graph";
+import { timeZoneHeaders } from "./calendar";
+import { ApiError, batch, BatchRequest, BatchResponse, client, del, get, getAll, getBlob, getNextPage, getPage, normalizeError, odataString, Page, patch, post, putChunk, quoteSearch, ReadOptions, request, schedule, uploadTarget } from "./graph";
 
 // A tall window in compact density shows more than 25 rows
 export const MESSAGE_PAGE_SIZE = 50;
@@ -28,6 +30,10 @@ export const MESSAGE_DETAIL_SELECT = [
 
 const HTML_BODY_HEADER = { Prefer: 'outlook.body-content-type="html"' };
 
+// The days in a search text (received>=2024-01-01) are days of this zone
+const searchHeaders = () => timeZoneHeaders(Intl.DateTimeFormat().resolvedOptions().timeZone);
+const isSearchLink = (link: string) => /[?&](\$|%24)search=/i.test(link);
+
 const SENSITIVITY_EXPAND = `singleValueExtendedProperties($filter=id eq '${SENSITIVITY_PROPERTY}')`;
 
 export async function getMessagesPage(folderId = "inbox", params: MessageListParams = {}, options?: ReadOptions): Promise<Page<Message>> {
@@ -38,6 +44,7 @@ export async function getMessagesPage(folderId = "inbox", params: MessageListPar
       select: MESSAGE_LIST_SELECT,
       search: quoteSearch(search),
       top: top ?? MESSAGE_PAGE_SIZE,
+      headers: searchHeaders(),
       ...options,
     });
   }
@@ -57,6 +64,7 @@ export async function searchMessages(search: string, top = MESSAGE_PAGE_SIZE, op
     select: MESSAGE_LIST_SELECT,
     search: quoteSearch(search),
     top,
+    headers: searchHeaders(),
     ...options,
   });
 }
@@ -87,7 +95,7 @@ export async function getSenderMessages(folderId: string, address: string, limit
 }
 
 export async function getMessagesNextPage(nextLink: string): Promise<Page<Message>> {
-  return getNextPage<Message>(nextLink);
+  return getNextPage<Message>(nextLink, isSearchLink(nextLink) ? searchHeaders() : undefined);
 }
 
 /** @deprecated kept for the old message list, use getMessagesPage */
@@ -160,9 +168,11 @@ export async function getMessagesDelta(folderId: string, deltaLink?: string, top
   const value: Message[] = [];
   const removed: string[] = [];
   let page: Page<Message>;
+  // The links carry no page size, without it the server falls back to its default
+  const headers = { Prefer: `odata.maxpagesize=${top}` };
   if (deltaLink) {
     try {
-      page = await getNextPage<Message>(deltaLink, undefined, POLLING);
+      page = await getNextPage<Message>(deltaLink, headers, POLLING);
     } catch (err) {
       if (!isExpiredSyncState(err)) throw err;
       // Start over, the full folder content is not a change set
@@ -176,7 +186,7 @@ export async function getMessagesDelta(folderId: string, deltaLink?: string, top
       select: MESSAGE_LIST_SELECT,
       filter: `receivedDateTime ge ${since}`,
       top,
-      headers: { Prefer: `odata.maxpagesize=${top}` },
+      headers,
       ...POLLING,
     });
   }
@@ -189,7 +199,7 @@ export async function getMessagesDelta(folderId: string, deltaLink?: string, top
       }
     });
     if (page.nextLink) {
-      page = await getNextPage<Message>(page.nextLink, undefined, POLLING);
+      page = await getNextPage<Message>(page.nextLink, headers, POLLING);
       continue;
     }
     return { value, removed, deltaLink: page.deltaLink };
@@ -215,12 +225,18 @@ export async function setDeferredSendTime(id: string, sendAt: string): Promise<v
   await patch(`/me/messages/${id}`, { singleValueExtendedProperties: [{ id: DEFERRED_SEND_TIME, value: sendAt }] });
 }
 
+// A draft keeps the time through a failed send and a move out of the outbox
+export async function clearDeferredSendTime(id: string): Promise<void> {
+  await patch(`/me/messages/${id}`, { singleValueExtendedProperties: [{ id: DEFERRED_SEND_TIME, value: null }] });
+}
+
 export async function sendMail(message: Message, saveToSentItems = true): Promise<void> {
   await post("/me/sendMail", { message, saveToSentItems });
 }
 
-// A To Do task in the default list that links back to the message
-export async function createTaskFromMessage(message: Message): Promise<TodoTask> {
+// A To Do task in the default list that links back to the message. webUrl is
+// where the message opens, for a server that has no page of its own for it.
+export async function createTaskFromMessage(message: Message, webUrl: string | null | undefined = message.webLink): Promise<TodoTask> {
   const lists = await getAll<TodoTaskList>("/me/todo/lists", { top: 100 });
   const list = lists.find(l => l.wellknownListName === "defaultList") || lists[0];
   if (!list?.id) throw new Error("No task list");
@@ -230,10 +246,10 @@ export async function createTaskFromMessage(message: Message): Promise<TodoTask>
     body: { contentType: "text", content: message.bodyPreview || "" },
     importance: message.importance || "normal",
   });
-  if (message.webLink) {
+  if (webUrl || message.id) {
     // The task is there either way, the link is a convenience
     await post<LinkedResource>(`${base}/${task.id}/linkedResources`, {
-      webUrl: message.webLink, applicationName: "Mail", displayName: message.subject || "", externalId: message.id,
+      ...(webUrl ? { webUrl } : {}), applicationName: "Mail", displayName: message.subject || "", externalId: message.id,
     }).catch(() => undefined);
   }
   return task;
@@ -422,7 +438,7 @@ export function isFileAttachment(attachment: Attachment): boolean {
 }
 
 export async function getAttachment(messageId: string, attachmentId: string): Promise<FileAttachment> {
-  return get<FileAttachment>(`/me/messages/${messageId}/attachments/${attachmentId}`);
+  return getFileContent<FileAttachment>(`/me/messages/${messageId}/attachments/${attachmentId}`, [...ATTACHMENT_SELECT, "contentId"]);
 }
 
 export function isItemAttachment(attachment: Attachment): boolean {
@@ -471,23 +487,13 @@ export async function addFileAttachment(
     },
   });
 
+  const uploadUrl = uploadTarget(session.uploadUrl);
   let offset = 0;
   let result: Attachment = { name: file.name, size: file.size };
   try {
     while (offset < file.size) {
       const end = Math.min(offset + UPLOAD_CHUNK, file.size);
-      // uploadUrl is pre-authenticated, don't send Authorization
-      const response = await fetch(session.uploadUrl, {
-        method: "PUT",
-        headers: {
-          "Content-Type": "application/octet-stream",
-          "Content-Range": `bytes ${offset}-${end - 1}/${file.size}`,
-        },
-        body: file.slice(offset, end),
-      });
-      if (!response.ok) {
-        throw new Error(`Upload failed with status ${response.status}`);
-      }
+      const response = await putChunk(uploadUrl, file.slice(offset, end), offset, file.size);
       if (response.status === 201) {
         const location = response.headers.get("Location");
         result = { ...result, id: location?.match(/Attachments\('([^']+)'\)/)?.[1] || location?.split("/").pop() };
@@ -497,7 +503,7 @@ export async function addFileAttachment(
     }
   } catch (err) {
     // don't leave a dangling upload session on the draft
-    await fetch(session.uploadUrl, { method: "DELETE" }).catch(() => undefined);
+    await fetch(uploadUrl, { method: "DELETE" }).catch(() => undefined);
     throw err;
   }
   return result;

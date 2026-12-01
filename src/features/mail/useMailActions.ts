@@ -13,7 +13,7 @@ import {
 import { pushAlertStack } from "../../features/alerts/alertsSlice";
 import { createTaskFromMessage, getMessageMime, getMessageSource } from "../../api/messages";
 import { createMessageRule } from "../../api/rules";
-import { buildPrintDocument, downloadBlob, emlFileName, flagForPreset, folderSlug, isFlagSet, openPopout, printHtml } from "./utils";
+import { buildPrintDocument, downloadBlob, emlFileName, flagForPreset, folderSlug, isFlagSet, messageLink, openPopout, printHtml } from "./utils";
 import type { FlagPreset, Inference } from "./types";
 import { groupByCategories } from "./categories";
 import { senderRule } from "../settings/rules";
@@ -128,13 +128,14 @@ export default function useMailActions(ids: string[]) {
   const createTask = useCallback(async () => {
     if (!first) return;
     try {
-      await createTaskFromMessage(first);
+      const folder = findFolder(folders, first.parentFolderId || undefined);
+      await createTaskFromMessage(first, messageLink(first, folder ? folderSlug(folder) : undefined));
       // t("Task created")
       dispatch(pushAlertStack({ message: "Task created", severity: "success" }));
     } catch (err: any) {
       dispatch(pushAlertStack({ message: err?.message || String(err), severity: "error" }));
     }
-  }, [dispatch, first]);
+  }, [dispatch, first, folders]);
 
   const print = useCallback((bodyHtml: string) => {
     if (first) printHtml(buildPrintDocument(first, bodyHtml));

@@ -3,9 +3,10 @@
 
 import { PageCollection } from "@microsoft/microsoft-graph-client";
 import { Attachment, Calendar, CalendarGroup, CalendarPermission, Event, FileAttachment, ScheduleInformation } from "microsoft-graph";
-import { batch, del, get, getAll, patch, post, ReadOptions } from "./graph";
+import { batch, del, get, getAll, patch, post, putChunk, ReadOptions, uploadTarget } from "./graph";
 import { EventReponseType } from "../types/calendar";
 import { fileToBase64 } from "../utils";
+import { getFileContent } from "./fileContent";
 
 export const EVENT_SELECT = [
   "id", "subject", "bodyPreview", "start", "end", "isAllDay", "isCancelled", "isOrganizer", "organizer",
@@ -169,19 +170,14 @@ export async function addEventFileAttachment(eventId: string, file: File): Promi
   const session = await post<{ uploadUrl: string }>(`/me/events/${eventId}/attachments/createUploadSession`, {
     AttachmentItem: { attachmentType: "file", name: file.name, size: file.size, contentType },
   });
+  const uploadUrl = uploadTarget(session.uploadUrl);
   try {
     for (let offset = 0; offset < file.size; offset += UPLOAD_CHUNK) {
       const end = Math.min(offset + UPLOAD_CHUNK, file.size);
-      // Pre-authenticated URL: no Authorization header
-      const response = await fetch(session.uploadUrl, {
-        method: "PUT",
-        headers: { "Content-Type": "application/octet-stream", "Content-Range": `bytes ${offset}-${end - 1}/${file.size}` },
-        body: file.slice(offset, end),
-      });
-      if (!response.ok) throw new Error(`Upload failed with status ${response.status}`);
+      await putChunk(uploadUrl, file.slice(offset, end), offset, file.size);
     }
   } catch (err) {
-    await fetch(session.uploadUrl, { method: "DELETE" }).catch(() => undefined);
+    await fetch(uploadUrl, { method: "DELETE" }).catch(() => undefined);
     throw err;
   }
   return { name: file.name, size: file.size, contentType };
@@ -200,7 +196,7 @@ export async function copyFileAttachment(eventId: string, attachment: FileAttach
 }
 
 export async function getEventAttachmentContent(eventId: string, attachmentId: string): Promise<FileAttachment> {
-  return get<FileAttachment>(`/me/events/${eventId}/attachments/${attachmentId}`);
+  return getFileContent<FileAttachment>(`/me/events/${eventId}/attachments/${attachmentId}`, ["id", "name", "contentType", "size", "isInline", "contentId"]);
 }
 
 export async function deleteEventAttachment(eventId: string, attachmentId: string): Promise<void> {
@@ -267,12 +263,17 @@ export async function deleteCalendarPermission(calendarId: string, permissionId:
   return del(`/me/calendars/${calendarId}/calendarPermissions/${permissionId}`);
 }
 
+// A request with more mailboxes is refused as a whole
+export const MAX_SCHEDULES = 20;
+
 export async function getSchedule(addresses: string[], start: string, end: string, timeZone: string, interval = 30): Promise<ScheduleInformation[]> {
-  const response = await post<{ value: ScheduleInformation[] }>("/me/calendar/getSchedule", {
-    schedules: addresses,
+  const parts: string[][] = [];
+  for (let i = 0; i < addresses.length; i += MAX_SCHEDULES) parts.push(addresses.slice(i, i + MAX_SCHEDULES));
+  const responses = await Promise.all(parts.map(schedules => post<{ value: ScheduleInformation[] }>("/me/calendar/getSchedule", {
+    schedules,
     startTime: { dateTime: start, timeZone },
     endTime: { dateTime: end, timeZone },
     availabilityViewInterval: interval,
-  }, { headers: { Prefer: `outlook.timezone="${timeZone}"` } });
-  return response.value;
+  }, { headers: { Prefer: `outlook.timezone="${timeZone}"` } })));
+  return responses.flatMap(response => response.value);
 }

@@ -19,7 +19,7 @@ const testClient = Client.initWithMiddleware({
   } as any,
 });
 
-vi.mock("../utils", () => ({ get graphClient() { return testClient; } }));
+vi.mock("../utils", () => ({ get graphClient() { return testClient; }, graphBaseOrigin: () => "https://graph.example.com" }));
 
 const { request, get, post, patch, getAll, batch, retryDelay, schedule, setTruncationListener, isAborted, isNetworkError, NO_CONNECTION } = await import("../graph");
 

@@ -3,6 +3,7 @@
 
 import type { FavoritePerson, MailPrefs, MailSort, MailTemplate, PinnedMessage } from "./types";
 import { readItem, writeItem } from "../../safeStorage";
+import { BACKEND_KEY } from "../../auth/session";
 
 const PREFS_KEY = "mail.prefs";
 const PINNED_KEY = "pinnedMsgs";
@@ -87,9 +88,22 @@ export function validTemplates(value: unknown): MailTemplate[] {
     .slice(0, MAX_TEMPLATES);
 }
 
+// The backend of the last sign-in, the choice of this tab first. Read before
+// the session exists.
+function lastBackend(): string | null {
+  try {
+    return window.sessionStorage.getItem(BACKEND_KEY) ?? readItem(BACKEND_KEY);
+  } catch {
+    return readItem(BACKEND_KEY);
+  }
+}
+
 export function loadPrefs(): MailPrefs {
   const stored = readJson<Partial<MailPrefs>>(PREFS_KEY, {});
-  const prefs = { ...DEFAULT_MAIL_PREFS, ...stored };
+  // A grommunio server sorts no incoming mail, Other would stay empty there.
+  // The tabs are for those who switch them on and move mail by hand.
+  const focusedInbox = stored.focusedInbox ?? lastBackend() !== "grommunio";
+  const prefs = { ...DEFAULT_MAIL_PREFS, focusedInbox, ...stored };
   // Reminders used to follow the switch for new mail
   return { ...prefs, reminderNotifications: stored.reminderNotifications ?? prefs.desktopNotifications, templates: validTemplates(prefs.templates) };
 }

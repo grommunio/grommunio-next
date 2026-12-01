@@ -12,7 +12,9 @@ import AppThemeProvider from './components/ThemeContext';
 import makeLoadableComponent, { reloadOnce } from './lazy';
 import AppLoader from './components/AppLoader';
 import { loadConfig } from './config';
-import { createMsalInstance } from './azure/msal';
+import { storedBackend } from './auth/session';
+import { reloadWhenRestored } from './auth/restored';
+import { startSession } from './azure/AppContext';
 import { isAuthResponseFrame } from './azure/authFrame';
 
 const AsyncApp = makeLoadableComponent(() => import("./App"), <AppLoader />);
@@ -21,6 +23,8 @@ const AsyncApp = makeLoadableComponent(() => import("./App"), <AppLoader />);
 window.addEventListener('vite:preloadError', event => {
   if (reloadOnce()) event.preventDefault();
 });
+
+reloadWhenRestored();
 
 const root = ReactDOM.createRoot(
   document.getElementById('root') as HTMLElement
@@ -39,9 +43,28 @@ const BootstrapError = ({ error }: { error: unknown }) => (
   </div>
 );
 
+// A sign-in service that never answers must not leave an empty page
+const START_TIMEOUT = 20000;
+
+function startTimeout(): Promise<never> {
+  return new Promise((_resolve, reject) => {
+    window.setTimeout(() => reject(new Error("The sign-in service did not answer in time")), START_TIMEOUT);
+  });
+}
+
 async function bootstrap() {
+  root.render(<AppThemeProvider><AppLoader /></AppThemeProvider>);
   const config = await loadConfig();
-  await createMsalInstance(config);
+  // Without a choice the sign-in page asks, unless there is only one backend
+  const backend = storedBackend(config.backends) || (config.backends.length === 1 ? config.backends[0] : null);
+  if (backend) {
+    // Before the router mounts: a sign-in response in the address is taken first
+    await Promise.race([startSession(backend), startTimeout()]).catch(error => {
+      if (config.backends.length === 1) throw error;
+      // The other backend can still be chosen at sign-in
+      console.error("The sign-in service could not be initialised", error);
+    });
+  }
 
   root.render(
     <Provider store={store}>

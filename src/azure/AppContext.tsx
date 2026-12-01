@@ -2,17 +2,13 @@
 // SPDX-FileCopyrightText: 2020-2024 grommunio GmbH
 
 import React, { useContext, createContext, useState, useEffect, useMemo, useCallback, useRef } from 'react';
-import { useMsal } from '@azure/msal-react';
-import { EventType, InteractionStatus, PublicClientApplication } from '@azure/msal-browser';
-import type { AccountInfo } from '@azure/msal-browser';
-import type { AuthenticationProvider } from '@microsoft/microsoft-graph-client';
 import { useDispatch } from 'react-redux';
 import store from '../store';
 import i18n from '../i18n';
 import { getUser } from '../api/user';
 import { initGraphClient, resetGraphClient } from '../api/utils';
 import { setDayjsLocale } from '../features/calendar/dates';
-import { clearUserStorage, takeUserPrefs } from '../features/session/storage';
+import { accountStorageId, claimUserStorage, clearUserStorage, takeUserPrefs } from '../features/session/storage';
 import { updatePrefs } from '../features/mail/mailSlice';
 import { updateCalendarPrefs } from '../features/calendar/calendarSlice';
 import { forgetLocations } from '../components/layout/lastLocation';
@@ -20,7 +16,12 @@ import { clearExplicitLanguage, getExplicitLanguage, resolveLanguage } from '../
 import { setLanguage } from '../features/settings/settingsSlice';
 import { setMe, setSessionExpired } from '../features/session/sessionSlice';
 import getConfig from '../config';
-import { MsalAuthenticationProvider, SIGN_IN_REQUIRED } from './authProvider';
+import { currentSession, rememberBackend, setCurrentSession } from '../auth/session';
+import { markSessionEnded } from '../auth/restored';
+import { SIGN_IN_REQUIRED } from '../auth/types';
+import type { AuthAccount, AuthEvents, BackendKind, SessionProvider, SignInOptions } from '../auth/types';
+import { GrommunioSession } from '../auth/grommunioProvider';
+import { MicrosoftSession } from './authProvider';
 
 export interface AppUser {
   displayName?: string,
@@ -44,16 +45,19 @@ export type AppContext = {
   retry: () => void;
   // Give up restoring and show the sign-in page
   cancelRestore: () => void;
-  signIn: () => Promise<void>;
+  // The backend the app works with, undefined until one has been chosen
+  backend?: BackendKind;
+  // Without a backend the current one is used, or the first one configured
+  signIn: (opts?: SignInOptions) => Promise<void>;
   signInAgain: () => Promise<void>;
   signOut: () => Promise<void>;
   // Accounts signed in to in this browser, without the current one
-  otherAccounts: AccountInfo[];
+  otherAccounts: AuthAccount[];
   // Without an id the sign-in service asks which account to use
-  switchAccount: (homeAccountId?: string) => Promise<void>;
+  switchAccount: (accountId?: string) => Promise<void>;
   displayError: (message: string, debug?: string) => void;
   clearError: () => void;
-  authProvider?: AuthenticationProvider;
+  authProvider?: SessionProvider;
 }
 
 const appContext = createContext<AppContext>({
@@ -63,6 +67,7 @@ const appContext = createContext<AppContext>({
   unreachable: false,
   retry: () => undefined,
   cancelRestore: () => undefined,
+  backend: undefined,
   signIn: async () => undefined,
   signInAgain: async () => undefined,
   signOut: async () => undefined,
@@ -90,21 +95,81 @@ export default function ProvideAppContext({ children }: ProvideAppContextProps) 
   );
 }
 
-// Only these mean the cached session is of no use, anything else is worth a retry
-export function needsSignIn(err: { status?: number; code?: string }): boolean {
-  return err.status === 401 || err.status === 403 || err.code === SIGN_IN_REQUIRED;
+// Only these mean the cached session is of no use, anything else is worth a retry.
+// Microsoft answers 403 to a token it no longer accepts, a grommunio server only
+// to a request the account has no right to.
+export function needsSignIn(err: { status?: number; code?: string }, backend: BackendKind = "microsoft"): boolean {
+  return err.status === 401 || (err.status === 403 && backend === "microsoft") || err.code === SIGN_IN_REQUIRED;
+}
+
+// The identity provider signed the account in and the server turns its token
+// down: no mailbox, or the server does not trust the sign-in service. Signing
+// in again brings the same answer, so the sign-in page has to say why.
+export function refusedAccount(err: { status?: number }, backend: BackendKind): boolean {
+  return backend === "grommunio" && err.status === 401;
+}
+
+// t("The server did not accept this account. It may have no mailbox there. Sign in with another account or ask your administrator.")
+const ACCOUNT_REFUSED = "The server did not accept this account. It may have no mailbox there. Sign in with another account or ask your administrator.";
+
+const sessions = new Map<BackendKind, SessionProvider>();
+
+function createSession(kind: BackendKind): SessionProvider {
+  const config = getConfig();
+  // A backend the app does not work with has nobody to ask and no page to leave
+  const events: AuthEvents = {
+    // While signed in a dialog asks for it, requests wait for the answer
+    onInteractionRequired: () => {
+      if (currentSession() !== session || !store.getState().session.authenticated) return false;
+      store.dispatch(setSessionExpired(true));
+      return true;
+    },
+    onAccountGone: () => {
+      if (currentSession() !== session) return;
+      markSessionEnded();
+      window.location.assign(import.meta.env.BASE_URL);
+    },
+  };
+  const session: SessionProvider = kind === "grommunio" ? new GrommunioSession(config, events) : new MicrosoftSession(config, events);
+  return session;
+}
+
+// One per backend and page
+export function sessionOf(kind: BackendKind): SessionProvider {
+  let session = sessions.get(kind);
+  if (!session) {
+    session = createSession(kind);
+    sessions.set(kind, session);
+  }
+  return session;
+}
+
+// Makes the backend the one the app works with. The Graph client of another
+// backend does not survive it: its token must not reach this server.
+export async function startSession(kind: BackendKind): Promise<SessionProvider> {
+  const session = sessionOf(kind);
+  await session.init();
+  if (currentSession() !== session) {
+    resetGraphClient();
+    setCurrentSession(session);
+  }
+  return session;
 }
 
 const RETRY_DELAYS = [2000, 5000, 10000, 30000];
 
 function useProvideAppContext(): AppContext {
-  const { instance, inProgress, accounts } = useMsal();
   const dispatch = useDispatch();
+  const [provider, setProvider] = useState<SessionProvider | undefined>(currentSession);
   const [user, setUser] = useState<AppUser | undefined>(undefined);
   const [error, setError] = useState<AppError | undefined>(undefined);
-  const [loading, setLoading] = useState<boolean>(true);
+  const [loading, setLoading] = useState<boolean>(() => Boolean(currentSession()?.hasSession()));
   const [unreachable, setUnreachable] = useState(false);
+  // Counts the account changes the session reports
+  const [changes, setChanges] = useState(0);
   const attempts = useRef(0);
+  const loaded = useRef(false);
+  const restoring = useRef(false);
   const config = getConfig();
 
   const displayError = useCallback((message: string, debug?: string) => {
@@ -113,26 +178,18 @@ function useProvideAppContext(): AppContext {
 
   const clearError = useCallback(() => setError(undefined), []);
 
-  // Used by the Graph SDK to authenticate API calls
-  const authProvider = useMemo(
-    () => new MsalAuthenticationProvider(instance as PublicClientApplication, config, {
-      // While signed in a dialog asks for it, requests wait for the answer
-      onInteractionRequired: () => {
-        if (!store.getState().session.authenticated) return false;
-        dispatch(setSessionExpired(true));
-        return true;
-      },
-      onAccountGone: () => window.location.assign(import.meta.env.BASE_URL),
-    }),
-    [instance, config, dispatch]
-  );
-
-  const loadUser = useCallback(async () => {
-    authProvider.pin((instance.getActiveAccount() || instance.getAllAccounts()[0])?.homeAccountId);
-    initGraphClient(authProvider);
-    const graphUser = await getUser(authProvider);
+  const loadUser = useCallback(async (session: SessionProvider) => {
+    const owner = accountStorageId(session.kind, session.accountId);
+    if (claimUserStorage(owner, session.kind === "microsoft")) {
+      // The store was filled from what another account left behind, start over without it
+      forgetLocations();
+      window.location.reload();
+      return new Promise<void>(() => undefined);
+    }
+    initGraphClient(session);
+    const graphUser = await getUser(session);
     // Signing out cleared the settings of this account, bring them back
-    const kept = takeUserPrefs(authProvider.pinnedAccountId);
+    const kept = takeUserPrefs(owner);
     if (kept.mail) dispatch(updatePrefs(kept.mail));
     if (kept.calendar) dispatch(updateCalendarPrefs(kept.calendar));
     // Before the shell renders, so it does not switch language afterwards
@@ -142,6 +199,7 @@ function useProvideAppContext(): AppContext {
       await i18n.changeLanguage(lang);
       dispatch(setLanguage(lang));
     }
+    loaded.current = true;
     setUser({
       displayName: graphUser.displayName || '',
       email: graphUser.mail || graphUser.userPrincipalName || '',
@@ -149,24 +207,29 @@ function useProvideAppContext(): AppContext {
       timeZone: graphUser.mailboxSettings?.timeZone || 'UTC'
     });
     dispatch(setMe(graphUser));
-  }, [authProvider, instance, dispatch]);
+  }, [dispatch]);
 
   const restore = useCallback(() => {
+    if (!provider || restoring.current) return;
+    restoring.current = true;
     setUnreachable(false);
-    loadUser()
+    loadUser(provider)
       .then(() => {
         attempts.current = 0;
         setLoading(false);
       })
       .catch((err: any) => {
-        if (needsSignIn(err)) {
-          authProvider.pin(undefined);
+        if (needsSignIn(err, provider.kind)) {
+          const refused = refusedAccount(err, provider.kind);
+          provider.release?.(refused);
+          if (refused) setError({ message: i18n.t(ACCOUNT_REFUSED) });
           setLoading(false);
         } else {
           setUnreachable(true);
         }
-      });
-  }, [loadUser, authProvider]);
+      })
+      .finally(() => { restoring.current = false; });
+  }, [loadUser, provider]);
 
   const retry = useCallback(() => {
     attempts.current = 0;
@@ -174,10 +237,10 @@ function useProvideAppContext(): AppContext {
   }, [restore]);
 
   const cancelRestore = useCallback(() => {
-    authProvider.pin(undefined);
+    provider?.release?.();
     setUnreachable(false);
     setLoading(false);
-  }, [authProvider]);
+  }, [provider]);
 
   // Try again by itself, and right away when the network is back
   useEffect(() => {
@@ -192,110 +255,86 @@ function useProvideAppContext(): AppContext {
     };
   }, [unreachable, restore]);
 
-  // Another tab signed this account out
+  // The session was initialised before the app mounted, a kept one is restored
   useEffect(() => {
-    const id = instance.addEventCallback(event => {
-      if (event.eventType !== EventType.ACCOUNT_REMOVED) return;
-      const removed = event.payload as AccountInfo | null;
-      if (authProvider.pinnedAccountId && removed?.homeAccountId === authProvider.pinnedAccountId) {
-        window.location.assign(import.meta.env.BASE_URL);
-      }
-    });
-    return () => { if (id) instance.removeEventCallback(id); };
-  }, [instance, authProvider]);
-
-  // Wait for MSAL to handle a pending redirect first
-  useEffect(() => {
-    if (inProgress !== InteractionStatus.None) return;
-    const account = instance.getActiveAccount() || accounts[0];
-    if (!account) {
-      setLoading(false);
-      return;
-    }
-    if (!instance.getActiveAccount()) instance.setActiveAccount(account);
-    if (user) {
-      setLoading(false);
-      return;
-    }
-    restore();
-  }, [inProgress, accounts.length]);
-
-  const signIn = useCallback(async () => {
-    const request = { scopes: config.scopes, prompt: 'select_account' };
-    if (config.interactionType === 'popup') {
-      await instance.loginPopup(config.silentRedirectUri ? { ...request, redirectUri: config.silentRedirectUri } : request);
-      await loadUser();
+    if (provider?.hasSession() && !loaded.current) {
+      restore();
     } else {
-      await instance.loginRedirect(request);
+      setLoading(false);
     }
-  }, [instance, config, loadUser]);
+  }, []);
+
+  useEffect(() => {
+    if (!provider) return;
+    return provider.subscribe(() => {
+      setChanges(count => count + 1);
+      // Signed in from another tab while this one shows the sign-in page
+      if (!loaded.current && provider.hasSession()) restore();
+    });
+  }, [provider, restore]);
+
+  // A popup only opens while the click is fresh, nothing may be left to load by then
+  useEffect(() => {
+    if (loading || user || config.interactionType !== 'popup') return;
+    config.backends.forEach(kind => {
+      sessionOf(kind).init().catch(() => undefined);
+    });
+  }, [loading, user, config]);
+
+  const signIn = useCallback(async (opts?: SignInOptions) => {
+    const kind = opts?.kind || provider?.kind || config.backends[0];
+    const session = await startSession(kind);
+    setProvider(session);
+    // The page that comes back from the sign-in service starts with this backend
+    rememberBackend(kind);
+    await session.signIn();
+    // In redirect mode the browser is leaving by now
+    if (!session.hasSession()) return;
+    try {
+      await loadUser(session);
+    } catch (err: any) {
+      if (!refusedAccount(err, session.kind)) throw err;
+      // Kept, the next click would only find the same account again
+      session.release?.(true);
+      throw new Error(i18n.t(ACCOUNT_REFUSED));
+    }
+  }, [provider, config, loadUser]);
 
   const signInAgain = useCallback(async () => {
-    await authProvider.signInAgain();
+    if (!provider) return;
+    await provider.signInAgain();
     dispatch(setSessionExpired(false));
-  }, [authProvider, dispatch]);
+  }, [provider, dispatch]);
 
   const signOut = useCallback(async () => {
-    const account = (authProvider.pinnedAccountId && instance.getAccount({ homeAccountId: authProvider.pinnedAccountId }))
-      || instance.getActiveAccount() || undefined;
+    if (!provider) return;
+    const owner = accountStorageId(provider.kind, provider.accountId);
     // The next user of this browser must not see this mailbox's data
-    const clearLocalData = () => {
+    await provider.signOut(() => {
+      markSessionEnded();
       resetGraphClient();
-      clearUserStorage(account?.homeAccountId || authProvider.pinnedAccountId);
+      clearUserStorage(owner);
       clearExplicitLanguage();
       forgetLocations();
-    };
-    try {
-      if (config.interactionType === 'popup') {
-        await instance.logoutPopup({ account });
-        clearLocalData();
-        // Reload like the redirect flow, to drop this user's data from memory
-        window.location.assign(import.meta.env.BASE_URL);
-      } else {
-        // Only once the browser really leaves, the session stays usable until then
-        await instance.logoutRedirect({ account, onRedirectNavigate: () => { clearLocalData(); } });
-      }
-    } catch (err) {
-      const stillSignedIn = account && instance.getAccount({ homeAccountId: account.homeAccountId });
-      if (stillSignedIn) throw err;
-      // MSAL already dropped the account, there is no session left to keep
-      clearLocalData();
-      window.location.assign(import.meta.env.BASE_URL);
-    }
-  }, [instance, config, authProvider]);
+    });
+  }, [provider]);
 
-  const switchAccount = useCallback(async (homeAccountId?: string) => {
-    const current = authProvider.pinnedAccountId;
+  const switchAccount = useCallback(async (accountId?: string) => {
+    if (!provider?.switchAccount) return;
+    const owner = accountStorageId(provider.kind, provider.accountId);
     // The other mailbox must not start with this one's folders and caches
     const leave = () => {
-      clearUserStorage(current);
+      markSessionEnded();
+      clearUserStorage(owner);
       forgetLocations();
     };
-    const reload = () => {
-      leave();
-      window.location.assign(import.meta.env.BASE_URL);
-    };
-    const target = homeAccountId ? instance.getAccount({ homeAccountId }) : null;
-    if (target) {
-      instance.setActiveAccount(target);
-      reload();
-      return;
-    }
-    const request = { scopes: config.scopes, prompt: 'select_account' };
-    if (config.interactionType === 'popup') {
-      const result = await instance.loginPopup(config.silentRedirectUri ? { ...request, redirectUri: config.silentRedirectUri } : request);
-      if (result.account.homeAccountId === current) return;
-      instance.setActiveAccount(result.account);
-      reload();
-    } else {
-      await instance.loginRedirect({ ...request, onRedirectNavigate: () => { leave(); } });
-    }
-  }, [instance, config, authProvider]);
+    await provider.switchAccount(accountId, leave);
+  }, [provider]);
 
   const otherAccounts = useMemo(
-    () => accounts.filter(account => account.homeAccountId !== authProvider.pinnedAccountId),
-    // The pinned account is set while the user loads
-    [accounts, authProvider, user]
+    () => provider?.accounts() || [],
+    // The current account is set while the user loads
+    [provider, user, changes]
   );
 
   return {
@@ -305,6 +344,7 @@ function useProvideAppContext(): AppContext {
     unreachable,
     retry,
     cancelRestore,
+    backend: provider?.kind,
     signIn,
     signInAgain,
     signOut,
@@ -312,6 +352,6 @@ function useProvideAppContext(): AppContext {
     switchAccount,
     displayError,
     clearError,
-    authProvider,
+    authProvider: provider,
   };
 }

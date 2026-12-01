@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { PatternedRecurrence } from "microsoft-graph";
-import { applyWeekStart, dayjs } from "../dates";
+import { applyWeekStart, browserTimeZone, dayjs } from "../dates";
 import {
   alignRecurrence, availabilityRanges, duplicatePayload, isAllDaySelection, isWorkingTime, matchesSearch, safeHttpUrl, sameDomain, timePattern,
   toExclusiveAllDayEnd, toInclusiveAllDayEnd, workingTime,
@@ -108,6 +108,7 @@ describe("misc helpers", () => {
 });
 
 import { weekNumber } from "../dates";
+import { refusesLookups } from "../eventUtils";
 
 describe("weekNumber", () => {
   it("uses ISO weeks when weeks start on Monday", () => {
@@ -184,5 +185,39 @@ describe("duplicatePayload", () => {
       attendees: [{ emailAddress: { address: "a@example.com" } }], recurrence: null, iCalUId: "uid", body: { contentType: "html", content: "<p>x</p>" },
     });
     expect(copy).toEqual({ subject: "Sync", start, end: start, isAllDay: false, showAs: "busy", categories: ["Blue"], body: { contentType: "html", content: "<p>x</p>" } });
+  });
+
+  // Created in New York, read in Berlin: the server only takes midnight
+  it("moves an all-day event that reads shifted back to whole days", () => {
+    const timeZone = browserTimeZone();
+    const copy = duplicatePayload({
+      subject: "Trip", isAllDay: true,
+      start: { dateTime: "2026-07-06T06:00:00.0000000", timeZone }, end: { dateTime: "2026-07-07T06:00:00.0000000", timeZone },
+    });
+    expect(copy.start).toEqual({ dateTime: "2026-07-06T00:00:00", timeZone });
+    expect(copy.end).toEqual({ dateTime: "2026-07-07T00:00:00", timeZone });
+    const late = duplicatePayload({
+      isAllDay: true, start: { dateTime: "2026-07-05T18:00:00", timeZone }, end: { dateTime: "2026-07-05T18:00:00", timeZone },
+    });
+    expect(late.start?.dateTime).toBe("2026-07-06T00:00:00");
+    expect(late.end?.dateTime).toBe("2026-07-07T00:00:00");
+  });
+});
+
+describe("refusesLookups", () => {
+  it("takes a refused request for what it is on an organisation account", () => {
+    // More addresses than the server takes, or one it cannot read
+    expect(refusesLookups({ status: 400 }, false)).toBe(false);
+    expect(refusesLookups({ status: 404 }, false)).toBe(false);
+    expect(refusesLookups({ status: 429 }, false)).toBe(false);
+    expect(refusesLookups({ status: 503 }, false)).toBe(false);
+    expect(refusesLookups(new Error("offline"), false)).toBe(false);
+  });
+
+  it("stops asking where the account may not look other people up", () => {
+    expect(refusesLookups({ status: 403 }, false)).toBe(true);
+    expect(refusesLookups({ status: 400 }, true)).toBe(true);
+    expect(refusesLookups({ status: 429 }, true)).toBe(false);
+    expect(refusesLookups({ status: 500 }, true)).toBe(false);
   });
 });

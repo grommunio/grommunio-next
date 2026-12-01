@@ -138,6 +138,26 @@ describe("updateTask", () => {
     expect(getState().tasks.tasks.L[0].checklistItems.map((s: any) => s.id)).toEqual(["s1", "s2"]);
   });
 
+  it("takes the series off a completed occurrence", async () => {
+    const recurrence = { pattern: { type: "weekly", interval: 1, daysOfWeek: ["monday"] }, range: { type: "noEnd", startDate: "2026-01-05" } };
+    const { dispatch, getState } = setup({ id: "t1", title: "a", status: "notStarted", recurrence });
+    // The server answers with the dead occurrence, the next one is a new task
+    mocked.patchTask.mockResolvedValue({ id: "t1", title: "a", status: "completed", recurrence: null } as any);
+    await updateTask({ listId: "L", task: { id: "t1", status: "completed" } })(dispatch as any, getState, undefined);
+    await Promise.resolve();
+    const task = getState().tasks.tasks.L.find((t: any) => t.id === "t1");
+    expect(task.status).toBe("completed");
+    expect(task.recurrence).toBeNull();
+  });
+
+  it("keeps the series of a task that is changed otherwise", async () => {
+    const recurrence = { pattern: { type: "daily", interval: 1 }, range: { type: "noEnd", startDate: "2026-01-05" } };
+    const { dispatch, getState } = setup({ id: "t1", title: "a", status: "notStarted", recurrence });
+    mocked.patchTask.mockResolvedValue({ id: "t1", title: "b", status: "notStarted" } as any);
+    await updateTask({ listId: "L", task: { id: "t1", title: "b" } })(dispatch as any, getState, undefined);
+    expect(getState().tasks.tasks.L[0].recurrence).toEqual(recurrence);
+  });
+
   it("rolls back only the patched fields", async () => {
     const { dispatch, getState } = setup({ id: "t1", title: "a", importance: "normal", checklistItems: [] });
     mocked.patchTask.mockRejectedValue(new Error("boom"));

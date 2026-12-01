@@ -10,6 +10,7 @@ import { useTypeDispatch } from "../../../store";
 import { refreshEvents, respondToEvent } from "../calendarSlice";
 import { EventReponseType } from "../../../types/calendar";
 import ProposeTimeDialog from "./ProposeTimeDialog";
+import { backendOffers } from "../account";
 
 type RsvpBarProps = {
   event: Event;
@@ -31,7 +32,7 @@ const RsvpBar = ({ event, onDeclined }: RsvpBarProps) => {
   // Graph refuses to send a response the organizer did not ask for
   const canNotify = event.responseRequested !== false;
   const notify = sendResponse && canNotify;
-  const canPropose = canNotify && !event.isAllDay && event.allowNewTimeProposals !== false;
+  const canPropose = canNotify && !event.isAllDay && event.allowNewTimeProposals !== false && backendOffers("proposeNewTime");
 
   const respond = async (type: EventReponseType) => {
     const series = respondToSeries && Boolean(event.seriesMasterId);

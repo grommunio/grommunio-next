@@ -2,15 +2,16 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { combineReducers, configureStore } from "@reduxjs/toolkit";
 import type { Message } from "microsoft-graph";
 import mailReducer, {
-  fetchRoaming, loadFolders, messagesRemoved, openDraftClosed, pushRoaming, registerComposeFlusher, saveDraft, startCompose, sweepSender,
+  fetchRoaming, loadFolders, messagesRemoved, openDraftClosed, pushRoaming, registerComposeFlusher, saveDraft, startCompose, sweepSender, updatePrefs,
 } from "../mailSlice";
-import alertsReducer from "../../alerts/alertsSlice";
+import alertsReducer, { removeAlert } from "../../alerts/alertsSlice";
 import sessionReducer from "../../session/sessionSlice";
 import * as messagesApi from "../../../api/messages";
 import * as foldersApi from "../../../api/folders";
 import * as rulesApi from "../../../api/rules";
 import { ApiError } from "../../../api/graph";
 import { saveRoamingStamp } from "../prefs";
+import { ROAMING_MAX_BYTES } from "../roaming";
 import { popoutKind, popoutUrl, sweepTargets } from "../utils";
 import type { ExtendedMailFolder } from "../../../types/messages";
 
@@ -214,6 +215,44 @@ describe("roaming", () => {
     expect(sent.updated).toBeGreaterThan(0);
     expect(sent.prefs).not.toHaveProperty("listWidth");
     expect(sent.favoriteFolders).toEqual([]);
+  });
+});
+
+describe("roaming settings that are too large", () => {
+  it("keeps a large signature in the browser and says so once", async () => {
+    const store = makeStore();
+    folderApi.setRoamingSettings.mockResolvedValue(undefined);
+    store.dispatch(updatePrefs({ signature: `<img src="data:image/png;base64,${"A".repeat(300000)}">`, density: "compact" }));
+    await run(store, pushRoaming());
+    const sent = folderApi.setRoamingSettings.mock.calls[0][0];
+    expect(new TextEncoder().encode(sent).length).toBeLessThanOrEqual(ROAMING_MAX_BYTES);
+    expect(JSON.parse(sent).prefs).not.toHaveProperty("signature");
+    expect(JSON.parse(sent).prefs.density).toBe("compact");
+    const warned = () => store.getState().alerts.stack.filter(a => a.severity === "warning");
+    expect(warned()).toHaveLength(1);
+    // Closed by the user, the next change of a setting does not bring it back
+    store.dispatch(removeAlert(warned()[0].id));
+    await run(store, pushRoaming());
+    expect(warned()).toHaveLength(0);
+    // A signature that fits roams again
+    store.dispatch(updatePrefs({ signature: "<b>Me</b>" }));
+    await run(store, pushRoaming());
+    expect(JSON.parse(folderApi.setRoamingSettings.mock.calls[2][0]).prefs.signature).toBe("<b>Me</b>");
+    expect(warned()).toHaveLength(0);
+  });
+
+  it("tells the user when the mailbox refuses the settings", async () => {
+    const store = makeStore();
+    const errors = () => store.getState().alerts.stack.filter(a => a.severity === "error");
+    folderApi.setRoamingSettings.mockRejectedValue(new ApiError("Service unavailable", 503));
+    expect(pushRoaming.rejected.match(await run(store, pushRoaming()))).toBe(true);
+    expect(errors()).toHaveLength(0);
+    folderApi.setRoamingSettings.mockRejectedValue(new ApiError("E-6081: extended property value is too long", 400));
+    expect(pushRoaming.rejected.match(await run(store, pushRoaming()))).toBe(true);
+    expect(errors()).toHaveLength(1);
+    store.dispatch(removeAlert(errors()[0].id));
+    expect(pushRoaming.rejected.match(await run(store, pushRoaming()))).toBe(true);
+    expect(errors()).toHaveLength(0);
   });
 });
 

@@ -11,6 +11,7 @@ import { updatePrefs } from "../../mail/mailSlice";
 import { deleteFocusedOverride, loadFocusedOverrides, saveFocusedOverride } from "../settingsSlice";
 import { isEmailAddress } from "../forwarding";
 import { Section } from "./GeneralSettings";
+import { backendOffers } from "../../calendar/account";
 
 export const FocusedInboxSettings = () => {
   const { t } = useTranslation();
@@ -21,7 +22,10 @@ export const FocusedInboxSettings = () => {
   const [classifyAs, setClassifyAs] = useState<InferenceClassificationType>("focused");
   const [busy, setBusy] = useState(false);
 
-  useEffect(() => { dispatch(loadFocusedOverrides()); }, []);
+  // Where the server sorts no incoming mail the list would promise what never happens
+  const overrides = backendOffers("inferenceOverrides");
+
+  useEffect(() => { if (overrides) dispatch(loadFocusedOverrides()); }, []);
 
   const sorted = useMemo(() => [...focusedOverrides].sort((a, b) => (a.senderEmailAddress?.address || "").localeCompare(b.senderEmailAddress?.address || "")), [focusedOverrides]);
   const valid = isEmailAddress(address);
@@ -40,10 +44,10 @@ export const FocusedInboxSettings = () => {
   ];
 
   return <>
-    <Section title={t("Focused Inbox")} description={t("Focused shows your most important messages, everything else is in Other.")}>
+    <Section title={t("Focused Inbox")} description={overrides ? t("Focused shows your most important messages, everything else is in Other.") : undefined}>
       <FormControlLabel control={<Switch checked={focusedInbox} onChange={e => dispatch(updatePrefs({ focusedInbox: e.target.checked }))} />} label={t("Sort messages into Focused and Other")} />
     </Section>
-    <Section title={t("Senders")} description={t("Messages from these senders always go to the tab you choose.")}>
+    {overrides && <Section title={t("Senders")} description={t("Messages from these senders always go to the tab you choose.")}>
       <Box sx={{ display: "flex", gap: 1, mb: 2, alignItems: "flex-start", flexWrap: "wrap", maxWidth: 560 }}>
         <TextField type="email" label={t("Email address")} value={address} onChange={e => setAddress(e.target.value)} onKeyDown={e => e.key === "Enter" && add()} sx={{ flex: 1, minWidth: 200 }} />
         <TextField select value={classifyAs} onChange={e => setClassifyAs(e.target.value as InferenceClassificationType)} sx={{ width: 130 }} inputProps={{ "aria-label": t("Always move to") }}>
@@ -67,6 +71,6 @@ export const FocusedInboxSettings = () => {
         );
       })}
       {focusedOverridesLoaded && sorted.length === 0 && <Typography color="text.secondary">{t("No senders yet")}</Typography>}
-    </Section>
+    </Section>}
   </>;
 };

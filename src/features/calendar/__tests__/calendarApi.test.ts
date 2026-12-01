@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import * as graph from "../../../api/graph";
-import { addEventFileAttachment, CALENDAR_SELECT, copyFileAttachment, createCalendarGroup, createUserCalendar, deleteCalendarGroup, getCalendarGroupCalendarIds, getCalendarView, patchCalendarGroup, getSharedCalendarView, MAX_ATTACHMENT_SIZE, patchEvent, postEvent, postEvents } from "../../../api/calendar";
+import { addEventFileAttachment, CALENDAR_SELECT, copyFileAttachment, createCalendarGroup, createUserCalendar, deleteCalendarGroup, getCalendarGroupCalendarIds, getCalendarView, getSchedule, MAX_SCHEDULES, patchCalendarGroup, getSharedCalendarView, MAX_ATTACHMENT_SIZE, patchEvent, postEvent, postEvents } from "../../../api/calendar";
 
 vi.mock("../../../api/graph", async () => {
   const actual = await vi.importActual<typeof import("../../../api/graph")>("../../../api/graph");
@@ -34,6 +34,26 @@ describe("calendar api time zone", () => {
     const big = { name: "huge.iso", size: MAX_ATTACHMENT_SIZE + 1, type: "" } as File;
     await expect(addEventFileAttachment("e1", big)).rejects.toThrow("The file is too large");
     expect(post).not.toHaveBeenCalled();
+  });
+});
+
+describe("getSchedule", () => {
+  beforeEach(() => vi.clearAllMocks());
+
+  // A grommunio server answers 400 to more than 20 mailboxes in one request
+  it("asks for no more mailboxes at once than a server takes and joins the answers", async () => {
+    const addresses = Array.from({ length: 2 * MAX_SCHEDULES + 1 }, (_, i) => `u${i}@example.com`);
+    post.mockImplementation(async (_url, body) => ({ value: (body as { schedules: string[] }).schedules.map(scheduleId => ({ scheduleId })) }));
+    const result = await getSchedule(addresses, "2026-01-05T08:00:00", "2026-01-05T18:00:00", "Europe/Vienna");
+    expect(post.mock.calls.map(call => (call[1] as { schedules: string[] }).schedules.length)).toEqual([20, 20, 1]);
+    expect(post.mock.calls[2]).toEqual(["/me/calendar/getSchedule", {
+      schedules: ["u40@example.com"],
+      startTime: { dateTime: "2026-01-05T08:00:00", timeZone: "Europe/Vienna" },
+      endTime: { dateTime: "2026-01-05T18:00:00", timeZone: "Europe/Vienna" },
+      availabilityViewInterval: 30,
+    }, prefer]);
+    expect(result.map(s => s.scheduleId)).toEqual(addresses);
+    post.mockReset();
   });
 });
 

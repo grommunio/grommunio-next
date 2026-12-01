@@ -42,8 +42,26 @@ export function formatFullDate(iso?: string | null): string {
   return new Intl.DateTimeFormat(i18n.language, { weekday: "short", day: "numeric", month: "short", year: "numeric", ...clock() }).format(date);
 }
 
-// Local midnight, sent as UTC so no time zone name has to match the server's list
-const flagDate = (date: Date) => ({ dateTime: date.toISOString().slice(0, 19), timeZone: "UTC" });
+// The zone of the browser by its IANA name, empty if it has none of use
+function browserTimeZone(): string {
+  try {
+    const zone = Intl.DateTimeFormat().resolvedOptions().timeZone || "";
+    return zone === "UTC" || zone.startsWith("Etc/") ? "" : zone;
+  } catch {
+    return "";
+  }
+}
+
+// Local midnight with the zone it is in: the store keeps the local day of a
+// flag next to its instant, and Outlook shows the day. Without a zone name
+// the instant goes as UTC.
+function flagDate(date: Date) {
+  const timeZone = browserTimeZone();
+  if (!timeZone) return { dateTime: date.toISOString().slice(0, 19), timeZone: "UTC" };
+  const two = (n: number) => String(n).padStart(2, "0");
+  const day = `${date.getFullYear()}-${two(date.getMonth() + 1)}-${two(date.getDate())}`;
+  return { dateTime: `${day}T${two(date.getHours())}:${two(date.getMinutes())}:${two(date.getSeconds())}`, timeZone };
+}
 
 // Start and due dates like Outlook's follow-up presets, weeks end on Friday
 export function flagForPreset(preset: FlagPreset, now: Date = new Date()): FollowupFlag {
@@ -621,6 +639,26 @@ export function popoutUrl(kind: PopoutKind, slug: string, id: string, base: stri
 const POPOUT_FEATURES = "popup,width=960,height=720";
 
 export const openPopout = (kind: PopoutKind, slug: string, id: string) => window.open(popoutUrl(kind, slug, id), "_blank", POPOUT_FEATURES);
+
+// Where a task points to for its message. A grommunio server has no web page
+// for a message, there the app shows it in a window of its own.
+export function messageLink(message: Message, slug = "inbox", origin: string = window.location.origin): string | undefined {
+  if (message.webLink) return message.webLink;
+  return message.id ? new URL(popoutUrl("message", slug, message.id), origin).href : undefined;
+}
+
+// Whether the address is such a window of this app
+export function isOwnPopout(url: string, origin: string = window.location.origin): boolean {
+  try {
+    const parsed = new URL(url);
+    return parsed.origin === origin && Boolean(popoutKind(parsed.search));
+  } catch {
+    return false;
+  }
+}
+
+// Opened like the other popouts: the new window takes the session of this one along
+export const openOwnPopout = (url: string) => window.open(url, "_blank", POPOUT_FEATURES);
 
 // For content that is only known after a request: browsers block windows opened later
 export const openPendingPopout = () => window.open("", "_blank", POPOUT_FEATURES);
